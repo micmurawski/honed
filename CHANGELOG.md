@@ -10,6 +10,11 @@ versions follow [Semantic Versioning](https://semver.org/).
 - Sandboxes: `Reflector`, `Curator` and `Merger` take `sandbox=` to run their harness in a throwaway Docker container
   (`honed.sandbox.Docker`), one per turn, that sees only its workspace, a home of its own and the files honed hands
   it. The `/evolve` recipe has a `SANDBOX` setting. honed's tool server also answers to `host.docker.internal`.
+- Verification (`honed.verification`): a `Verifier` runs a skill's evals (agentskills.io's `evals.json`) with the
+  candidate and with the old skill or without it, grades each run by script or by a grader agent through
+  `submit_grading`, and writes `grading.json`, `timing.json` and `benchmark.json` (means, deltas, assertions that do
+  not discriminate or are flaky). `Runtime.task` runs an agent as its user would, for Claude Code and Codex. The
+  `/evolve` recipe verifies its proposal when `EVALS` is set.
 
 ## 0.4.0
 

@@ -179,11 +179,14 @@ def test_the_default_recipe_is_the_installed_one_and_waits_for_enough_sessions(p
     assert 'class="chip success">success' in page and "too_few" in page and "0 claude session(s)" in page
 
 
-def test_the_default_recipe_shows_its_progress_and_proposes(project, monkeypatch):
+@pytest.mark.parametrize("verifying", [False, True])
+def test_the_default_recipe_shows_its_progress_and_proposes(project, monkeypatch, tmp_path, verifying):
     import dataclasses
+    import json
 
     import honed.curation
     import honed.reflection
+    import honed.verification
 
     lesson = {"reasoning": "r", "error_identification": "e", "root_cause_analysis": "c", "correct_approach": "a",
               "key_insight": "k", "ratings": [{"ref": "skills/retry/SKILL.md#L17", "usefulness": "harmful"}]}
@@ -208,13 +211,38 @@ def test_the_default_recipe_shows_its_progress_and_proposes(project, monkeypatch
             tool("finish", summary="Lowered the limit.")
         return Curator(runtime=ScriptedCurator(script))
 
+    verified = []
+
+    class ScriptedVerifier:  # The recipe's Verifier(RUNTIME, sandbox=SANDBOX): compares without running anything.
+        def __init__(self, harness, **options):
+            self.options = options
+
+        def verify(self, proposal, evals, *, baseline, runs, into):
+            verified.append((evals.skill_name, "max 2" in proposal.skills["retry"].instructions, baseline.version,
+                             runs, into))
+            return honed.verification.Benchmark(evals.skill_name, [])
+
     monkeypatch.setattr(honed.reflection, "Reflector", ScriptedReflector)
     monkeypatch.setattr(honed.curation, "Curator", curator)
+    monkeypatch.setattr(honed.verification, "Verifier", ScriptedVerifier)
     evolve.install_evolve_skill(project, "claude")
+    if verifying:
+        for skill in ("retry", "elsewhere"):  # Only skills the proposal has are verified.
+            (tmp_path / "evals" / skill / "evals").mkdir(parents=True)
+            (tmp_path / "evals" / skill / "evals" / "evals.json").write_text(
+                json.dumps({"skill_name": skill, "evals": [{"id": 1, "prompt": "Retry the upload"}]}))
+        recipe = project / ".claude/skills/evolve/evolve.py"
+        recipe.write_text(recipe.read_text().replace(
+            "EVALS: Path | None = None", f"EVALS: Path | None = Path({str(tmp_path / 'evals')!r})"))
     proposal = evolve.run(project)
     assert proposal.version == "1.0.1" and proposal.sessions == 3 and "max 2" in proposal.diff
     page = Path(proposal.progress).read_text()
-    assert page.count('class="chip success">success') == 5  # find_sessions, partition, source, reflect, curate.
+    assert page.count('class="chip success">success') == 6  # find_sessions … curate, then verify.
+    if verifying:
+        assert [entry[:4] for entry in verified] == [("retry", True, "1.0.0", 1)]
+        assert verified[0][4].name == "retry" and "verifying retry: 1 eval(s)" in page
+    else:
+        assert verified == []
     assert "3 claude session(s)" in page and "1 rating(s) (1 harmful)" in page and "Two tries are enough" in page
     assert f"{failed[0]}: no reflection (ended without a submission); going on without it" in page
     assert (project / ".honed/cache/progress.html").read_text() == page
