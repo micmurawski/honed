@@ -125,9 +125,6 @@ benchmarks/evolve.py            the benchmark recipe, copied from honed/evolve/r
 
 - **A cheaper judge.** `ProceduralGrader` makes one cached call per criterion, as the study did (the recipe's
   `JUDGE`, `honed benchmark test --judge`). See `docs/guides/roles.md`.
-
-### Built since
-
 - **Causal replay.** `honed.verification.replay` and `honed benchmark replay` grade kept runs again after a
   deterministic fix, which costs grading only, with no new runs.
 
