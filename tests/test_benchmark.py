@@ -364,3 +364,69 @@ def test_a_benchmark_round_proposes_only_a_change_that_scores_better(project, tm
     loaded = Benchmark.load(next(iter(cache.iterdir())))
     assert len(loaded.of(WITH_SKILL)) == 2 and all(run.store for run in loaded.runs)
 
+
+
+def test_a_round_with_several_candidates_merges_those_that_beat_the_release(project, tmp_path, monkeypatch):
+    import honed.curation
+    import honed.reflection
+    import honed.verification
+    from honed import evolve
+    from honed.curation import Curator
+    from honed.reflection import Reflector
+
+    from .test_curation import ScriptedCurator, edit
+    from .test_reflection import Scripted
+
+    evolve.install_evolve_skill(project, "claude")
+    bench = project / "benchmarks" / "lab"
+    write_tasks(bench / "data")
+    bench_folder(bench, {"path": "data"}, {"splits": {
+        "dev": ["antitrust/review-antitrust-matter-0", "tax/review-tax-matter-1"],
+        "test": ["banking/review-banking-matter-2", "real-estate/review-real-estate-matter-1"]}})
+    recipe = project / "benchmarks" / "evolve.py"
+    recipe.write_text(RECIPE.read_text().replace("CANDIDATES = 1", "CANDIDATES = 2").replace(
+        "MERGER = None", 'MERGER = ProceduralMerger("first")'))
+    git(project, "add", "-A")
+    git(project, "commit", "-q", "-m", "The benchmark")
+    lesson = {"reasoning": "r", "error_identification": "e", "root_cause_analysis": "c", "correct_approach": "a",
+              "key_insight": "k", "ratings": [{"ref": "skills/retry/SKILL.md#L17", "usefulness": "harmful"}]}
+    workers, curated = [], []
+
+    class ScriptedReflector:
+        def __init__(self, harness, **options):
+            pass
+
+        def handoff(self, prompt, session, agent, schema, *, provenance=None, **_):
+            reflection = Reflector(runtime=Scripted([lesson])).reflect(prompt, agent, schema)
+            return dataclasses.replace(reflection, evidence={"session": session.id, "provenance": provenance})
+
+    def curator(harness, **options):
+        edits = [("max 3", "max 2"), ("Use retries.", "Use retries: max 2 tries.")][len(curated)]
+
+        def script(root, tool):
+            curated.append(root)
+            edit(root, *edits)
+            assert not tool("commit_change", message=f"Change {len(curated)}")["error"]
+            tool("finish", summary="Changed one thing.")
+        return Curator(runtime=ScriptedCurator(script))
+
+    def verifier(*args, **kwargs):
+        workers.append(Worker())
+        return Verifier(runtime=workers[-1], grader=PassingGrader())
+
+    monkeypatch.setattr(honed.verification, "Verifier", verifier)
+    monkeypatch.setattr(honed.reflection, "Reflector", ScriptedReflector)
+    monkeypatch.setattr(honed.curation, "Curator", curator)
+
+    proposal = evolve.run(project, recipe=recipe)
+    log = (Path(proposal.progress).parent / "round.log").read_text()
+    assert len(curated) == 2 and proposal.version is not None, proposal.reason  # Each from its share.
+    assert "merged candidate/" in log and "merged: pooled 100.0%" in log
+    decisions = json.loads((Path(proposal.progress).parent / "decision.json").read_text())
+    assert [d["name"] for d in decisions] == ["candidate", "candidate-2", "merged"]
+    assert all(d["promote"] for d in decisions)
+    assert sum(worker.calls for worker in workers) == 8  # The release, two candidates and the merge: 2 cases each.
+    workspace = project / ".honed" / "workspace"
+    (branch,) = git(workspace, "branch", "--list", "--format=%(refname:short)", "*merge/*").split()
+    merged = git(workspace, "show", f"{branch}:skills/retry/SKILL.md")
+    assert merged.endswith("max 2") and "Use retries: max 2 tries." in merged  # Both candidates' changes.

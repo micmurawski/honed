@@ -125,6 +125,8 @@ benchmarks/evolve.py            the benchmark recipe, copied from honed/evolve/r
 
 - **A cheaper judge.** `ProceduralGrader` makes one cached call per criterion, as the study did (the recipe's
   `JUDGE`, `honed benchmark test --judge`). See `docs/guides/roles.md`.
+- **Several candidates a round.** The benchmark recipe's `CANDIDATES` curates several from shares of the
+  reflections, runs each on dev, merges the winners (`MERGER`), runs the merge, and proposes the best.
 
 ### Not built
 
@@ -138,8 +140,6 @@ benchmarks/evolve.py            the benchmark recipe, copied from honed/evolve/r
   model through Hugging Face's router, and Pi or OpenCode tasks would reach such models.
 - **Statistics.** A margin and the spread between trials are all there is. A paired comparison over cases (bootstrap,
   or a sign test over `per_eval`) would say more with 24 cases.
-- **Several candidates a round.** The study stacked mechanisms from earlier orphans. honed curates one candidate per
-  round, though `Merger` could combine several.
 - **Causal replay.** The study re-scored old transcripts after a deterministic fix, which costs no new runs.
 - **Report.** The Lineage view shows a benchmark as one "skill" row with its pass rate. Plotting the blended score,
   and marking which configurations were run on test, would make it a benchmark view.

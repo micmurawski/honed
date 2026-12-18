@@ -18,8 +18,8 @@ import os
 from collections import Counter
 from pathlib import Path
 
-from honed.benchmark import Suite, decide
-from honed.curation import Curator
+from honed.benchmark import Suite, decide, score
+from honed.curation import Curator, Merger, ProceduralMerger  # noqa: F401  (ProceduralMerger: for MERGER)
 from honed.evolve import FAILURE_MODES, SCHEMA, USEFULNESS, Evolution
 from honed.flow import Flow
 from honed.flow.decorators import node
@@ -46,6 +46,11 @@ TIMEOUT = 1800  # Seconds a reflection, curation or grading turn may take.
 # the held-out run, or the scores do not compare. Needs `pip install 'honed[api]'` and `ant auth login` (or a key).
 JUDGE = os.environ.get("HONED_JUDGE_MODEL") or None
 REFLECT_ON = 6  # The dev cases the release did worst on, each one run's session reflected on.
+# Candidates a round curates, each from its share of the reflections (the i-th takes every CANDIDATES-th), so they
+# differ. Each runs on dev; when more than one beats the release, MERGER merges those, the merge runs on dev too, and
+# the best-scoring of them is proposed. More candidates cost more runs: see `honed benchmark estimate --candidates`.
+CANDIDATES = 1
+MERGER = None  # None: an agentic Merger(RUNTIME); or a merger, e.g. ProceduralMerger("first") (no model).
 REFUSE_DEV_QUOTES = True  # A change that quotes a dev case is fitted to it: not proposed.
 
 PROMPTS = Path(__file__).resolve().parent / "prompts"
@@ -163,50 +168,97 @@ def reflect(run: Run, evolution: Evolution, candidate: AgentConfig):
                        f"({', '.join(f'{value} {label}' for label, value in rated.items()) or 'none'})")
 
 
-@node(validate=False, metadata={"runtime": RUNTIME})
+@node(validate=False, metadata={"runtime": RUNTIME, "candidates": CANDIDATES})
 def curate(evolution: Evolution, candidate: AgentConfig):
-    """One change, where the reflections show the configuration made runs fail."""
-    if not evolution.curated(candidate):
-        reflections = candidate.reflections(SCHEMA)
-        if not reflections:
-            evolution.nothing("no reflection succeeded")
-            return None, "stop"
-        curation = Curator(RUNTIME, timeout=TIMEOUT, sandbox=SANDBOX).curate(
-            CURATE, reflections, candidate, scales=[USEFULNESS, FAILURE_MODES])
-        for commit in curation.commits:
-            evolution.log.info(f"  {commit.sha[:10]} {commit.message.splitlines()[0]}")
-        evolution.log.info(f"curator: {curation.summary}")
-    proposal = candidate.reload()
-    if proposal.revision == evolution.release.revision:
+    """One change per candidate, where the reflections show the configuration made runs fail."""
+    reflections = candidate.reflections(SCHEMA)
+    proposals = []
+    for index in range(max(1, CANDIDATES)):
+        name = "candidate" if index == 0 else f"candidate-{index + 1}"
+        worktree = candidate if index == 0 else evolution.candidate(name)
+        share = reflections[index::max(1, CANDIDATES)]
+        if not evolution.curated(worktree):
+            if not share:
+                evolution.log.info(f"{name}: no reflection to curate from")
+                continue
+            if index > 0:
+                for reflection in share:
+                    if reflection.id not in {kept.id for kept in worktree.journal.reflections}:
+                        worktree.add_reflection(reflection)
+            curation = Curator(RUNTIME, timeout=TIMEOUT, sandbox=SANDBOX).curate(
+                CURATE, share, worktree, scales=[USEFULNESS, FAILURE_MODES])
+            for commit in curation.commits:
+                evolution.log.info(f"  {name} {commit.sha[:10]} {commit.message.splitlines()[0]}")
+            evolution.log.info(f"{name} curator: {curation.summary}")
+        proposal = worktree.reload()
+        if proposal.revision == evolution.release.revision:
+            evolution.log.info(f"{name}: the curator changed nothing")
+            continue
+        proposals.append(proposal)
+    if not reflections:
+        evolution.nothing("no reflection succeeded")
+        return None, "stop"
+    if not proposals:
         evolution.nothing("the curator changed nothing")
         return None, "stop"
-    return {"proposal": proposal}, "go"
+    return {"proposals": proposals}, "go"
 
 
 @node(validate=False)
-def guard(evolution: Evolution, suite: Suite, proposal: AgentConfig):
-    """The change quotes no case: never a test case, and (REFUSE_DEV_QUOTES) no dev case."""
+def guard(evolution: Evolution, suite: Suite, proposals: list):
+    """The changes that quote no case: never a test case, and (REFUSE_DEV_QUOTES) no dev case."""
+    kept = [proposal for proposal in proposals if _quotes(evolution, suite, proposal) is None]
+    if not kept:
+        evolution.nothing(_quotes(evolution, suite, proposals[0]) or "every change quotes a case")
+        return {"proposal": None}, "stop"
+    return {"proposals": kept}, "go"
+
+
+def _quotes(evolution: Evolution, suite: Suite, proposal: AgentConfig) -> str | None:
     for split in ("test", "dev"):
         found = suite.leaks(proposal, split)
         for leak in found:
             evolution.log.warning(f"{leak.file} quotes {split} case {leak.case}: {leak.text!r}")
         if found and (split == "test" or REFUSE_DEV_QUOTES):
-            evolution.nothing(f"the change quotes the {split} split ({len(found)} place(s)); not proposed")
-            return {"proposal": None}, "stop"
-    return None, "go"
+            return f"the change quotes the {split} split ({len(found)} place(s)); not proposed"
+    return None
 
 
 @node(validate=False)
-def verify(evolution: Evolution, suite: Suite, proposal: AgentConfig, incumbent: dict):
-    """The change's dev runs, and the decision: proposed only if it beats the release by the margin."""
-    summary = _summary(evolution, "candidate", _dev(evolution, suite, proposal, proposal))
-    decision = decide(summary, incumbent, suite.manifest.score)
-    evolution.log.info(f"score {decision.candidate:.4f} against {decision.incumbent:.4f}: {decision.reason}")
-    (evolution.folder / "decision.json").write_text(__import__("json").dumps(decision.to_dict(), indent=2) + "\n")
-    if not decision.promote:
-        evolution.nothing(f"not better on {suite.subject('dev')}: {decision.reason}")
+def verify(evolution: Evolution, suite: Suite, proposals: list, incumbent: dict):
+    """Each change's dev runs, and the decision: proposed only if it beats the release by the margin. With several
+    that do, their merge runs too, and the best of them is proposed."""
+    import json
+
+    weights = suite.manifest.score
+    decided = []
+    for proposal in proposals:
+        summary = _summary(evolution, proposal.workspace.name if proposal.workspace else "candidate",
+                           _dev(evolution, suite, proposal, proposal))
+        decided.append((proposal, decide(summary, incumbent, weights), summary))
+    winners = [(proposal, decision, summary) for proposal, decision, summary in decided if decision.promote]
+    if len(winners) > 1:
+        merger = MERGER or Merger(RUNTIME, timeout=TIMEOUT, sandbox=SANDBOX)
+        merge = merger.merge(CURATE, [proposal for proposal, _, _ in winners],
+                             into=evolution.folder / "candidates" / "merged")
+        evolution.log.info(f"merged {', '.join(merge.candidates)}: " + (merge.summary.splitlines() or [""])[0])
+        if _quotes(evolution, suite, merge.agent) is None:
+            summary = _summary(evolution, "merged", _dev(evolution, suite, merge.agent, merge.agent))
+            decided.append((merge.agent, decide(summary, incumbent, weights), summary))
+            if decided[-1][1].promote:
+                winners.append(decided[-1])
+    for proposal, decision, _ in decided:
+        name = proposal.workspace.name if proposal.workspace else "candidate"
+        evolution.log.info(f"{name}: score {decision.candidate:.4f} against {decision.incumbent:.4f}: "
+                           f"{decision.reason}")
+    (evolution.folder / "decision.json").write_text(json.dumps(
+        [{"name": proposal.workspace.name if proposal.workspace else None, **decision.to_dict()}
+         for proposal, decision, _ in decided] if len(decided) > 1 else decided[0][1].to_dict(), indent=2) + "\n")
+    if not winners:
+        evolution.nothing(f"not better on {suite.subject('dev')}: {decided[0][1].reason}")
         return {"proposal": None}
-    return {"proposal": proposal.reload()}
+    best = max(winners, key=lambda found: score(found[2], weights))[0]
+    return {"proposal": best.reload()}
 
 
 baseline - "stop" >> stop
