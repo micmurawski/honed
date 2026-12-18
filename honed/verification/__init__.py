@@ -4,7 +4,19 @@ See ``docs/development/sandbox-and-verifier.md`` and https://agentskills.io/skil
 """
 
 from .evals import Assertion, Eval, Evals
-from .grading import GRADING_TOOL, AssertionResult, Grading, GradingSubmission, grade, missing_deliverables, run_script
+from .grading import (
+    GRADING_TOOL,
+    AgenticGrader,
+    AssertionResult,
+    BaseGrader,
+    Grading,
+    GradingSubmission,
+    ProceduralGrader,
+    document_text,
+    grade,
+    missing_deliverables,
+    run_script,
+)
 from .record import VERIFICATIONS_FILE, load_verifications, record_verification, verification_record
 from .verifier import BASELINE, OLD_SKILL, WITH_SKILL, WITHOUT_SKILL, Benchmark, Run, Verifier
 
@@ -15,15 +27,19 @@ __all__ = [
     "VERIFICATIONS_FILE",
     "WITHOUT_SKILL",
     "WITH_SKILL",
+    "AgenticGrader",
     "Assertion",
     "AssertionResult",
+    "BaseGrader",
     "Benchmark",
     "Eval",
     "Evals",
     "Grading",
     "GradingSubmission",
+    "ProceduralGrader",
     "Run",
     "Verifier",
+    "document_text",
     "grade",
     "load_verifications",
     "missing_deliverables",

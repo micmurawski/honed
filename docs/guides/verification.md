@@ -39,8 +39,11 @@ folder, in the guide's layout), and are copied into each run's project at the sa
 }
 ```
 
-A plain assertion is judged by a grader agent. A `script` is a shell command run in the project after the run, which
-passes when it exits with 0: use one for anything code checks better than a model.
+A plain assertion is judged by the grader. A `script` is a shell command run in the project after the run, which
+passes when it exits with 0. `{"contains": "…"}` (case ignored) and `{"pattern": "…"}` (a regular expression) are
+matched against the deliverables, or else the final answer. Use these for anything code checks better than a model.
+The grader is an agent by default; [a procedural grader](roles.md#a-cheaper-grader) judges with direct model calls,
+which is much cheaper on a large rubric.
 
 Keep evals out of the agent's files, so the curator cannot change what judges it.
 

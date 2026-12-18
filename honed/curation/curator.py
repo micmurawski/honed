@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import tempfile
 import uuid
+from abc import abstractmethod
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -25,6 +26,7 @@ from honed.reflection.mcp import ToolSpec, serve
 from honed.reflection.runtimes import RUNTIMES, ReflectionError, Runtime
 from honed.resources.agent import AgentConfig
 from honed.resources.changes import detect_changes, frozen_changes
+from honed.resources.files import AgentFiles
 from honed.resources.git import _git, agent_at, branch_name, commit, commit_journal, is_worktree, record_commits
 from honed.resources.journal import Entry, Journal, Kept
 from honed.resources.ratings import RatingPolicy, RatingScale, since_last_modification
@@ -32,6 +34,7 @@ from honed.resources.reflection import ReflectionItem
 from honed.resources.targets import STRUCTURED_KINDS, ResourceTarget
 from honed.resources.views import agent_outline
 from honed.resources.workspace import JOURNAL_FILE, MANIFEST, mark_new_targets, read_workspace
+from honed.roles import Role
 from honed.sandbox import Sandbox
 
 PROTECTED = (JOURNAL_FILE, MANIFEST, ".gitattributes")
@@ -198,28 +201,49 @@ class CurationTools:
         ]
 
 
-class Curator:
-    """A curator: a harness and a model.
+@dataclass
+class CurationContext:
+    """What a curator works with: its clone of the workspace (on the candidate branch), the reflections and where
+    their ratings landed, and the tools that commit its edits. A procedural curator edits files in ``clone`` and
+    calls ``tools.commit_change(reason)`` per change; its return value is the summary."""
 
-        curator = Curator("codex")
-        curation = curator.curate(PROMPT, reflections, agent, scales=[usefulness])
-        curation.branch, curation.commits, curation.entries
-    """
-
-    def __init__(self, harness: str = "codex", *, model: str | None = None, effort: str | None = None,
-                 timeout: float = 1800, runtime: Runtime | None = None, sandbox: Sandbox | None = None):
-        """``sandbox`` is where the harness runs (default: on this machine; see ``honed.sandbox``)."""
-        if runtime is None:
-            if harness not in RUNTIMES or harness == "antigravity":
-                raise ValueError(f"no curator runtime for {harness!r}; available: codex, claude, pi, opencode")
-            runtime = RUNTIMES[harness](model=model, effort=effort, timeout=timeout, sandbox=sandbox)
-        elif sandbox is not None:
-            raise ValueError("give the sandbox to the runtime, not to the curator")
-        self.runtime = runtime
+    prompt: str
+    agent: AgentConfig
+    reflections: Sequence[Reflection]
+    items: list[_Item]
+    clone: Path
+    tools: CurationTools
+    outline: str | None
+    frozen: Sequence[str]
 
     @property
-    def harness(self) -> str:
-        return self.runtime.harness
+    def files(self) -> AgentFiles:
+        """The clone's configuration as it stands now (after the edits committed so far)."""
+        return read_workspace(self.clone, journal=False).files()
+
+    def message(self) -> str:
+        """The task as an agentic curator is given it."""
+        return _message(self.prompt, self.reflections, self.items, self.clone, self.outline, self.frozen)
+
+
+class BaseCurator(Role):
+    """Curates a workspace in response to reflections. Every kind works the same way around its own ``work``: a clone
+    on a new ``curation/…`` branch, commits checked by ``CurationTools`` (protected and frozen files kept), the journal
+    recording each change with its reason (or what was kept, and why), and the branch fetched back."""
+
+    @property
+    @abstractmethod
+    def author(self) -> str:
+        """Who the commits are by, e.g. ``curator (codex)``."""
+
+    @abstractmethod
+    def stamp(self) -> dict[str, Any]:
+        """What every journal entry records about the curator."""
+
+    @abstractmethod
+    def work(self, context: CurationContext) -> tuple[str | None, dict[str, Any]]:
+        """Make and commit the changes; return the summary (None: the curator did not finish) and what to record
+        about the work (its session, its usage)."""
 
     def curate(
         self,
@@ -248,24 +272,23 @@ class Curator:
         items = _items(reflections, journal)
         identifier = "curation_" + uuid.uuid4().hex
         branch = branch_name(root, "curation", identifier.removeprefix("curation_")[:12])
-        stamp = {"curation": identifier, "curator": self.harness,
-                 **({"model": self.runtime.model} if self.runtime.model else {}), **extra}
+        stamp = {"curation": identifier, **self.stamp(), **extra}
         with tempfile.TemporaryDirectory(prefix="honed-curation-") as directory:
             clone = Path(directory).resolve() / "agent"
             _git(Path(directory), "clone", "-q", "--no-checkout", str(root), str(clone))
             _git(clone, "checkout", "-q", "-b", branch, base)
-            tools = CurationTools(clone, f"curator ({self.harness})")
-            with serve(tools.specs()) as endpoint, self.runtime.conversation(clone, endpoint, edit=True) as talk:
-                talk.send(_message(prompt, reflections, items, clone, outline, agent.frozen))
-            if tools.summary is None:
+            tools = CurationTools(clone, self.author)
+            context = CurationContext(prompt, agent, reflections, items, clone, tools, outline, agent.frozen)
+            summary, record = self.work(context)
+            if summary is None:
                 raise CurationError("no_finish", f"The curator ended without calling finish "
                                     f"({len(tools.commits)} commit(s) made)")
-            if talk.usage:  # On every entry; the curation's ID tells readers to count it once.
-                stamp["usage"] = talk.usage.to_dict()
+            if record.get("usage"):  # On every entry; the curation's ID tells readers to count it once.
+                stamp["usage"] = record["usage"]
             recorded: list[Entry] = list(record_commits(clone, journal, since=base, **stamp))
             if not recorded:
                 revision = read_workspace(clone, journal=False).revision
-                recorded = [Kept(target=target, revision=revision, reason=tools.summary, extra=stamp)
+                recorded = [Kept(target=target, revision=revision, reason=summary, extra=stamp)
                             for target in _kept_targets(items, journal)]
                 journal.record(*recorded)
             if recorded:
@@ -276,10 +299,53 @@ class Curator:
             _git(root, "fetch", "-q", str(clone), f"{branch}:{branch}")
             if is_worktree(root):  # A candidate's worktree becomes the curated result.
                 _git(root, "merge", "-q", "--ff-only", branch)
-        curator = {"harness": self.harness, "model": self.runtime.model, "session": talk.id,
-                   **({"usage": talk.usage.to_dict()} if talk.usage else {})}
-        return Curation(identifier, root, base, branch, head, tuple(tools.commits), tuple(recorded), tools.summary,
-                        curator, tuple(reflection.id for reflection in reflections))
+        return Curation(identifier, root, base, branch, head, tuple(tools.commits), tuple(recorded), summary,
+                        {**self.describe(), **record}, tuple(reflection.id for reflection in reflections))
+
+
+class Curator(BaseCurator):
+    """The agentic curator: a harness and a model, editing the clone and committing through MCP tools.
+
+        curator = Curator("codex")
+        curation = curator.curate(PROMPT, reflections, agent, scales=[usefulness])
+        curation.branch, curation.commits, curation.entries
+    """
+
+    kind = "agentic"
+
+    def __init__(self, harness: str = "codex", *, model: str | None = None, effort: str | None = None,
+                 timeout: float = 1800, runtime: Runtime | None = None, sandbox: Sandbox | None = None):
+        """``sandbox`` is where the harness runs (default: on this machine; see ``honed.sandbox``)."""
+        if runtime is None:
+            if harness not in RUNTIMES or harness == "antigravity":
+                raise ValueError(f"no curator runtime for {harness!r}; available: codex, claude, pi, opencode")
+            runtime = RUNTIMES[harness](model=model, effort=effort, timeout=timeout, sandbox=sandbox)
+        elif sandbox is not None:
+            raise ValueError("give the sandbox to the runtime, not to the curator")
+        self.runtime = runtime
+
+    @property
+    def harness(self) -> str:
+        return self.runtime.harness
+
+    @property
+    def author(self) -> str:
+        return f"curator ({self.harness})"
+
+    def describe(self) -> dict[str, Any]:
+        return {"harness": self.harness, "model": self.runtime.model}
+
+    def stamp(self) -> dict[str, Any]:
+        return {"curator": self.harness, **({"model": self.runtime.model} if self.runtime.model else {})}
+
+    def work(self, context: CurationContext) -> tuple[str | None, dict[str, Any]]:
+        with serve(context.tools.specs()) as endpoint, \
+                self.runtime.conversation(context.clone, endpoint, edit=True) as talk:
+            talk.send(context.message())
+        return context.tools.summary, {"session": talk.id, **({"usage": talk.usage.to_dict()} if talk.usage else {})}
+
+
+AgenticCurator = Curator
 
 
 @dataclass(frozen=True)
@@ -316,10 +382,19 @@ def _kept_targets(items: list[_Item], journal: Journal) -> list[ResourceTarget]:
 
 def _message(prompt: str, reflections: Sequence[Reflection], items: list[_Item], workspace: Path,
              outline: str | None = None, frozen: Sequence[str] = ()) -> str:
+    listed, ratings = reviews(reflections, items, outline)
+    return (f"{INSTRUCTIONS}\n\n## Task\n\n{prompt}\n\n## Reflections\n\n{listed}\n\n## The configuration\n\n"
+            f"{WORKSPACE.format(workspace=workspace)}{frozen_note(frozen)}{ratings}\n\n## Committing\n\n{COMMITTING}")
+
+
+def reviews(reflections: Sequence[Reflection], items: list[_Item], outline: str | None = None) -> tuple[str, str]:
+    """The reflections, each with where its ratings landed; and the "Ratings so far" section (empty without an
+    outline)."""
     blocks = []
     for reflection in reflections:
         made = {"in-session": "by the session's own agent, in the session",
-                "handoff": "by a reviewer handed the session"}.get(reflection.mode, reflection.mode)
+                "handoff": "by a reviewer handed the session",
+                "rendered": "by a model reading the session's record"}.get(reflection.mode, reflection.mode)
         lines = [f"### `{reflection.id}` (on revision {reflection.revision}; {made})", "",
                  reflection.to_markdown(level=4).rstrip()]
         rated = [item for item in items if item.reflection is reflection]
@@ -334,8 +409,7 @@ def _message(prompt: str, reflections: Sequence[Reflection], items: list[_Item],
     listed = "\n\n".join(blocks) or "(no reflections)"
     ratings = (f"\n\n## Ratings so far\n\nEvery section with its ID and the ratings of its current text:\n\n"
                f"{outline.rstrip()}") if outline else ""
-    return (f"{INSTRUCTIONS}\n\n## Task\n\n{prompt}\n\n## Reflections\n\n{listed}\n\n## The configuration\n\n"
-            f"{WORKSPACE.format(workspace=workspace)}{frozen_note(frozen)}{ratings}\n\n## Committing\n\n{COMMITTING}")
+    return listed, ratings
 
 
 def frozen_note(frozen: Sequence[str]) -> str:

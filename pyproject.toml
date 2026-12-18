@@ -42,6 +42,7 @@ include = ["honed*"]
 mcp = []  # Now a dependency; kept so `honed[mcp]` still installs.
 aeg = []  # Now a dependency; kept so `honed[aeg]` still installs. pyarrow adds Parquet tables.
 docs = ["mkdocs>=1.6,<2"]
+api = ["anthropic>=2,<3"]  # Procedural roles calling Claude directly (honed.models.AnthropicModel).
 antigravity = ["google-antigravity==0.1.19"]
 dev = [
     "pytest>=8.0.0",

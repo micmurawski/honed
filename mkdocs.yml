@@ -46,6 +46,7 @@ nav:
       - Curate changes: guides/curation.md
       - Merge candidates: guides/merging.md
       - Verify skills: guides/verification.md
+      - Agentic and procedural roles: guides/roles.md
       - Evolve against a benchmark: guides/benchmarks.md
       - See how an agent evolved: guides/report.md
       - Evolve a project with /evolve: guides/evolve-skill.md
