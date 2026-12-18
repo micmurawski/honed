@@ -140,3 +140,9 @@ LAB is expensive:
   call per criterion.
 
 Try a small split first: a hand-made dev of 4–6 cases and `"runs": {"dev": 1}`.
+
+Price a round before it runs. `honed benchmark estimate benchmarks/lab` gives the runs and criteria a round makes,
+priced from earlier runs of the same benchmark (the agent's and the grader's usage, from each run's `timing.json` and
+`grading.json`). The recipe logs the same estimate at the start of a round. `BUDGET` (USD) or `BUDGET_TOKENS` stops it
+before any run when the estimate is higher. A first round has no history, so it is counted but not priced, and its runs
+price the next one. A harness that reports no cost (Claude Code in some setups) is priced in tokens only.

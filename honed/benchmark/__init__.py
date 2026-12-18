@@ -5,6 +5,7 @@ cases are the dev split a loop learns from, and which are held out). Its cases b
 ``docs/guides/benchmarks.md``.
 """
 
+from .budget import RoundEstimate, estimate_round, history, judged_criteria
 from .formats import FORMATS, lab_task
 from .guard import Leak, held_out_runs, leaks
 from .score import Decision, Weights, decide, score
@@ -19,6 +20,7 @@ __all__ = [
     "HeldOutError",
     "Leak",
     "Manifest",
+    "RoundEstimate",
     "Source",
     "SourceError",
     "Split",
@@ -27,8 +29,11 @@ __all__ = [
     "build",
     "cache_root",
     "decide",
+    "estimate_round",
     "fetch",
     "held_out_runs",
+    "history",
+    "judged_criteria",
     "lab_task",
     "leaks",
     "proportions",

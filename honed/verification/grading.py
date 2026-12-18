@@ -77,7 +77,8 @@ class Grading:
         total = len(self.results)
         return {"assertion_results": [result.to_dict() for result in self.results],
                 "summary": {"passed": self.passed, "failed": total - self.passed, "total": total,
-                            "pass_rate": round(self.pass_rate, 4)}}
+                            "pass_rate": round(self.pass_rate, 4)},
+                **({"grader_usage": self.usage.to_dict()} if self.usage else {})}
 
     @classmethod
     def failed(cls, case: Eval, reason: str) -> Grading:
