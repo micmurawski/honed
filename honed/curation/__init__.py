@@ -15,11 +15,13 @@ from .curator import (
     CurationTools,
     Curator,
 )
+from .mechanisms import MECHANISMS, add_hook, deliverables_gate, failures_named, install_mechanism
 from .merger import AgenticMerger, BaseMerger, Merge, MergeContext, Merger, Proposal, Version
 from .procedural import ModelChoice, ModelEdits, ProceduralCurator, ProceduralMerger, prune_harmful, ratings_by_target
 
 __all__ = [
     "INSTRUCTIONS",
+    "MECHANISMS",
     "AgenticCurator",
     "AgenticMerger",
     "BaseCurator",
@@ -39,6 +41,10 @@ __all__ = [
     "ProceduralMerger",
     "Proposal",
     "Version",
+    "add_hook",
+    "deliverables_gate",
+    "failures_named",
+    "install_mechanism",
     "prune_harmful",
     "ratings_by_target",
 ]
