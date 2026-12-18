@@ -87,7 +87,8 @@ def _split(folder: Path, by: str, test: int, harder: tuple[str, ...], balance: t
 @click.option("--split", "split_name", default="test", show_default=True)
 @click.option("--image", required=True, help="The Docker image the agent and the grader run in.")
 @click.option("--env-file", help="Variables for the container, e.g. ~/.config/honed/claude.env.")
-@click.option("--harness", type=click.Choice(["claude", "codex"]), default="claude", show_default=True)
+@click.option("--harness", type=click.Choice(["claude", "codex", "pi", "opencode"]), default="claude",
+              show_default=True)
 @click.option("--model", help="The model the agent under test runs.")
 @click.option("--parallel", type=int, default=4, show_default=True)
 @click.option("--judge", help="Grade procedurally with this Claude model (e.g. claude-sonnet-5-5), one cached call per "

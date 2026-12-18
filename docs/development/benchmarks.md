@@ -125,6 +125,8 @@ benchmarks/evolve.py            the benchmark recipe, copied from honed/evolve/r
 
 - **A cheaper judge.** `ProceduralGrader` makes one cached call per criterion, as the study did (the recipe's
   `JUDGE`, `honed benchmark test --judge`). See `docs/guides/roles.md`.
+- **Other models under test.** Pi and OpenCode run tasks too (`Runtime.task`, `Verifier("pi")`,
+  `honed benchmark test --harness pi`), so an open model behind a router can be the model under test.
 
 ### Not built
 
@@ -134,8 +136,6 @@ benchmarks/evolve.py            the benchmark recipe, copied from honed/evolve/r
 - **Mechanisms as code.** The curator can edit hooks and skill scripts, but its prompt leans towards instructions.
   The study's largest gains were deterministic checks, for example a Stop hook that refuses to finish until every
   deliverable is in `output/`. A curate prompt or tool that proposes hooks explicitly is worth trying.
-- **Other models under test.** Only Claude Code and Codex can run tasks (`Runtime.task`). The study tuned an open
-  model through Hugging Face's router, and Pi or OpenCode tasks would reach such models.
 - **Statistics.** A margin and the spread between trials are all there is. A paired comparison over cases (bootstrap,
   or a sign test over `per_eval`) would say more with 24 cases.
 - **Several candidates a round.** The study stacked mechanisms from earlier orphans. honed curates one candidate per

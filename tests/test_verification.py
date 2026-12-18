@@ -201,7 +201,18 @@ def commands(monkeypatch):
     seen = []
 
     def fake_run(command, *, cwd, timeout, stdin=None, env_overrides=None):
-        seen.append((command, stdin))
+        seen.append((command, stdin, env_overrides))
+        if "pi" in command:
+            return "\n".join(json.dumps(event) for event in (
+                {"type": "session", "id": "p9"},
+                {"type": "message_end", "message": {"role": "assistant", "stopReason": "stop", "content": [
+                    {"type": "text", "text": "made it"}], "usage": {"input": 40, "output": 2,
+                                                                    "cost": {"total": 0.02}}}}))
+        if "opencode" in command:
+            return "\n".join(json.dumps(event) for event in (
+                {"type": "text", "sessionID": "o9", "part": {"text": "made it"}},
+                {"type": "step_finish", "sessionID": "o9", "part": {"tokens": {"input": 40, "output": 2},
+                                                                     "cost": 0.03}}))
         if "codex" in command:
             return "\n".join(json.dumps(event) for event in (
                 {"type": "thread.started", "thread_id": "t9"},
@@ -218,7 +229,7 @@ def commands(monkeypatch):
 def test_a_task_runs_the_project_as_its_user_would_with_the_container_as_its_only_sandbox(commands, tmp_path):
     claude = ClaudeRuntime(model="m", sandbox=Docker("img")).task(tmp_path, "Chart it")
     assert (claude.answer, claude.session_id, claude.usage.total, claude.usage.cost) == ("made it", "c9", 42, 0.01)
-    command, stdin = commands[0]
+    command, stdin, _ = commands[0]
     agent = command[command.index("img") + 1:]
     assert agent[:2] == ["claude", "-p"] and stdin == "Chart it"
     assert agent[agent.index("--setting-sources") + 1] == "project" and "bypassPermissions" in agent
@@ -228,6 +239,31 @@ def test_a_task_runs_the_project_as_its_user_would_with_the_container_as_its_onl
     assert (codex.answer, codex.session_id, codex.usage.total) == ("made it", "t9", 42)
     assert 'sandbox_mode="danger-full-access"' in commands[1][0]
     assert not any(part.startswith("features.") for part in commands[1][0])  # Hooks and skills stay on.
+
+
+
+def test_pi_and_opencode_run_a_task_with_the_projects_own_setup(commands, tmp_path):
+    from honed.reflection.runtimes import OpenCodeRuntime, PiRuntime
+
+    pi = PiRuntime(model="openai/gpt-oss-120b", sandbox=Docker("img")).task(tmp_path, "Chart it")
+    assert (pi.answer, pi.session_id, pi.usage.total, pi.usage.cost) == ("made it", "p9", 42, 0.02)
+    command, stdin, _ = commands[0]
+    agent = command[command.index("img") + 1:]
+    assert agent[:4] == ["pi", "-p", "--mode", "json"] and agent[agent.index("--model") + 1] == "openai/gpt-oss-120b"
+    assert not any(flag.startswith("--no-") for flag in agent) and "--tools" not in agent  # Its skills and tools.
+    prompt = agent[-1]
+    assert prompt.startswith("@") and prompt.endswith("task.md") and not stdin
+    assert f"--mount=type=bind,src={tmp_path.resolve()},dst={tmp_path.resolve()}" in command  # Writable.
+    opencode = OpenCodeRuntime(model="m", effort="high", sandbox=Docker("img")).task(tmp_path, "Chart it")
+    assert (opencode.answer, opencode.session_id, opencode.usage.total, opencode.usage.cost) == (
+        "made it", "o9", 42, 0.03)
+    command = commands[1][0]
+    agent = command[command.index("img") + 1:]
+    assert agent[:2] == ["opencode", "run"] and agent[-1] == "Chart it" and "m#high" in agent
+    assert '--env=OPENCODE_PERMISSION={"*": "allow"}' in command  # The container is the only sandbox.
+    with pytest.raises(ReflectionError, match="sandbox"):
+        PiRuntime().task(tmp_path, "Chart it")
+    assert Verifier("pi").runtime.harness == "pi" and Verifier("opencode").runtime.harness == "opencode"
 
 
 def test_a_verification_is_committed_with_the_workspace_and_leaves_its_revision(agent, tmp_path):
