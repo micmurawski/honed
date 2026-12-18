@@ -33,6 +33,9 @@ WINDOW = timedelta(days=7)
 MIN_SESSIONS = 3
 BUDGET: float | None = None  # In USD: stop before reflecting when the round is estimated to cost more (e.g. 2.0).
 TIMEOUT = 900  # Seconds an agent's turn may take before it counts as stalled and fails.
+# Where reflectors and the curator run: None on this machine, or a container, e.g.
+# Docker("honed-agent", env_file="~/.config/honed/claude.env"), from honed.sandbox (see docs/reference/runtimes.md).
+SANDBOX = None
 # What of a session the reflector is handed: "session" (all of it, subagent threads appended to the main one as if
 # the same agent went on) or "root" (only the root thread, the main agent's own run; subagents show as their calls).
 REFLECT_ON = "session"
@@ -152,7 +155,7 @@ def reflect(handed: Session | Thread, evolution: Evolution, candidate: AgentConf
     evolution.log.info(f"{sid}{part}: reflecting with {RUNTIME}"
                        + (f" on its last {tail.tail} event(s)" if tail else "") + "…")
     try:
-        reflection = Reflector(RUNTIME, timeout=TIMEOUT).handoff(
+        reflection = Reflector(RUNTIME, timeout=TIMEOUT, sandbox=SANDBOX).handoff(
             REFLECT, handed, candidate, SCHEMA, provenance=provenance(evolution, handed.session),
             focus="\n\n".join(hints) or None, judged_from=tail.tail_from if tail else None)
     except ReflectionError as error:  # One failed reflection costs its session, not the round.
@@ -175,7 +178,7 @@ def curate(evolution: Evolution, candidate: AgentConfig):
         modes = Counter(reflection.mode for reflection in reflections)
         evolution.log.info(f"curating with {RUNTIME} from {len(reflections)} reflection(s) "
                            f"({', '.join(f'{n} {mode}' for mode, n in sorted(modes.items()))})…")
-        curation = Curator(RUNTIME, timeout=TIMEOUT).curate(CURATE.text, reflections, candidate,
+        curation = Curator(RUNTIME, timeout=TIMEOUT, sandbox=SANDBOX).curate(CURATE.text, reflections, candidate,
                                                              scales=[USEFULNESS, FAILURE_MODES])
         for commit in curation.commits:
             evolution.log.info(f"  {commit.sha[:10]} {commit.message.splitlines()[0]}")

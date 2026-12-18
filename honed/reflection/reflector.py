@@ -16,6 +16,7 @@ import tempfile
 import uuid
 from collections import Counter
 from collections.abc import Iterator, Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -23,6 +24,7 @@ from typing import Any
 
 from honed.resources.agent import AgentConfig
 from honed.resources.reflection import ReflectionItem, ReflectionSchema
+from honed.sandbox import Sandbox
 from honed.sessions.events import records
 from honed.sessions.install import InstalledSession
 from honed.sessions.redact import Redaction, summary
@@ -213,13 +215,18 @@ class Reflector:
         home: str | Path | None = None,
         runtime: Runtime | None = None,
         redaction: Redaction | None = None,
+        sandbox: Sandbox | None = None,
     ):
         """``timeout`` bounds each of the reflector's turns, in seconds. ``redaction`` is what is taken out of the
-        evidence before the reflector reads it (default: ``Redaction()``; ``Redaction.off()`` keeps everything)."""
+        evidence before the reflector reads it (default: ``Redaction()``; ``Redaction.off()`` keeps everything).
+        ``sandbox`` is where the harness runs (default: on this machine; see ``honed.sandbox``); with ``home``, a
+        sandboxed harness keeps its sessions there."""
         if runtime is None:
             if harness not in RUNTIMES:
                 raise ValueError(f"no reflector runtime for {harness!r}; available: {', '.join(RUNTIMES)}")
-            runtime = RUNTIMES[harness](model=model, effort=effort, timeout=timeout)
+            runtime = RUNTIMES[harness](model=model, effort=effort, timeout=timeout, sandbox=sandbox)
+        elif sandbox is not None:
+            raise ValueError("give the sandbox to the runtime, not to the reflector")
         self.runtime, self.home = runtime, home
         self.redaction = Redaction() if redaction is None else redaction
 
@@ -292,16 +299,22 @@ class Reflector:
         schema = ReflectionSchema.of(schema)
         if not self.runtime.can_fork:
             raise ReflectionError("capability", f"{self.harness} cannot continue a session; use reflect()")
-        installed = history.install(self.harness, home=self.home, overwrite=True, strict=False)
-        try:
-            counts = self.redaction.file(installed.path)
-            if counts:
-                installed = replace(installed, transformations=(
-                    *installed.transformations, f"redacted before the reflector read it: {summary(counts)}"))
-            return self._handoff(prompt, history, installed, agent, schema, provenance, extra, counts, focus,
-                                 judged_from)
-        finally:  # The copy only starts the reflector: left in the store, it would count as a session of the project.
-            Path(installed.path).unlink(missing_ok=True)
+        sandbox = getattr(self.runtime, "sandbox", None)
+        isolated = sandbox is not None and sandbox.isolated
+        # A sandboxed harness sees only its own home, so the copy goes there: a new one, unless ``home`` names it.
+        own_home = tempfile.TemporaryDirectory(prefix="honed-home-") if isolated and self.home is None else None
+        with own_home or nullcontext():
+            home = Path(own_home.name) if own_home else Path(self.home) if self.home is not None else None
+            installed = history.install(self.harness, home=home, overwrite=True, strict=False)
+            try:
+                counts = self.redaction.file(installed.path)
+                if counts:
+                    installed = replace(installed, transformations=(
+                        *installed.transformations, f"redacted before the reflector read it: {summary(counts)}"))
+                return self._handoff(prompt, history, installed, agent, schema, provenance, extra, counts, focus,
+                                     judged_from, home=home if isolated else None)
+            finally:  # The copy only starts the reflector: left in a store, it would count as a project session.
+                Path(installed.path).unlink(missing_ok=True)
 
     def _handoff(
         self,
@@ -315,6 +328,8 @@ class Reflector:
         counts: Counter[str],
         focus: str | None = None,
         judged_from: str | None = None,
+        *,
+        home: Path | None = None,
     ) -> Reflection:
         schema = ReflectionSchema.of(schema)
         session = history if isinstance(history, Session) else getattr(history, "session", None)
@@ -343,7 +358,7 @@ class Reflector:
             task += "\n\n## Where to look\n\n" + focus
         return self._run(
             task, agent, schema, fork=installed, evidence=evidence, extra=extra, notes=installed.transformations,
-            prompt=prompt,
+            prompt=prompt, home=home,
         )
 
     def _run(
@@ -358,6 +373,7 @@ class Reflector:
         notes: tuple[str, ...] = (),
         mcp_tools: Sequence[ToolSpec] = (),
         prompt: str | Prompt | None = None,
+        home: Path | None = None,
     ) -> Reflection:
         schema = ReflectionSchema.of(schema)
         files = agent.files()
@@ -367,8 +383,10 @@ class Reflector:
                      "the evidence — so do not rate them: " + ", ".join(f"`{p}`" for p in agent.frozen) + ".")
         with tempfile.TemporaryDirectory(prefix="honed-reflection-") as directory:
             workspace = files.write(Path(directory) / "agent")
-            with submission.serve(*mcp_tools) as tool, self.runtime.conversation(
-                workspace, tool, fork=fork
+            # ``home`` only when sandboxed: runtimes written before sandboxes do not take it.
+            with submission.serve(*mcp_tools) as tool, (
+                self.runtime.conversation(workspace, tool, fork=fork, home=home) if home is not None
+                else self.runtime.conversation(workspace, tool, fork=fork)
             ) as conversation:
                 conversation.send(
                     f"{INSTRUCTIONS}\n\n## Task\n\n{task}\n\n## Answer\n\n" + SUBMIT.format(workspace=workspace)

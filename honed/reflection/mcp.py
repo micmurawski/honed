@@ -18,6 +18,9 @@ from typing import Any
 
 from .runtimes import SERVER, ReflectionError, ToolEndpoint
 
+# Host names a harness may use for the server: this machine's, and Docker's name for it inside a container.
+LOCAL_HOSTS = ("127.0.0.1", "localhost", "[::1]", "host.docker.internal")
+
 
 @dataclass(frozen=True)
 class ToolSpec:
@@ -39,6 +42,7 @@ def serve(specs: Sequence[ToolSpec]) -> Iterator[ToolEndpoint]:
         from mcp.server.mcpserver import MCPServer
         from mcp.server.mcpserver.exceptions import ToolError
         from mcp.server.mcpserver.tools import Tool
+        from mcp.server.transport_security import TransportSecuritySettings
         from mcp.types import ToolAnnotations
     except ImportError as exc:
         raise ReflectionError("missing_runtime", "The mcp package is missing: reinstall honed") from exc
@@ -65,8 +69,15 @@ def serve(specs: Sequence[ToolSpec]) -> Iterator[ToolEndpoint]:
             tool.parameters = spec.parameters
         tools.append(tool)
     path = f"/{secrets.token_urlsafe(16)}/mcp"
+    # The default protection against DNS rebinding, widened to the name containers reach this machine by
+    # (honed.sandbox). The server still listens on the loopback only, behind a random path.
+    security = TransportSecuritySettings(
+        enable_dns_rebinding_protection=True,
+        allowed_hosts=[f"{host}:*" for host in LOCAL_HOSTS],
+        allowed_origins=[f"http://{host}:*" for host in LOCAL_HOSTS],
+    )
     app = MCPServer(SERVER, tools=tools, log_level="WARNING").streamable_http_app(
-        streamable_http_path=path, stateless_http=True, json_response=True
+        streamable_http_path=path, stateless_http=True, json_response=True, transport_security=security
     )
     sock = socket.socket()
     sock.bind(("127.0.0.1", 0))

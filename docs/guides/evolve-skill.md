@@ -82,6 +82,9 @@ before any model call. Sessions whose reflections will be reused cost nothing an
 Every reflection and curation turn is bounded by `TIMEOUT` (900 seconds): a stalled API call or a harness waiting on
 input fails that run instead of holding the round, and a round goes on without a reflection that failed.
 
+Reflectors and the curator run on your machine, with their harness's read-only (or edit-only) tools. Set `SANDBOX` in
+the recipe to run them in a container instead: see [sandboxes](../reference/runtimes.md#sandboxes).
+
 ## What the reflector sees
 
 Each session is redacted before a reflector reads it: known token shapes (cloud, Git hosting, model APIs, chat), private
@@ -122,6 +125,7 @@ WINDOW = timedelta(days=7)
 MIN_SESSIONS = 3
 BUDGET: float | None = None  # In USD: stop before reflecting when the round is estimated to cost more.
 TIMEOUT = 900  # Seconds an agent's turn may take before it counts as stalled and fails.
+SANDBOX = None  # Or a container: Docker("honed-agent", env_file=...) from honed.sandbox.
 SCHEMA = Lesson  # What a reflection answers: a pydantic model (the default is honed.evolve.SCHEMA).
 
 

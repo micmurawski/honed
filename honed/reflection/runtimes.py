@@ -26,12 +26,13 @@ import subprocess
 import tempfile
 import uuid
 from abc import ABC, abstractmethod
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 from typing import Any
 
+from honed.sandbox import Host, Room, Sandbox, SandboxError, home_for, run_name
 from honed.sessions import InstalledSession
 
 
@@ -58,6 +59,10 @@ class ToolEndpoint:
     def qualified(self) -> tuple[str, ...]:
         """The tools' names as Claude and Pi expose them."""
         return tuple(f"mcp__{SERVER}__{tool}" for tool in self.tools)
+
+    def seen_from(self, sandbox: Sandbox) -> str:
+        """The URL as a process in ``sandbox`` reaches it."""
+        return self.url.replace("//127.0.0.1:", f"//{sandbox.tool_host}:", 1)
 
 
 @dataclass(frozen=True)
@@ -111,22 +116,28 @@ class Conversation(ABC):
 
 class Runtime(ABC):
     """Runs reflector sessions in one harness. ``timeout`` bounds each turn, in seconds: a turn that stalls (a hung
-    API call, a harness waiting on input) fails with a ``timeout`` error instead of holding the round."""
+    API call, a harness waiting on input) fails with a ``timeout`` error instead of holding the round.
+
+    ``sandbox`` is where the harness runs (default: on this machine; see ``honed.sandbox``)."""
 
     harness: str
     can_fork: bool = True
 
-    def __init__(self, *, model: str | None = None, effort: str | None = None, timeout: float = 900):
+    def __init__(self, *, model: str | None = None, effort: str | None = None, timeout: float = 900,
+                 sandbox: Sandbox | None = None):
         self.model, self.effort, self.timeout = model, effort, timeout
+        self.sandbox = sandbox or Host()
 
     @abstractmethod
     def conversation(
-        self, workspace: Path, tool: ToolEndpoint, *, fork: InstalledSession | None = None, edit: bool = False
+        self, workspace: Path, tool: ToolEndpoint, *, fork: InstalledSession | None = None, edit: bool = False,
+        home: Path | None = None,
     ) -> AbstractContextManager[Conversation]:
         """Open a session in ``workspace`` with ``tool`` connected; with ``fork``, a fork of an installed session.
 
         Sessions only read files, unless ``edit``: then they may also edit files inside ``workspace``
-        (never run commands — anything else goes through honed's tools).
+        (never run commands — anything else goes through honed's tools). ``home`` is the home directory a sandboxed
+        harness keeps its sessions in, where ``fork`` was installed; without one it gets an empty home of its own.
         """
 
 
@@ -158,6 +169,26 @@ def _run(command: list[str], *, cwd: Path, timeout: float, stdin: str | None = N
     return result.stdout
 
 
+def _exec(sandbox: Sandbox, command: list[str], *, room: Room, timeout: float, stdin: str | None = None,
+          env_overrides: Mapping[str, str] | None = None) -> str:
+    """Run a harness command in ``sandbox``; on this machine exactly as ``_run`` does."""
+    if not sandbox.isolated:
+        extra = {"env_overrides": dict(env_overrides)} if env_overrides else {}
+        return _run(command, cwd=room.cwd or room.workspace, timeout=timeout, stdin=stdin, **extra)
+    try:
+        sandbox.check()
+    except SandboxError as exc:
+        raise ReflectionError("sandbox", str(exc)) from exc
+    name = run_name()
+    wrapped = sandbox.wrap(command, room, env=env_overrides or {}, name=name)
+    try:
+        return _run(wrapped, cwd=room.workspace, timeout=timeout, stdin=stdin)
+    except ReflectionError as exc:
+        if exc.code == "timeout":
+            sandbox.stop(name)  # Killing the docker client leaves its container running.
+        raise
+
+
 # --- Codex -------------------------------------------------------------------------------------------------------
 
 # Configuration overrides for the reflector's own run only; no user configuration file is edited.
@@ -181,20 +212,24 @@ class CodexRuntime(Runtime):
 
     @contextmanager
     def conversation(
-        self, workspace: Path, tool: ToolEndpoint, *, fork: InstalledSession | None = None, edit: bool = False
+        self, workspace: Path, tool: ToolEndpoint, *, fork: InstalledSession | None = None, edit: bool = False,
+        home: Path | None = None,
     ) -> Iterator[Conversation]:
         if fork is not None and not Path(fork.path).is_file():
             raise ReflectionError("missing_history", f"Installed Codex session not found: {fork.path}")
-        yield _CodexConversation(self, workspace, tool, fork, edit)
+        with home_for(self.sandbox, home) as sandbox_home:
+            yield _CodexConversation(self, workspace, tool, fork, edit, sandbox_home)
 
 
 class _CodexConversation(Conversation):
     """``codex exec``: the first turn starts a thread (or forks the handed-off one), later turns resume it."""
 
     def __init__(
-        self, runtime: CodexRuntime, workspace: Path, tool: ToolEndpoint, fork: InstalledSession | None, edit: bool
+        self, runtime: CodexRuntime, workspace: Path, tool: ToolEndpoint, fork: InstalledSession | None, edit: bool,
+        home: Path | None = None,
     ):
         self.runtime, self.workspace, self.tool, self.fork, self.edit = runtime, workspace, tool, fork, edit
+        self.room = Room(workspace, writable=edit, home=home)
         # Codex reports the thread's running total, and a fork's starts from its parent's: a turn used the difference.
         self._total = _codex_thread_total(Path(fork.path)) if fork is not None else Usage()
 
@@ -208,7 +243,7 @@ class _CodexConversation(Conversation):
         command += ["-", "--json", "--skip-git-repo-check"]  # The message comes on stdin.
         overrides = (
             *_CODEX_OVERRIDES,
-            f'mcp_servers.{SERVER}.url="{self.tool.url}"',
+            f'mcp_servers.{SERVER}.url="{self.tool.seen_from(self.runtime.sandbox)}"',
             f'mcp_servers.{SERVER}.default_tools_approval_mode="approve"',
             'approval_policy="never"',
             f'sandbox_mode="{"workspace-write" if self.edit else "read-only"}"',  # resume and fork take no -s
@@ -217,7 +252,7 @@ class _CodexConversation(Conversation):
         for override in overrides:
             command += ["-c", override]
         command += ["-m", self.runtime.model] if self.runtime.model else []
-        output = _run(command, cwd=self.workspace, timeout=self.runtime.timeout, stdin=message)
+        output = _exec(self.runtime.sandbox, command, room=self.room, timeout=self.runtime.timeout, stdin=message)
         answer, failure = None, None
         for line in output.split("\n"):  # JSON Lines: a string may hold U+2028, which splitlines() cuts at.
             try:
@@ -270,15 +305,18 @@ class ClaudeRuntime(Runtime):
 
     @contextmanager
     def conversation(
-        self, workspace: Path, tool: ToolEndpoint, *, fork: InstalledSession | None = None, edit: bool = False
+        self, workspace: Path, tool: ToolEndpoint, *, fork: InstalledSession | None = None, edit: bool = False,
+        home: Path | None = None,
     ) -> Iterator[Conversation]:
         if fork is not None and not Path(fork.path).is_file():
             raise ReflectionError("missing_history", f"Installed Claude session not found: {fork.path}")
-        conversation = _ClaudeConversation(self, workspace, tool, fork, edit)
+        conversation: _ClaudeConversation | None = None
         try:
-            yield conversation
+            with home_for(self.sandbox, home) as sandbox_home:
+                conversation = _ClaudeConversation(self, workspace, tool, fork, edit, sandbox_home)
+                yield conversation
         finally:
-            if fork is not None and conversation.id is not None:
+            if fork is not None and conversation is not None and conversation.id is not None:
                 # Claude records the fork beside the copy, in the store of the folder the session ran in, where it
                 # would count as a session of that project.
                 transcript = Path(fork.path).with_name(conversation.id)
@@ -288,14 +326,17 @@ class ClaudeRuntime(Runtime):
 
 class _ClaudeConversation(Conversation):
     def __init__(
-        self, runtime: ClaudeRuntime, workspace: Path, tool: ToolEndpoint, fork: InstalledSession | None, edit: bool
+        self, runtime: ClaudeRuntime, workspace: Path, tool: ToolEndpoint, fork: InstalledSession | None, edit: bool,
+        home: Path | None = None,
     ):
         self.runtime, self.workspace, self.tool, self.fork, self.edit = runtime, workspace, tool, fork, edit
         # Claude finds a session by the directory it was recorded in, so a fork runs there.
         self.cwd = Path(_claude_cwd(fork)) if fork is not None else workspace
+        self.room = Room(workspace, writable=edit, cwd=self.cwd, home=home,
+                         read_only=(self.cwd,) if self.cwd != workspace else ())
 
     def send(self, message: str) -> str:
-        servers = {"mcpServers": {SERVER: {"type": "http", "url": self.tool.url}}}
+        servers = {"mcpServers": {SERVER: {"type": "http", "url": self.tool.seen_from(self.runtime.sandbox)}}}
         command = [
             "claude",
             "-p",
@@ -326,7 +367,7 @@ class _ClaudeConversation(Conversation):
             command += ["--resume", self.fork.session_id, "--fork-session"]
         if not self.cwd.is_dir():
             raise ReflectionError("missing_workspace", f"The session's working directory does not exist: {self.cwd}")
-        output = _run(command, cwd=self.cwd, timeout=self.runtime.timeout, stdin=message)
+        output = _exec(self.runtime.sandbox, command, room=self.room, timeout=self.runtime.timeout, stdin=message)
         try:
             result = json.loads(output)
         except ValueError as exc:
@@ -361,16 +402,18 @@ class PiRuntime(Runtime):
 
     @contextmanager
     def conversation(
-        self, workspace: Path, tool: ToolEndpoint, *, fork: InstalledSession | None = None, edit: bool = False
+        self, workspace: Path, tool: ToolEndpoint, *, fork: InstalledSession | None = None, edit: bool = False,
+        home: Path | None = None,
     ) -> Iterator[Conversation]:
-        with tempfile.TemporaryDirectory(prefix="honed-pi-") as directory:
+        with tempfile.TemporaryDirectory(prefix="honed-pi-") as directory, \
+                home_for(self.sandbox, home) as sandbox_home:
             extension = Path(directory) / "submit.ts"  # Registers the submit tool's server for this run only.
-            config = json.dumps({"url": tool.url, "exposure": "direct"})
+            config = json.dumps({"url": tool.seen_from(self.sandbox), "exposure": "direct"})
             extension.write_text(
                 f"export default function (pi: any) {{ pi.registerMcpServer({json.dumps(SERVER)}, {config}); }}\n",
                 encoding="utf-8",
             )
-            yield _PiConversation(self, workspace, tool, extension, fork, Path(directory), edit)
+            yield _PiConversation(self, workspace, tool, extension, fork, Path(directory), edit, sandbox_home)
 
 
 class _PiConversation(Conversation):
@@ -383,9 +426,12 @@ class _PiConversation(Conversation):
         fork: InstalledSession | None,
         prompts: Path,
         edit: bool = False,
+        home: Path | None = None,
     ):
         self.runtime, self.workspace, self.tool, self.extension = runtime, workspace, tool, extension
         self.fork, self.prompts, self.turns, self.edit = fork, prompts, 0, edit
+        shown = (prompts, *([Path(fork.path).parent] if fork is not None else []))
+        self.room = Room(workspace, writable=edit, home=home, read_only=shown)
 
     def send(self, message: str) -> str:
         self.turns += 1
@@ -416,7 +462,7 @@ class _PiConversation(Conversation):
             command += ["--fork", str(self.fork.path)]
         else:
             command += ["--session-id", str(uuid.uuid4())]
-        output = _run([*command, f"@{prompt}"], cwd=self.workspace, timeout=self.runtime.timeout)
+        output = _exec(self.runtime.sandbox, [*command, f"@{prompt}"], room=self.room, timeout=self.runtime.timeout)
         answer = None
         for line in output.split("\n"):  # JSON Lines: a string may hold U+2028, which splitlines() cuts at.
             try:
@@ -458,9 +504,11 @@ class OpenCodeRuntime(Runtime):
 
     @contextmanager
     def conversation(
-        self, workspace: Path, tool: ToolEndpoint, *, fork: InstalledSession | None = None, edit: bool = False
+        self, workspace: Path, tool: ToolEndpoint, *, fork: InstalledSession | None = None, edit: bool = False,
+        home: Path | None = None,
     ) -> Iterator[Conversation]:
-        with tempfile.TemporaryDirectory(prefix="honed-opencode-") as directory:
+        with tempfile.TemporaryDirectory(prefix="honed-opencode-") as directory, \
+                home_for(self.sandbox, home) as sandbox_home:
             config = Path(directory) / "opencode.json"
             permissions = [
                 {"action": "*", "resource": "*", "effect": "deny"},
@@ -474,18 +522,20 @@ class OpenCodeRuntime(Runtime):
             ]
             config.write_text(json.dumps({
                 "$schema": "https://opencode.ai/config.json",
-                "mcp": {"servers": {"honed": {"type": "remote", "url": tool.url, "codemode": False}}},
+                "mcp": {"servers": {"honed": {"type": "remote", "url": tool.seen_from(self.sandbox),
+                                              "codemode": False}}},
                 "permissions": permissions,
             }), encoding="utf-8")
             environment = {"OPENCODE_CONFIG": str(config), "OPENCODE_DISABLE_AUTOUPDATE": "true"}
-            conversation = _OpenCodeConversation(self, workspace, tool, environment)
+            shown = (Path(directory), *([Path(fork.path).parent] if fork is not None else []))
+            room = Room(workspace, writable=edit, home=sandbox_home, read_only=shown)
+            conversation = _OpenCodeConversation(self, workspace, tool, environment, room)
             imported_id = None
             if fork is not None:
                 if not fork.path.is_file():
                     raise ReflectionError("missing_history", f"Installed OpenCode session not found: {fork.path}")
-                _run(["opencode", "session", "import", str(fork.path), "--directory", str(workspace),
-                      "--standalone"], cwd=workspace,
-                     timeout=self.timeout, env_overrides=environment)
+                _exec(self.sandbox, ["opencode", "session", "import", str(fork.path), "--directory", str(workspace),
+                                     "--standalone"], room=room, timeout=self.timeout, env_overrides=environment)
                 imported_id = fork.session_id
             conversation.fork_id = imported_id
             try:
@@ -494,16 +544,17 @@ class OpenCodeRuntime(Runtime):
                 for session_id in (conversation.id, imported_id):
                     if session_id:
                         try:
-                            _run(["opencode", "session", "delete", session_id, "--standalone"],
-                                 cwd=workspace, timeout=min(self.timeout, 30), env_overrides=environment)
+                            _exec(self.sandbox, ["opencode", "session", "delete", session_id, "--standalone"],
+                                  room=room, timeout=min(self.timeout, 30), env_overrides=environment)
                         except ReflectionError:
                             pass
 
 
 class _OpenCodeConversation(Conversation):
     def __init__(self, runtime: OpenCodeRuntime, workspace: Path, tool: ToolEndpoint,
-                 environment: dict[str, str]):
+                 environment: dict[str, str], room: Room | None = None):
         self.runtime, self.workspace, self.tool, self.environment = runtime, workspace, tool, environment
+        self.room = room or Room(workspace)
         self.id: str | None = None
         self.fork_id: str | None = None
 
@@ -517,8 +568,8 @@ class _OpenCodeConversation(Conversation):
         elif self.id:
             command.extend(["--session", self.id])
         command.append(message)
-        output = _run(command, cwd=self.workspace, timeout=self.runtime.timeout,
-                      env_overrides=self.environment)
+        output = _exec(self.runtime.sandbox, command, room=self.room, timeout=self.runtime.timeout,
+                       env_overrides=self.environment)
         texts: list[str] = []
         for line in output.split("\n"):  # JSON Lines: a string may hold U+2028, which splitlines() cuts at.
             try:
@@ -555,7 +606,8 @@ class AntigravityRuntime(Runtime):
     can_fork = False
 
     def conversation(
-        self, workspace: Path, tool: ToolEndpoint, *, fork: InstalledSession | None = None, edit: bool = False
+        self, workspace: Path, tool: ToolEndpoint, *, fork: InstalledSession | None = None, edit: bool = False,
+        home: Path | None = None,
     ) -> AbstractContextManager[Conversation]:
         raise ReflectionError("capability", "Antigravity cannot connect the submit_reflection tool for one run")
 
