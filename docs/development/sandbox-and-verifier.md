@@ -116,7 +116,8 @@ Human notes go in `feedback.json`, as in the guide.
 ### In the learning cycle
 
 - `Verification` is recorded with the candidate like a curation, so the report shows it beside the change.
-  *Built:* not yet; the benchmark is written to the round's folder and summarised in the round's log.
+  *Built:* as a line of `verifications.jsonl` on the candidate's branch (union-merged), outside the journal; the
+  report's Lineage view places every candidate by it.
 - The `/evolve` recipe gets an optional `verify` node after `curate` (off by default: it costs runs × evals × 2
   agent sessions plus grading), with `EVALS`, `RUNS` and `SANDBOX` settings. A candidate whose pass rate drops
   below the baseline's is marked, not discarded: merging stays a person's decision.

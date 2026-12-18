@@ -55,6 +55,10 @@ class Sandbox(ABC):
         """The host name under which a process inside reaches honed's tool server on this machine."""
         return "127.0.0.1"
 
+    def describe(self) -> str:
+        """A short name for where things ran, as recorded with a verification (e.g. ``docker:honed-agent``)."""
+        return type(self).__name__.lower()
+
     def check(self) -> None:
         """Raise ``SandboxError`` if the sandbox cannot work, before anything runs in it."""
 
@@ -117,6 +121,9 @@ class Docker(Sandbox):
     @property
     def tool_host(self) -> str:
         return "127.0.0.1" if self.network == "host" else "host.docker.internal"
+
+    def describe(self) -> str:
+        return f"docker:{self.image}" + ("" if self.network == "bridge" else f" network={self.network}")
 
     def check(self) -> None:
         if self.image in _CHECKED:

@@ -58,6 +58,11 @@ For every eval, in each configuration, `runs` times:
 
 A run that fails (a timeout, a crash) counts as failing every assertion, and is listed under `errors`.
 
+When the candidate was read from a workspace, the benchmark's summary is also committed to its `verifications.jsonl`
+(`record=False` turns that off): the revision verified, the baseline, the harness, the sandbox it ran in, and the
+`run_summary`, flagged assertions and errors. The configuration and its revision do not change. The report's
+[Lineage view](report.md#lineage) reads it from every branch.
+
 The folder `into` gets the guide's layout:
 
 ```text
@@ -72,7 +77,8 @@ the guide suggests, and verify the next iteration into a new folder.
 
 ## In /evolve
 
-Set `EVALS` in the recipe to a folder of `<skill>/evals/evals.json`, and `SANDBOX` to a container. After curation, each
+Set `EVALS` in the recipe to a folder of `<skill>/evals/evals.json`, and `SANDBOX` to a container: without one the
+round logs why and does not verify, since the agent under test runs commands. After curation, each
 skill the proposal has is verified against the release, `RUNS` times per eval, into the round's folder under
 `verify/<skill>/`; the round's log shows the change in pass rate, time and tokens. A worse result does not stop the
 proposal: applying it stays your decision.

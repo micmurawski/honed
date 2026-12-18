@@ -226,3 +226,25 @@ def test_a_task_runs_the_project_as_its_user_would_with_the_container_as_its_onl
     assert (codex.answer, codex.session_id, codex.usage.total) == ("made it", "t9", 42)
     assert 'sandbox_mode="danger-full-access"' in commands[1][0]
     assert not any(part.startswith("features.") for part in commands[1][0])  # Hooks and skills stay on.
+
+
+def test_a_verification_is_committed_with_the_workspace_and_leaves_its_revision(agent, tmp_path):
+    from honed.resources import AgentConfig
+    from honed.resources.git import _git
+    from honed.verification import VERIFICATIONS_FILE, load_verifications
+
+    workspace = agent.init_workspace(tmp_path / "ws")
+    before = workspace.revision
+    evals = Evals.load(write_evals(tmp_path / "skill", CASES))
+    Verifier(runtime=Agent(), grader=Grader(), unsafe_host=True).verify(workspace, evals, into=tmp_path / "out")
+    root = workspace.workspace
+    [record] = load_verifications((root / VERIFICATIONS_FILE).read_text())
+    assert record["revision"] == before == AgentConfig.from_workspace(root).revision  # Not part of the agent.
+    assert record["skill"] == "retry" and record["baseline"]["configuration"] == WITHOUT_SKILL
+    assert record["sandbox"] == "host" and record["isolated"] is False  # Recorded, so the report can flag it.
+    assert record["run_summary"]["with_skill"]["pass_rate"]["mean"] == 1.0 and record["runs"] == 1
+    assert "verifications.jsonl merge=union" in (root / ".gitattributes").read_text()
+    assert not _git(root, "status", "--porcelain").strip()  # Committed.
+    assert _git(root, "log", "-1", "--format=%s").decode().startswith("Verify retry: pass rate 100%")
+    assert Docker("img").describe() == "docker:img"
+    assert Docker("img", network="host").describe() == "docker:img network=host"

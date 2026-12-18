@@ -937,7 +937,10 @@ every assertion, passed or failed, with its **evidence**, through
 Per configuration, the mean and standard deviation of the pass rate, time and
 tokens, and the **delta** between them; plus the assertions to look at again:
 ones that pass in every run of both configurations (they do not tell the skill
-apart), fail in every run, or pass only sometimes (flaky).
+apart), fail in every run, or pass only sometimes (flaky). Its summary is
+committed to the candidate's `verifications.jsonl`, a **verification record**
+that names the revision verified and the sandbox it ran in; the report's
+**Lineage** places every candidate by it.
 
 ### In code
 
@@ -946,6 +949,7 @@ apart), fail in every run, or pass only sometimes (flaky).
 | Evals | `verification.Evals.load(path)` → `Evals` (`skill_name`, `evals`: `Eval` with `prompt`, `expected_output`, `files`, `assertions`) |
 | Verifying | `verification.Verifier(harness, sandbox=…).verify(candidate, evals, into=…, baseline=None, runs=1)` → `Benchmark` (`runs`, `summary(configuration)`, `delta`, `assertions()`) |
 | A run | `Runtime.task(project, prompt)` → `TaskRun` (`answer`, `usage`, `seconds`) |
+| Recording | `verification.record_verification(agent, verification_record(benchmark, …))` → a line of the workspace's `verifications.jsonl`, committed; `Verifier.verify` does it for a workspace's candidate |
 
 ## /evolve
 
