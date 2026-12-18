@@ -10,6 +10,7 @@ from .guard import Leak, held_out_runs, leaks
 from .score import Decision, Weights, decide, score
 from .source import Source, SourceError, cache_root, fetch
 from .split import Split, build, proportions, quartiles
+from .stats import Paired, paired, sign_test
 from .suite import MANIFEST, HeldOutError, Manifest, Suite
 
 __all__ = [
@@ -19,6 +20,7 @@ __all__ = [
     "HeldOutError",
     "Leak",
     "Manifest",
+    "Paired",
     "Source",
     "SourceError",
     "Split",
@@ -31,7 +33,9 @@ __all__ = [
     "held_out_runs",
     "lab_task",
     "leaks",
+    "paired",
     "proportions",
     "quartiles",
     "score",
+    "sign_test",
 ]
