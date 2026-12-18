@@ -128,6 +128,7 @@ def baseline(evolution: Evolution):
             chosen.append(run)
             evolution.log.info(f"  to reflect on: {eval_id} ({rate:.0%} of its criteria over its runs)")
     return {"suite": suite, "candidate": candidate, "incumbent": _summary(evolution, "release", runs),
+            "incumbent_cases": runs.per_eval(WITH_SKILL),
             "to_reflect": chosen}, "go"
 
 
@@ -197,10 +198,14 @@ def guard(evolution: Evolution, suite: Suite, proposal: AgentConfig):
 
 
 @node(validate=False)
-def verify(evolution: Evolution, suite: Suite, proposal: AgentConfig, incumbent: dict):
-    """The change's dev runs, and the decision: proposed only if it beats the release by the margin."""
-    summary = _summary(evolution, "candidate", _dev(evolution, suite, proposal, proposal))
-    decision = decide(summary, incumbent, suite.manifest.score)
+def verify(evolution: Evolution, suite: Suite, proposal: AgentConfig, incumbent: dict, incumbent_cases: dict):
+    """The change's dev runs, and the decision: proposed only if it beats the release by the margin (and, with the
+    score's ``significance``, case by case)."""
+    runs = _dev(evolution, suite, proposal, proposal)
+    summary = _summary(evolution, "candidate", runs)
+    decision = decide(summary, incumbent, suite.manifest.score, cases=(runs.per_eval(WITH_SKILL), incumbent_cases))
+    if decision.paired:
+        evolution.log.info(f"case by case: {decision.paired}")
     evolution.log.info(f"score {decision.candidate:.4f} against {decision.incumbent:.4f}: {decision.reason}")
     (evolution.folder / "decision.json").write_text(__import__("json").dumps(decision.to_dict(), indent=2) + "\n")
     if not decision.promote:
