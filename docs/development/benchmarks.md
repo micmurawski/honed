@@ -126,14 +126,17 @@ benchmarks/evolve.py            the benchmark recipe, copied from honed/evolve/r
 - **A cheaper judge.** `ProceduralGrader` makes one cached call per criterion, as the study did (the recipe's
   `JUDGE`, `honed benchmark test --judge`). See `docs/guides/roles.md`.
 
+### Built since
+
+- **Mechanisms as code.** The curate prompts prefer hooks for mechanical failures (`honed.curation.MECHANISMS`).
+  `deliverables_gate` is the study's Stop hook, and `install_mechanism` adds a hook procedurally when the reflections
+  show its failure.
+
 ### Not built
 
 - **Cost control for benchmark rounds.** `BUDGET` covers reflections only. A LAB dev round is 72 candidate runs, plus
   4,419 criterion judgements (1,473 criteria × 3 trials), plus the release's runs once. An estimate before the round
   needs a tokens-per-run figure from earlier runs.
-- **Mechanisms as code.** The curator can edit hooks and skill scripts, but its prompt leans towards instructions.
-  The study's largest gains were deterministic checks, for example a Stop hook that refuses to finish until every
-  deliverable is in `output/`. A curate prompt or tool that proposes hooks explicitly is worth trying.
 - **Other models under test.** Only Claude Code and Codex can run tasks (`Runtime.task`). The study tuned an open
   model through Hugging Face's router, and Pi or OpenCode tasks would reach such models.
 - **Statistics.** A margin and the spread between trials are all there is. A paired comparison over cases (bootstrap,

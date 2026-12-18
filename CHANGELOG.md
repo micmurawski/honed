@@ -7,6 +7,12 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Mechanisms as code (`honed.curation.mechanisms`):
+  - the curate prompts prefer a hook or script for mechanical failures (`/evolve`'s `curate.md` is now version 2;
+    the benchmark recipe adds `MECHANISMS`);
+  - `deliverables_gate` is a Stop hook that refuses to finish until the deliverables are in `output/`;
+  - `install_mechanism`, `failures_named` and `add_hook` let a procedural curator add a hook when the reflections show
+    the failure it prevents.
 - Agentic and procedural roles (`honed.roles`, `docs/guides/roles.md`). The reflector, curator, merger and grader
   each have a base class (`BaseReflector`, `BaseCurator`, `BaseMerger`, `BaseGrader`) and two kinds:
   - **agentic**: `Reflector`, `Curator` and `Merger` as before, and `AgenticGrader`;
