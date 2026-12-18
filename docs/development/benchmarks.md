@@ -125,9 +125,6 @@ benchmarks/evolve.py            the benchmark recipe, copied from honed/evolve/r
 
 - **A cheaper judge.** `ProceduralGrader` makes one cached call per criterion, as the study did (the recipe's
   `JUDGE`, `honed benchmark test --judge`). See `docs/guides/roles.md`.
-
-### Built since
-
 - **Other models under test.** Pi and OpenCode run tasks too (`Runtime.task`, `Verifier("pi")`,
   `honed benchmark test --harness pi`), so an open model behind a router can be the model under test.
 
