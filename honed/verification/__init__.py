@@ -18,12 +18,14 @@ from .grading import (
     run_script,
 )
 from .record import VERIFICATIONS_FILE, load_verifications, record_verification, verification_record
+from .replay import REPLAYED, replay
 from .verifier import BASELINE, OLD_SKILL, WITH_SKILL, WITHOUT_SKILL, Benchmark, Run, Verifier
 
 __all__ = [
     "BASELINE",
     "GRADING_TOOL",
     "OLD_SKILL",
+    "REPLAYED",
     "VERIFICATIONS_FILE",
     "WITHOUT_SKILL",
     "WITH_SKILL",
@@ -44,6 +46,7 @@ __all__ = [
     "load_verifications",
     "missing_deliverables",
     "record_verification",
+    "replay",
     "run_script",
     "verification_record",
 ]

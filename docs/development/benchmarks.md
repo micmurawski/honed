@@ -126,6 +126,11 @@ benchmarks/evolve.py            the benchmark recipe, copied from honed/evolve/r
 - **A cheaper judge.** `ProceduralGrader` makes one cached call per criterion, as the study did (the recipe's
   `JUDGE`, `honed benchmark test --judge`). See `docs/guides/roles.md`.
 
+### Built since
+
+- **Causal replay.** `honed.verification.replay` and `honed benchmark replay` grade kept runs again after a
+  deterministic fix, which costs grading only, with no new runs.
+
 ### Not built
 
 - **Cost control for benchmark rounds.** `BUDGET` covers reflections only. A LAB dev round is 72 candidate runs, plus
@@ -140,7 +145,6 @@ benchmarks/evolve.py            the benchmark recipe, copied from honed/evolve/r
   or a sign test over `per_eval`) would say more with 24 cases.
 - **Several candidates a round.** The study stacked mechanisms from earlier orphans. honed curates one candidate per
   round, though `Merger` could combine several.
-- **Causal replay.** The study re-scored old transcripts after a deterministic fix, which costs no new runs.
 - **Report.** The Lineage view shows a benchmark as one "skill" row with its pass rate. Plotting the blended score,
   and marking which configurations were run on test, would make it a benchmark view.
 - **Contamination.** LAB is public, so models may have seen it. Scores compare configurations; they are not a clean

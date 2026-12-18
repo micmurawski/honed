@@ -118,6 +118,27 @@ It first checks that the release quotes no test case. It then runs the split, re
 verification, and prints the pooled and all-pass rates. A second run on the same configuration is refused unless you
 pass `--again`, and every run stays recorded. A test split that is run often turns into a dev split.
 
+## Replaying a fix
+
+Some fixes act only on what a run left behind: for example, a hook that moves the deliverables to where the grader
+reads them. Such a fix can be measured on runs already made, without running the agent again. That costs grading
+only:
+
+```text
+honed benchmark replay benchmarks/lab .honed/cache/benchmarks/lab-dev/<content> \
+    --fix 'mkdir -p output && mv -n *.docx output/ 2>/dev/null; true' --image honed-legal
+```
+
+Each run's project is copied, and the fix runs in the copy (writable, in Docker). The copy is graded again, and
+`benchmark.json` compares the fixed runs with the originals.
+
+- Use the judge the runs were graded with (`--judge`), or the comparison mixes two judges.
+- Replay tells you whether a mechanism is worth adding as a hook. A fix that would change how the agent works, such
+  as an instruction, still needs real runs.
+
+In code, `honed.verification.replay(Benchmark.load(folder), evals, fix, grader, into=…)` does the same. There, `fix`
+can be a shell command or a function of the project folder.
+
 ## In code
 
 ```python

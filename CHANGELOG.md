@@ -7,6 +7,9 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Causal replay: `honed.verification.replay` (and `honed benchmark replay`) copies kept runs' projects, applies a fix
+  (a shell command in the sandbox, or a function), grades them again, and compares the result with the originals,
+  without running the agent.
 - Agentic and procedural roles (`honed.roles`, `docs/guides/roles.md`). The reflector, curator, merger and grader
   each have a base class (`BaseReflector`, `BaseCurator`, `BaseMerger`, `BaseGrader`) and two kinds:
   - **agentic**: `Reflector`, `Curator` and `Merger` as before, and `AgenticGrader`;
