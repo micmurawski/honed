@@ -39,7 +39,7 @@ from honed.sandbox import Sandbox
 from honed.sessions.stores import store_folders
 
 from .evals import Eval, Evals
-from .grading import AssertionResult, Grading, grade
+from .grading import AgenticGrader, AssertionResult, BaseGrader, Grading
 
 WITH_SKILL, WITHOUT_SKILL, OLD_SKILL, BASELINE = "with_skill", "without_skill", "old_skill", "baseline"
 ANSWER = Path(".verifier/answer.md")
@@ -182,14 +182,16 @@ class Benchmark:
 class Verifier:
     """Runs a skill's evals, grades them, and compares the candidate with a baseline.
 
-    ``harness`` runs the agent under test, and ``grader`` (default: the same harness and model) grades the runs.
+    ``harness`` runs the agent under test, and ``grader`` grades the runs: a grader (``ProceduralGrader`` judges with
+    direct model calls, cheaply), or a runtime for an ``AgenticGrader``; default: an agentic grader on the same harness
+    and model.
     ``sandbox`` is where both run: the agent under test runs commands, so on this machine (no sandbox) it is refused
     unless ``unsafe_host``.
     """
 
     def __init__(self, harness: str = "claude", *, model: str | None = None, effort: str | None = None,
                  timeout: float = 1800, sandbox: Sandbox | None = None, runtime: Runtime | None = None,
-                 grader: Runtime | None = None, unsafe_host: bool = False):
+                 grader: Runtime | BaseGrader | None = None, unsafe_host: bool = False):
         if runtime is None:
             if harness not in ("claude", "codex"):
                 raise ValueError(f"no verifier runtime for {harness!r}; available: claude, codex")
@@ -197,8 +199,10 @@ class Verifier:
         elif sandbox is not None:
             raise ValueError("give the sandbox to the runtime, not to the verifier")
         self.runtime = runtime
-        self.grader = grader or RUNTIMES[runtime.harness](model=runtime.model, effort=runtime.effort,
-                                                           timeout=runtime.timeout, sandbox=runtime.sandbox)
+        if grader is None:
+            grader = RUNTIMES[runtime.harness](model=runtime.model, effort=runtime.effort, timeout=runtime.timeout,
+                                               sandbox=runtime.sandbox)
+        self.grader: BaseGrader = grader if isinstance(grader, BaseGrader) else AgenticGrader(grader)
         self.unsafe_host = unsafe_host
 
     @property
@@ -264,7 +268,7 @@ class Verifier:
             sandbox = self.runtime.sandbox
             record_verification(candidate, verification_record(
                 benchmark, candidate, baseline, harness=self.harness, model=self.runtime.model,
-                sandbox=sandbox.describe(), isolated=sandbox.isolated, runs=runs))
+                sandbox=sandbox.describe(), isolated=sandbox.isolated, runs=runs, grader=self.grader.describe()))
         return benchmark
 
     def _attempts(self, evals: Evals, case: Eval, configuration: str, agent: AgentConfig, index: int, folder: Path,
@@ -304,7 +308,7 @@ class Verifier:
             answer.parent.mkdir(parents=True, exist_ok=True)
             answer.write_text(task.answer, encoding="utf-8")
             try:
-                run.grading = grade(case, project.resolve(), (project / ANSWER).resolve(), self.grader)
+                run.grading = self.grader.grade(case, project.resolve(), (project / ANSWER).resolve())
             except ReflectionError as exc:
                 run.error = f"grading {exc.code}: {exc}"
         if home is not None:  # Keep the harness's record of the session, not the home (it may hold credentials).

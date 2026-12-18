@@ -4,8 +4,9 @@
      "evals": [{"id": 1, "prompt": "...", "expected_output": "...", "files": ["evals/files/sales.csv"],
                 "assertions": ["The output includes a bar chart image file", {"script": "test -f chart.png"}]}]}
 
-An assertion is a sentence a grader judges, or a ``script``: a shell command run in the agent's project folder after
-the run, which passes when it exits with 0 — for what code checks better than a model (a file exists, JSON parses).
+An assertion is a sentence a grader judges, or one code checks: a ``script`` (a shell command run in the agent's
+project folder after the run, which passes when it exits with 0), ``contains`` (text the deliverables or the answer
+hold) or ``pattern`` (a regular expression they match) — for what code checks better than a model.
 
 Evals can also test a whole configuration rather than one skill: give ``benchmark`` (a name) instead of ``skill_name``,
 and verify a candidate against a baseline configuration. Such a benchmark usually comes from ``honed.benchmark``. Two
@@ -33,6 +34,8 @@ class Assertion(BaseModel):
     model_config = {"extra": "forbid"}
     text: str
     script: str | None = None
+    contains: str | None = None  # Checked in code: the deliverables (or the answer) contain this, case ignored.
+    pattern: str | None = None  # Checked in code: a regular expression the deliverables (or the answer) match.
     id: str | None = None
     deliverables: list[str] = Field(default_factory=list)
 
@@ -43,6 +46,9 @@ class Assertion(BaseModel):
             return {"text": value}
         if isinstance(value, dict) and "script" in value and "text" not in value:
             return {**value, "text": f"`{value['script']}` succeeds"}
+        if isinstance(value, dict) and "text" not in value and ("contains" in value or "pattern" in value):
+            wanted = repr(value["contains"]) if "contains" in value else f"/{value['pattern']}/"
+            return {**value, "text": f"the output contains {wanted}"}
         return value
 
 

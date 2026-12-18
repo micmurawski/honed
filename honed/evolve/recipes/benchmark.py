@@ -40,6 +40,11 @@ PARALLEL = 4  # Runs at once.
 RETRIES = 2  # A run whose harness failed without output (a provider hiccup) is run again.
 TASK_TIMEOUT = 3600  # Seconds a benchmark run may take.
 TIMEOUT = 1800  # Seconds a reflection, curation or grading turn may take.
+# The judge: None grades each run agentically (a RUNTIME agent reads the deliverables in the sandbox); a Claude model
+# id (e.g. "claude-sonnet-5-5") grades procedurally: the deliverables converted to text in the sandbox, then one
+# direct, cached call per criterion: much cheaper on a rubric of ~60 criteria. Keep it the same across rounds and for
+# the held-out run, or the scores do not compare. Needs `pip install 'honed[api]'` and `ant auth login` (or a key).
+JUDGE = os.environ.get("HONED_JUDGE_MODEL") or None
 REFLECT_ON = 6  # The dev cases the release did worst on, each one run's session reflected on.
 REFUSE_DEV_QUOTES = True  # A change that quotes a dev case is fitted to it: not proposed.
 
@@ -62,8 +67,12 @@ def _verifier() -> Verifier:
     from honed.reflection.runtimes import RUNTIMES
 
     runtime = RUNTIMES[HARNESS](model=MODEL, timeout=TASK_TIMEOUT, sandbox=SANDBOX)
-    grader = RUNTIMES[RUNTIME](timeout=TIMEOUT, sandbox=SANDBOX)
-    return Verifier(runtime=runtime, grader=grader)
+    if JUDGE:
+        from honed.models import AnthropicModel
+        from honed.verification import ProceduralGrader
+
+        return Verifier(runtime=runtime, grader=ProceduralGrader(AnthropicModel(JUDGE, effort="low"), sandbox=SANDBOX))
+    return Verifier(runtime=runtime, grader=RUNTIMES[RUNTIME](timeout=TIMEOUT, sandbox=SANDBOX))
 
 
 def _runs_folder(evolution: Evolution, subject: str, agent: AgentConfig) -> Path:

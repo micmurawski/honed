@@ -90,9 +90,11 @@ def _split(folder: Path, by: str, test: int, harder: tuple[str, ...], balance: t
 @click.option("--harness", type=click.Choice(["claude", "codex"]), default="claude", show_default=True)
 @click.option("--model", help="The model the agent under test runs.")
 @click.option("--parallel", type=int, default=4, show_default=True)
+@click.option("--judge", help="Grade procedurally with this Claude model (e.g. claude-sonnet-5-5), one cached call per "
+                              "criterion, instead of an agent in the harness. Use the judge the dev rounds used.")
 @click.option("--again", is_flag=True, help="Run it though this release was run on the split already.")
 def test_command(folder: Path, project: Path, split_name: str, image: str, env_file: str | None, harness: str,
-                 model: str | None, parallel: int, again: bool) -> None:
+                 model: str | None, parallel: int, judge: str | None, again: bool) -> None:
     """Run the held-out split once on the project's release, and record it (verifications.jsonl)."""
     from honed.evolve.setup import WORKSPACE
     from honed.resources import AgentConfig
@@ -113,7 +115,13 @@ def test_command(folder: Path, project: Path, split_name: str, image: str, env_f
     into = project.resolve() / ".honed" / "cache" / "benchmarks" / suite.subject(split_name) / (
         (release.revision or "unknown").rsplit("@", 1)[-1] + ("-again" if again else ""))
     sandbox = Docker(image, env_file=env_file)
-    result = Verifier(harness, model=model, sandbox=sandbox).verify(
+    grader = None
+    if judge:
+        from honed.models import AnthropicModel
+        from honed.verification import ProceduralGrader
+
+        grader = ProceduralGrader(AnthropicModel(judge, effort="low"), sandbox=sandbox)
+    result = Verifier(harness, model=model, sandbox=sandbox, grader=grader).verify(
         release, evals, into=into, runs=suite.runs(split_name), configurations=(True, False), parallel=parallel,
         retries=2)
     summary = result.summary("with_skill")

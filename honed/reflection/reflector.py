@@ -14,6 +14,7 @@ import hashlib
 import json
 import tempfile
 import uuid
+from abc import abstractmethod
 from collections import Counter
 from collections.abc import Iterator, Sequence
 from contextlib import nullcontext
@@ -24,6 +25,7 @@ from typing import Any
 
 from honed.resources.agent import AgentConfig
 from honed.resources.reflection import ReflectionItem, ReflectionSchema
+from honed.roles import Role
 from honed.sandbox import Sandbox
 from honed.sessions.events import records
 from honed.sessions.install import InstalledSession
@@ -197,8 +199,63 @@ class Reflection(Sequence[ReflectionItem]):
         return iter(self.items)
 
 
-class Reflector:
-    """A reflector: a harness and a model.
+class BaseReflector(Role):
+    """Rates an agent's configuration against evidence, and hands in a ``Reflection`` whose every rating cites lines
+    of the configuration (checked by ``Submission``). ``reflect`` takes the evidence as text; ``handoff`` takes a
+    session (or trajectory, or view of one)."""
+
+    @abstractmethod
+    def reflect(self, prompt: str | Prompt, agent: AgentConfig, schema: ReflectionSchema | Any, *,
+                evidence: str | None = None, **extra: Any) -> Reflection:
+        """Reflect on evidence given in the prompt (or as ``evidence`` text appended to it, redacted)."""
+
+    @abstractmethod
+    def handoff(self, prompt: str | Prompt, history: EventSequence, agent: AgentConfig, schema: ReflectionSchema | Any,
+                *, provenance: str | None = None, focus: str | None = None, judged_from: str | None = None,
+                **extra: Any) -> Reflection:
+        """Reflect on ``history``."""
+
+
+def history_evidence(history: EventSequence, prompt: str | Prompt, schema: ReflectionSchema,
+                     judged_from: str | None, provenance: str | None, focus: str | None) -> dict[str, Any]:
+    """What a reflection records about the history it judged, whatever the kind of reflector."""
+    session = history if isinstance(history, Session) else getattr(history, "session", None)
+    ids = [event["id"] for event in records(history.selected_events)]
+    judged = ids[ids.index(judged_from):] if judged_from in ids else ids
+    return {
+        **({"thread": history.id} if isinstance(history, Thread) else {}),
+        "events": len(history.selected_events),
+        "asked": fingerprint(prompt, schema),
+        "digest": ids_digest(judged),
+        **({"from_event": judged[0], "to_event": judged[-1]} if judged else {}),
+        **({"session": session.id, "native_session": session.metadata.native_id} if session else {}),
+        **({"provenance": provenance} if provenance else {}),
+        **({"focus": focus} if focus else {}),
+    }
+
+
+def history_notes(history: EventSequence, provenance: str | None, focus: str | None) -> str:
+    """The task's sections on how the session ran (what its record leaves out) and where to look."""
+    session = history if isinstance(history, Session) else getattr(history, "session", None)
+    known = [UNRECORDED[session.metadata.harness]] if session and session.metadata.harness in UNRECORDED else []
+    known += [provenance] if provenance else []
+    text = ""
+    if known:
+        text += "\n\n## How the session ran (not in its record)\n\n" + "\n\n".join(known)
+    if focus:
+        text += "\n\n## Where to look\n\n" + focus
+    return text
+
+
+def frozen_task(agent: AgentConfig) -> str:
+    if not agent.frozen:
+        return ""
+    return ("\n\n## Frozen\n\nThese parts of the configuration are frozen — kept as they are, whatever "
+            "the evidence — so do not rate them: " + ", ".join(f"`{p}`" for p in agent.frozen) + ".")
+
+
+class Reflector(BaseReflector):
+    """The agentic reflector: a harness and a model, reading the configuration and handing in through MCP.
 
     reflector = Reflector("codex", model="gpt-5.5")
     reflection = reflector.handoff(PROMPT, session.trajectories[0], agent, schema)
@@ -230,9 +287,14 @@ class Reflector:
         self.runtime, self.home = runtime, home
         self.redaction = Redaction() if redaction is None else redaction
 
+    kind = "agentic"
+
     @property
     def harness(self) -> str:
         return self.runtime.harness
+
+    def describe(self) -> dict[str, Any]:
+        return {"harness": self.harness, "model": self.runtime.model}
 
     def reflect(
         self, prompt: str | Prompt, agent: AgentConfig, schema: ReflectionSchema | Any, *, evidence: str | None = None,
@@ -332,30 +394,18 @@ class Reflector:
         home: Path | None = None,
     ) -> Reflection:
         schema = ReflectionSchema.of(schema)
-        session = history if isinstance(history, Session) else getattr(history, "session", None)
-        ids = [event["id"] for event in records(history.selected_events)]
-        judged = ids[ids.index(judged_from):] if judged_from in ids else ids
+        found = history_evidence(history, prompt, schema, judged_from, provenance, focus)
         evidence = {
             "handoff": installed.session_id,
             # A thread (e.g. a session's root thread, without its subagents) records which one it was.
-            **({"thread": history.id} if isinstance(history, Thread) else {}),
-            "events": len(history.selected_events),
-            "asked": fingerprint(prompt, schema),
+            **({"thread": found.pop("thread")} if "thread" in found else {}),
+            "events": found.pop("events"),
+            "asked": found.pop("asked"),
             "tokens": estimate_tokens(Path(installed.path).read_text(encoding="utf-8")),
             **_redacted(counts),
-            "digest": ids_digest(judged),
-            **({"from_event": judged[0], "to_event": judged[-1]} if judged else {}),
-            **({"session": session.id, "native_session": session.metadata.native_id} if session else {}),
-            **({"provenance": provenance} if provenance else {}),
-            **({"focus": focus} if focus else {}),
+            **found,
         }
-        known = [UNRECORDED[session.metadata.harness]] if session and session.metadata.harness in UNRECORDED else []
-        known += [provenance] if provenance else []
-        task = prompt_text(prompt)
-        if known:
-            task += "\n\n## How the session ran (not in its record)\n\n" + "\n\n".join(known)
-        if focus:
-            task += "\n\n## Where to look\n\n" + focus
+        task = prompt_text(prompt) + history_notes(history, provenance, focus)
         return self._run(
             task, agent, schema, fork=installed, evidence=evidence, extra=extra, notes=installed.transformations,
             prompt=prompt, home=home,
@@ -378,9 +428,7 @@ class Reflector:
         schema = ReflectionSchema.of(schema)
         files = agent.files()
         submission = Submission(files, schema, agent.is_frozen)
-        if agent.frozen:
-            task += ("\n\n## Frozen\n\nThese parts of the configuration are frozen — kept as they are, whatever "
-                     "the evidence — so do not rate them: " + ", ".join(f"`{p}`" for p in agent.frozen) + ".")
+        task += frozen_task(agent)
         with tempfile.TemporaryDirectory(prefix="honed-reflection-") as directory:
             workspace = files.write(Path(directory) / "agent")
             # ``home`` only when sandboxed: runtimes written before sandboxes do not take it.
@@ -412,3 +460,6 @@ class Reflector:
             prompt=prompt_identity(prompt) if prompt is not None else None,
             schema=schema_hash(schema),
         )
+
+
+AgenticReflector = Reflector

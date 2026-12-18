@@ -185,7 +185,7 @@ def test_the_agent_under_test_runs_only_in_a_sandbox_unless_allowed(agent, tmp_p
     with pytest.raises(ValueError, match="no skill"):
         Verifier(runtime=Agent(), unsafe_host=True).verify(agent, Evals.model_validate(
             {"skill_name": "other", "evals": []}), into=tmp_path / "x")
-    assert isinstance(Verifier("codex").grader, CodexRuntime) and isinstance(Verifier().runtime.sandbox, Host)
+    assert isinstance(Verifier("codex").grader.runtime, CodexRuntime) and isinstance(Verifier().runtime.sandbox, Host)
 
 
 def test_script_assertions_pass_on_a_zero_exit(tmp_path):

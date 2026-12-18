@@ -121,14 +121,16 @@ benchmarks/evolve.py            the benchmark recipe, copied from honed/evolve/r
 7. **Reuse.** `Benchmark.load` reads a verification back. The recipe keeps one runs folder per configuration (by
    content hash), so a release is run once and an identical candidate is never run twice.
 
+### Built since
+
+- **A cheaper judge.** `ProceduralGrader` makes one cached call per criterion, as the study did (the recipe's
+  `JUDGE`, `honed benchmark test --judge`). See `docs/guides/roles.md`.
+
 ### Not built
 
 - **Cost control for benchmark rounds.** `BUDGET` covers reflections only. A LAB dev round is 72 candidate runs, plus
   4,419 criterion judgements (1,473 criteria × 3 trials), plus the release's runs once. An estimate before the round
   needs a tokens-per-run figure from earlier runs.
-- **A cheaper judge.** The study made one cached API call per criterion. honed grades with an agent per run, which is
-  more expensive and less repeatable. A judge runtime that calls a model directly, without an agent, would fit
-  rubric benchmarks better.
 - **Mechanisms as code.** The curator can edit hooks and skill scripts, but its prompt leans towards instructions.
   The study's largest gains were deterministic checks, for example a Stop hook that refuses to finish until every
   deliverable is in `output/`. A curate prompt or tool that proposes hooks explicitly is worth trying.

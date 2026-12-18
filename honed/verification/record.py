@@ -26,7 +26,7 @@ UNION_MERGE = f"{VERIFICATIONS_FILE} merge=union"
 
 def verification_record(benchmark: Benchmark, candidate: AgentConfig, baseline: AgentConfig | None, *,
                         harness: str, model: str | None, sandbox: str, isolated: bool, runs: int,
-                        at: datetime | None = None) -> dict[str, Any]:
+                        at: datetime | None = None, grader: dict[str, Any] | None = None) -> dict[str, Any]:
     """One line of ``verifications.jsonl`` for ``benchmark``, which verified ``candidate`` against ``baseline``
     (None: the candidate without the skill)."""
     at = at or datetime.now(UTC)
@@ -45,6 +45,7 @@ def verification_record(benchmark: Benchmark, candidate: AgentConfig, baseline: 
                      "version": baseline.version if baseline is not None else None},
         "harness": harness, "model": model, "sandbox": sandbox, "isolated": isolated,
         "runs": runs, "evals": len({str(run.eval_id) for run in benchmark.runs}),
+        **({"grader": grader} if grader else {}),
         "run_summary": summary["run_summary"], "assertions": summary["assertions"], "errors": summary["errors"],
         "usage": {"tokens": tokens, **({"cost": round(sum(costs), 6)} if costs else {})},
     }

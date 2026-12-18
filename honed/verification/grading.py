@@ -6,15 +6,19 @@ evidence; the grader fixes it and submits again, in the same turn — the valida
 
 from __future__ import annotations
 
+import re
 import subprocess
+from abc import abstractmethod
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from honed.models import Model
 from honed.reflection.mcp import ToolSpec, serve
 from honed.reflection.runtimes import ReflectionError, Runtime, ToolEndpoint, Usage
+from honed.roles import Role
 from honed.sandbox import Room, Sandbox, SandboxError, home_for, run_name
 
 from .evals import Assertion, Eval
@@ -132,9 +136,9 @@ class GradingSubmission:
             yield endpoint
 
 
-def run_script(script: str, project: Path, sandbox: Sandbox, *, timeout: float = 120) -> AssertionResult:
-    """Run a script assertion in ``project`` (read-only), in ``sandbox``; it passes when it exits with 0."""
-    command = ["sh", "-c", script]
+def run_in_sandbox(command: list[str], project: Path, sandbox: Sandbox, *,
+                   timeout: float = 120) -> subprocess.CompletedProcess[str] | None:
+    """Run ``command`` in ``project`` (read-only), in ``sandbox``; None when it timed out."""
     try:
         if sandbox.isolated:
             sandbox.check()
@@ -142,13 +146,20 @@ def run_script(script: str, project: Path, sandbox: Sandbox, *, timeout: float =
             name = run_name()
             wrapped = sandbox.wrap(command, Room(project, home=home), env={}, name=name)
             try:
-                done = subprocess.run(wrapped, cwd=project, capture_output=True, text=True, timeout=timeout,
+                return subprocess.run(wrapped, cwd=project, capture_output=True, text=True, timeout=timeout,
                                       check=False)
             except subprocess.TimeoutExpired:
                 sandbox.stop(name)
-                return AssertionResult(f"`{script}` succeeds", False, f"timed out after {timeout:g}s")
+                return None
     except SandboxError as exc:
         raise ReflectionError("sandbox", str(exc)) from exc
+
+
+def run_script(script: str, project: Path, sandbox: Sandbox, *, timeout: float = 120) -> AssertionResult:
+    """Run a script assertion in ``project`` (read-only), in ``sandbox``; it passes when it exits with 0."""
+    done = run_in_sandbox(["sh", "-c", script], project, sandbox, timeout=timeout)
+    if done is None:
+        return AssertionResult(f"`{script}` succeeds", False, f"timed out after {timeout:g}s")
     output = (done.stdout + done.stderr).strip()[-500:]
     evidence = f"exit code {done.returncode}" + (f": {output}" if output else "")
     return AssertionResult(f"`{script}` succeeds", done.returncode == 0, evidence)
@@ -159,33 +170,209 @@ def missing_deliverables(assertion: Assertion, project: Path) -> list[str]:
     return [name for name in assertion.deliverables if not (project / name).is_file()]
 
 
-def grade(case: Eval, project: Path, answer_file: Path, grader: Runtime, *, script_timeout: float = 120) -> Grading:
-    """Grade the run whose project folder is ``project``: an assertion whose deliverable is missing fails, scripts
-    run next, and the grader judges the rest."""
-    results: dict[str, AssertionResult] = {}
-    for assertion in case.assertions:
-        if missing := missing_deliverables(assertion, project):
-            results[assertion.text] = AssertionResult(assertion.text, False,
-                                                      "deliverable not found: " + ", ".join(missing))
-        elif assertion.script is not None:
-            result = run_script(assertion.script, project, grader.sandbox, timeout=script_timeout)
-            results[assertion.text] = AssertionResult(assertion.text, result.passed, result.evidence)
-    judged = [assertion for assertion in case.assertions if assertion.text not in results]
-    usage = Usage()
-    if judged:
-        submission = GradingSubmission(judged)
-        task = (INSTRUCTIONS.format(answer=answer_file.relative_to(project), tool=GRADING_TOOL)
-                + f"\n\n## The task the agent was given\n\n{case.prompt}"
-                + (f"\n\n## What a good result looks like\n\n{case.expected_output}" if case.expected_output else "")
-                + (DELIVERABLES.format(files="\n".join(f"- `{name}`" for name in case.deliverables))
-                   if case.deliverables else "")
-                + "\n\n## Assertions\n\n" + "\n".join(f"- {assertion.text}" for assertion in judged))
-        with submission.serve() as tool, grader.conversation(project, tool) as talk:
-            talk.send(task)
+# How a document becomes text a model can read, run in the sandbox (the tools are in its image, not on this machine).
+TEXT = {"md", "txt", "csv", "tsv", "json", "jsonl", "yaml", "yml", "xml", "eml", "html", "htm", "py", "sql", "log"}
+CONVERTERS: dict[str, list[str]] = {
+    "docx": ["pandoc", "-t", "plain", "--wrap=none", "{file}"],
+    "odt": ["pandoc", "-t", "plain", "--wrap=none", "{file}"],
+    "rtf": ["pandoc", "-t", "plain", "--wrap=none", "{file}"],
+    "pdf": ["pdftotext", "-layout", "{file}", "-"],
+    "xlsx": ["python3", "-c", ("import openpyxl,sys\nfor ws in openpyxl.load_workbook(sys.argv[1], data_only=True)"
+             ":\n print('## '+ws.title)\n for row in ws.iter_rows(values_only=True):\n  print('\\t'.join("
+             "'' if v is None else str(v) for v in row))"), "{file}"],
+    "pptx": ["python3", "-c", ("import pptx,sys\nfor i,s in enumerate(pptx.Presentation(sys.argv[1]).slides,1):\n"
+             " print(f'## Slide {i}')\n for sh in s.shapes:\n  if sh.has_text_frame: print(sh.text_frame.text)"),
+             "{file}"],
+}
+
+
+def document_text(path: str, project: Path, sandbox: Sandbox, *, timeout: float = 120) -> str:
+    """The text of the file ``path`` (relative to ``project``): read as it is, or converted in the sandbox."""
+    file = project / path
+    kind = file.suffix.lower().lstrip(".")
+    if kind in TEXT or not kind:
+        return file.read_text(encoding="utf-8", errors="replace")
+    if kind not in CONVERTERS:
+        return f"(a .{kind} file of {file.stat().st_size} bytes; no converter for it)"
+    done = run_in_sandbox([part.replace("{file}", path) for part in CONVERTERS[kind]], project, sandbox,
+                          timeout=timeout)
+    if done is None or done.returncode != 0:
+        why = "timed out" if done is None else done.stderr.strip()[-300:]
+        return f"(could not convert {path} to text: {why})"
+    return done.stdout
+
+
+def check_text(assertion: Assertion, project: Path, answer: str, sandbox: Sandbox,
+               deliverables: Sequence[str] = ()) -> AssertionResult:
+    """``contains`` and ``pattern`` assertions, checked in code against the deliverables the assertion names, else
+    the case's ``deliverables`` that exist, else the final answer."""
+    names = list(assertion.deliverables) or [name for name in deliverables if (project / name).is_file()]
+    sources = {name: document_text(name, project, sandbox) for name in names} or {"the answer": answer}
+    for name, text in sources.items():
+        if assertion.contains is not None and assertion.contains.lower() in text.lower():
+            return AssertionResult(assertion.text, True, f"{name} contains {assertion.contains!r}")
+        if assertion.pattern is not None and (found := re.search(assertion.pattern, text, re.MULTILINE)):
+            return AssertionResult(assertion.text, True, f"{name} matches: {found.group(0)[:200]!r}")
+    wanted = repr(assertion.contains) if assertion.contains is not None else f"/{assertion.pattern}/"
+    return AssertionResult(assertion.text, False, f"{wanted} not found in {', '.join(sources)}")
+
+
+class BaseGrader(Role):
+    """Grades one run. Every kind first fails an assertion whose deliverable is missing, runs ``script`` assertions
+    and checks ``contains`` and ``pattern`` ones in code; ``judge`` decides the rest, each kind its own way."""
+
+    sandbox: Sandbox
+
+    def grade(self, case: Eval, project: Path, answer_file: Path, *, script_timeout: float = 120) -> Grading:
+        results: dict[str, AssertionResult] = {}
+        answer = answer_file.read_text(encoding="utf-8") if answer_file.is_file() else ""
+        for assertion in case.assertions:
+            if missing := missing_deliverables(assertion, project):
+                results[assertion.text] = AssertionResult(assertion.text, False,
+                                                          "deliverable not found: " + ", ".join(missing))
+            elif assertion.script is not None:
+                result = run_script(assertion.script, project, self.sandbox, timeout=script_timeout)
+                results[assertion.text] = AssertionResult(assertion.text, result.passed, result.evidence)
+            elif assertion.contains is not None or assertion.pattern is not None:
+                results[assertion.text] = check_text(assertion, project, answer, self.sandbox, case.deliverables)
+        judged = [assertion for assertion in case.assertions if assertion.text not in results]
+        usage = Usage()
+        if judged:
+            found, usage = self.judge(case, judged, project, answer_file)
+            results.update({result.text: result for result in found})
+        return Grading([results[assertion.text] for assertion in case.assertions], usage)
+
+    @abstractmethod
+    def judge(self, case: Eval, assertions: list[Assertion], project: Path,
+              answer_file: Path) -> tuple[list[AssertionResult], Usage]:
+        """A result for each of ``assertions``, with what judging them cost."""
+
+
+def _task(case: Eval, project: Path, answer_file: Path, judged: list[Assertion]) -> str:
+    return (INSTRUCTIONS.format(answer=answer_file.relative_to(project), tool=GRADING_TOOL)
+            + f"\n\n## The task the agent was given\n\n{case.prompt}"
+            + (f"\n\n## What a good result looks like\n\n{case.expected_output}" if case.expected_output else "")
+            + (DELIVERABLES.format(files="\n".join(f"- `{name}`" for name in case.deliverables))
+               if case.deliverables else "")
+            + "\n\n## Assertions\n\n" + "\n".join(f"- {assertion.text}" for assertion in judged))
+
+
+class AgenticGrader(BaseGrader):
+    """An agent in a harness reads the run's project (read-only, in the runtime's sandbox) and hands in every
+    assertion with ``submit_grading``: it reads what it needs, opening documents with the tools at hand."""
+
+    kind = "agentic"
+
+    def __init__(self, runtime: Runtime):
+        self.runtime = runtime
+
+    @property
+    def sandbox(self) -> Sandbox:  # type: ignore[override]
+        return self.runtime.sandbox
+
+    def describe(self) -> dict[str, Any]:
+        return {"kind": self.kind, "harness": self.runtime.harness, "model": self.runtime.model}
+
+    def judge(self, case: Eval, assertions: list[Assertion], project: Path,
+              answer_file: Path) -> tuple[list[AssertionResult], Usage]:
+        submission = GradingSubmission(assertions)
+        with submission.serve() as tool, self.runtime.conversation(project, tool) as talk:
+            talk.send(_task(case, project, answer_file, assertions))
             if submission.results is None:
                 talk.send(f"You have not handed in the grading. Call `{GRADING_TOOL}` with every assertion.")
             usage = talk.usage
         if submission.results is None:
             raise ReflectionError("incomplete", f"the grader did not submit a grading for {case.name}")
-        results.update({result.text: result for result in submission.results})
-    return Grading([results[assertion.text] for assertion in case.assertions], usage)
+        return submission.results, usage
+
+
+JUDGE = """You grade one run of an AI agent on a task, against assertions about its result. You do not do the task.
+
+For each assertion, decide whether the run meets it, and give the evidence: quote what in the deliverables (or the
+final answer) shows it.
+- PASS only with concrete evidence that the assertion holds. A deliverable with the right name but wrong content, or
+  an answer that claims the work without showing it, is a FAIL.
+- FAIL with evidence too: what is missing or wrong.
+Answer with JSON only: {"results": [{"text": <the assertion, exactly as given>, "passed": <true|false>,
+"evidence": <a quote or what is missing>}]}, one result per assertion asked."""
+
+
+class ProceduralGrader(BaseGrader):
+    """honed's code reads the run: the deliverables (documents converted to text in ``sandbox``, where pandoc and the
+    like are) or, without deliverables, the final answer. Then ``model`` judges ``batch`` assertions per call (1: one
+    call per assertion, as the harness-optimization study did). The run's text is the cached prefix every call shares,
+    so a rubric of 60 criteria costs one full read and 59 cached ones. An answer the submission check refuses is asked
+    again once, with the problems.
+
+    Without a ``model``, only code-checked assertions can be graded: any other one fails with "needs a judge"."""
+
+    kind = "procedural"
+
+    def __init__(self, model: Model | None = None, *, sandbox: Sandbox | None = None, batch: int = 1,
+                 attempts: int = 2, max_chars: int = 400_000):
+        from honed.sandbox import Host
+
+        if batch < 1 or attempts < 1:
+            raise ValueError("batch and attempts must be at least 1")
+        self.model, self.sandbox = model, sandbox or Host()
+        self.batch, self.attempts, self.max_chars = batch, attempts, max_chars
+
+    def describe(self) -> dict[str, Any]:
+        return {"kind": self.kind, "model": self.model.name if self.model else None, "batch": self.batch}
+
+    def run_text(self, case: Eval, project: Path, answer_file: Path) -> str:
+        """What the judge reads: the task, what a good result looks like, the deliverables' text and the answer."""
+        parts = [f"## The task the agent was given\n\n{case.prompt}"]
+        if case.expected_output:
+            parts.append(f"## What a good result looks like\n\n{case.expected_output}")
+        for name in case.deliverables:
+            body = document_text(name, project, self.sandbox) if (project / name).is_file() else "(not found)"
+            parts.append(f"## Deliverable `{name}`\n\n{body}")
+        answer = answer_file.read_text(encoding="utf-8") if answer_file.is_file() else ""
+        parts.append(f"## The agent's final answer\n\n{answer or '(none)'}")
+        text = "\n\n".join(parts)
+        if len(text) > self.max_chars:
+            raise ReflectionError("too_large", f"{case.name}: the run's text is {len(text):,} characters, more than "
+                                               f"max_chars ({self.max_chars:,}); grade it agentically")
+        return text
+
+    def judge(self, case: Eval, assertions: list[Assertion], project: Path,
+              answer_file: Path) -> tuple[list[AssertionResult], Usage]:
+        if self.model is None:
+            return [AssertionResult(a.text, False, "needs a judge: no model to grade it") for a in assertions], Usage()
+        context = self.run_text(case, project, answer_file)
+        found: list[AssertionResult] = []
+        usage = Usage()
+        for start in range(0, len(assertions), self.batch):
+            group = assertions[start:start + self.batch]
+            submission = GradingSubmission(group)
+            schema = {"type": "object", "additionalProperties": False, "required": ["results"], "properties": {
+                "results": {"type": "array", "items": {
+                    "type": "object", "additionalProperties": False, "required": ["text", "passed", "evidence"],
+                    "properties": {"text": {"type": "string", "enum": submission.asked},
+                                   "passed": {"type": "boolean"}, "evidence": {"type": "string"}}}}}}
+            prompt = "## Assertions\n\n" + "\n".join(f"- {assertion.text}" for assertion in group)
+            for _ in range(self.attempts):
+                try:
+                    raw, done = self.model.answer_json(prompt, system=JUDGE, context=context, schema=schema)
+                except ValueError as exc:  # Not JSON at all.
+                    prompt += f"\n\nYour last answer was not JSON ({exc}). Answer with the JSON only."
+                    continue
+                usage += done.usage
+                try:
+                    submission.submit(raw.get("results", []) if isinstance(raw, dict) else raw)
+                    break
+                except ValueError as exc:
+                    prompt += f"\n\nYour last answer was refused:\n{exc}\nAnswer again, complete."
+            if submission.results is None:
+                raise ReflectionError("incomplete", f"{self.model.name} gave no valid grading for {case.name}")
+            found += submission.results
+        return found, usage
+
+
+def grade(case: Eval, project: Path, answer_file: Path, grader: Runtime | BaseGrader, *,
+          script_timeout: float = 120) -> Grading:
+    """Grade the run whose project folder is ``project`` with ``grader``: a ``BaseGrader``, or a runtime that grades as
+    an ``AgenticGrader``."""
+    chosen = grader if isinstance(grader, BaseGrader) else AgenticGrader(grader)
+    return chosen.grade(case, project, answer_file, script_timeout=script_timeout)
