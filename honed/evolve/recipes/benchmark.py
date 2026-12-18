@@ -18,7 +18,7 @@ import os
 from collections import Counter
 from pathlib import Path
 
-from honed.benchmark import Suite, decide
+from honed.benchmark import Suite, decide, estimate_round, history
 from honed.curation import Curator
 from honed.evolve import FAILURE_MODES, SCHEMA, USEFULNESS, Evolution
 from honed.flow import Flow
@@ -45,6 +45,8 @@ TIMEOUT = 1800  # Seconds a reflection, curation or grading turn may take.
 # direct, cached call per criterion: much cheaper on a rubric of ~60 criteria. Keep it the same across rounds and for
 # the held-out run, or the scores do not compare. Needs `pip install 'honed[api]'` and `ant auth login` (or a key).
 JUDGE = os.environ.get("HONED_JUDGE_MODEL") or None
+BUDGET = None  # In USD: stop before any run when the round's runs are estimated to cost more (e.g. 40.0).
+BUDGET_TOKENS = None  # The same in tokens, for harnesses that report no cost (e.g. 20_000_000).
 REFLECT_ON = 6  # The dev cases the release did worst on, each one run's session reflected on.
 REFUSE_DEV_QUOTES = True  # A change that quotes a dev case is fitted to it: not proposed.
 
@@ -116,6 +118,15 @@ def baseline(evolution: Evolution):
         return None, "stop"
     if suite.leaks(evolution.release, "test"):
         evolution.nothing("the release quotes the held-out split: fix that before evolving it")
+        return None, "stop"
+    subject = suite.subject("dev")
+    cached = (_runs_folder(evolution, subject, evolution.release) / "benchmark.json").is_file()
+    estimate = estimate_round(suite.evals("dev"), suite.runs("dev"),
+                              history(evolution.project / ".honed" / "cache" / "benchmarks" / subject),
+                              candidates=1 if cached else 2)  # The candidate's runs, and the release's if not run.
+    evolution.log.info(f"this round: {estimate}")
+    if reason := estimate.over(BUDGET, tokens=BUDGET_TOKENS):
+        evolution.nothing(reason)
         return None, "stop"
     candidate = evolution.candidate()  # The release, as a worktree: its dev runs are recorded there.
     runs = _dev(evolution, suite, evolution.release, candidate)

@@ -336,6 +336,7 @@ def test_a_benchmark_round_proposes_only_a_change_that_scores_better(project, tm
     proposal = evolve.run(project, recipe=recipe)
     log = (Path(proposal.progress).parent / "round.log").read_text()
     assert "lab-dev: 2 case(s) × 1 run(s)" in log and "release: pooled 0.0%" in log
+    assert "this round: 4 run(s), 10 criteria to judge; no earlier runs yet" in log  # The release's and a candidate's.
     assert len(reflected) == 2 and all("FAILED C-000" in why and "deliverable not found" in why
                                        for _, why in reflected)  # Reflected with how each run was graded.
     cache = project / ".honed" / "cache" / "benchmarks" / "lab-dev"
@@ -363,4 +364,33 @@ def test_a_benchmark_round_proposes_only_a_change_that_scores_better(project, tm
     assert len(list(cache.iterdir())) == 2  # One folder per configuration.
     loaded = Benchmark.load(next(iter(cache.iterdir())))
     assert len(loaded.of(WITH_SKILL)) == 2 and all(run.store for run in loaded.runs)
+    assert "this round: 2 run(s), 5 criteria to judge; about" in (Path(again.progress).parent / "round.log").read_text()
+    recipe.write_text(recipe.read_text().replace("BUDGET_TOKENS = None", "BUDGET_TOKENS = 1"))
+    over = evolve.run(project, recipe=recipe)
+    assert over.version is None and "over the budget of 1" in over.reason
+    assert sum(worker.calls for worker in workers) == calls  # Stopped before any run.
 
+
+
+def test_a_round_is_priced_from_earlier_runs():
+    from honed.benchmark import estimate_round
+    from honed.reflection import Usage
+    from honed.verification import AssertionResult, Evals, Grading, Run
+
+    evals = Evals.model_validate({"benchmark": "b", "evals": [
+        {"id": i, "prompt": "p", "assertions": ["judged", {"script": "true"}, {"contains": "x"}]} for i in range(3)]})
+    first = estimate_round(evals, 3, [])
+    assert (first.runs, first.criteria, first.cost) == (9, 9, None) and first.over(1.0) is None
+
+    def run(cost, judged):
+        return Run(1, WITH_SKILL, 1, Path("."), Grading([AssertionResult("judged", True, "e")],
+                                                        Usage(input=100, cost=judged)), Usage(input=900, cost=cost))
+
+    earlier = Benchmark("b", [run(0.5, 0.1), run(0.7, 0.1), Run(1, "baseline", 1, Path("."), Grading([]))],
+                        (WITH_SKILL, "baseline"))
+    priced = estimate_round(evals, 1, [earlier], candidates=2)
+    assert priced.runs == 6 and priced.tokens == 6000 and round(priced.cost, 2) == 4.2
+    assert priced.over(4.0) == "estimated at $4.20, over the budget of $4.00" and priced.over(5.0) is None
+    assert priced.over(tokens=5000) == "estimated at 6,000 tokens, over the budget of 5,000"
+    unpriced = estimate_round(evals, 1, [Benchmark("b", [run(None, None)], (WITH_SKILL, "baseline"))])
+    assert unpriced.cost is None and unpriced.tokens == 3000 and "without costs" in unpriced.basis

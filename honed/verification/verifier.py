@@ -164,7 +164,8 @@ class Benchmark:
             results = [AssertionResult(r["text"], r["passed"], r["evidence"]) for r in grading["assertion_results"]]
             usage = Usage(input=timing.get("total_tokens", 0), cost=timing.get("cost_usd"))
             store = Path(meta["store"]) if meta.get("store") else None
-            runs.append(Run(meta["eval"], meta["configuration"], meta["run"], path.parent, Grading(results), usage,
+            judged = Grading(results, Usage.from_dict(grading.get("grader_usage")))
+            runs.append(Run(meta["eval"], meta["configuration"], meta["run"], path.parent, judged, usage,
                             timing.get("duration_ms", 0) / 1000, meta.get("error"), meta.get("session_id"), store,
                             meta.get("attempts", 1)))
         return cls(saved["skill_name"], runs, (configurations[0], configurations[1]))

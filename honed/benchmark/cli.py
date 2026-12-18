@@ -80,6 +80,23 @@ def _split(folder: Path, by: str, test: int, harder: tuple[str, ...], balance: t
         click.echo(f"  {' ' * len(key)}  test {proportions(cases, drawn['test'], key)}")
 
 
+@benchmark.command("estimate", aliases=["e"])
+@click.argument("folder", type=FOLDER)
+@click.option("--project", type=click.Path(exists=True, file_okay=False, path_type=Path), default=Path("."),
+              show_default=True, help="The project whose earlier runs (.honed/cache/benchmarks) price the round.")
+@click.option("--split", "split_name", default="dev", show_default=True)
+@click.option("--candidates", type=int, default=1, show_default=True, help="Configurations the round runs.")
+def estimate_command(folder: Path, project: Path, split_name: str, candidates: int) -> None:
+    """What running a split costs, from the earlier runs of this benchmark."""
+    from .budget import estimate_round, history
+
+    suite = _suite(folder)
+    subject = suite.subject(split_name)
+    runs = history(project.resolve() / ".honed" / "cache" / "benchmarks" / suite.subject("dev"))
+    evals = suite.all().select(suite._ids(split_name), benchmark=subject)  # Counted, not read.
+    click.echo(f"{subject}: {estimate_round(evals, suite.runs(split_name), runs, candidates=candidates)}")
+
+
 @benchmark.command("test", aliases=["t"])
 @click.argument("folder", type=FOLDER)
 @click.option("--project", type=click.Path(exists=True, file_okay=False, path_type=Path), default=Path("."),
