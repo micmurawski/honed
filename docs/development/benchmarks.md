@@ -125,9 +125,6 @@ benchmarks/evolve.py            the benchmark recipe, copied from honed/evolve/r
 
 - **A cheaper judge.** `ProceduralGrader` makes one cached call per criterion, as the study did (the recipe's
   `JUDGE`, `honed benchmark test --judge`). See `docs/guides/roles.md`.
-
-### Built since
-
 - **Statistics.** `honed.benchmark.paired` compares two configurations case by case: a sign test, and a bootstrap
   interval of the mean gain. `decide(..., cases=)` records it, and the score's `significance` makes it a gate.
 
