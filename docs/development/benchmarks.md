@@ -125,9 +125,6 @@ benchmarks/evolve.py            the benchmark recipe, copied from honed/evolve/r
 
 - **A cheaper judge.** `ProceduralGrader` makes one cached call per criterion, as the study did (the recipe's
   `JUDGE`, `honed benchmark test --judge`). See `docs/guides/roles.md`.
-
-### Built since
-
 - **Several candidates a round.** The benchmark recipe's `CANDIDATES` curates several from shares of the
   reflections, runs each on dev, merges the winners (`MERGER`), runs the merge, and proposes the best.
 
