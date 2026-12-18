@@ -125,6 +125,8 @@ benchmarks/evolve.py            the benchmark recipe, copied from honed/evolve/r
 
 - **A cheaper judge.** `ProceduralGrader` makes one cached call per criterion, as the study did (the recipe's
   `JUDGE`, `honed benchmark test --judge`). See `docs/guides/roles.md`.
+- **Report.** Benchmark runs record their split and weights (`Suite.labels`). The Lineage view places nodes by the
+  blended dev score (or by the pooled or all-pass rate), and marks held-out test runs without placing nodes by them.
 
 ### Not built
 
@@ -141,7 +143,5 @@ benchmarks/evolve.py            the benchmark recipe, copied from honed/evolve/r
 - **Several candidates a round.** The study stacked mechanisms from earlier orphans. honed curates one candidate per
   round, though `Merger` could combine several.
 - **Causal replay.** The study re-scored old transcripts after a deterministic fix, which costs no new runs.
-- **Report.** The Lineage view shows a benchmark as one "skill" row with its pass rate. Plotting the blended score,
-  and marking which configurations were run on test, would make it a benchmark view.
 - **Contamination.** LAB is public, so models may have seen it. Scores compare configurations; they are not a clean
   measure of a model.

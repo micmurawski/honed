@@ -212,7 +212,7 @@ class Verifier:
     def verify(self, candidate: AgentConfig, evals: Evals, *, into: str | Path, baseline: AgentConfig | None = None,
                runs: int = 1, progress: Callable[[Run], None] | None = None, record: bool = True,
                configurations: tuple[bool, bool] = (True, True), parallel: int = 1, retries: int = 0,
-               keep_sessions: bool = False) -> Benchmark:
+               keep_sessions: bool = False, suite: dict[str, Any] | None = None) -> Benchmark:
         """Run every eval ``runs`` times with ``candidate`` and with the baseline: ``baseline`` (the old skill) if
         given, else ``candidate`` without the skill. A benchmark's evals (``Evals.benchmark``) need ``baseline``: the
         configuration to compare with. Writes each run's files and ``benchmark.json`` into ``into``.
@@ -224,7 +224,8 @@ class Verifier:
         sandbox: on this machine they are in the user's own store already).
 
         With ``record`` (default) and a candidate read from a workspace, the summary is also committed to the
-        workspace's ``verifications.jsonl`` (``honed.verification.record``), where the report finds it."""
+        workspace's ``verifications.jsonl`` (``honed.verification.record``), where the report finds it; ``suite``
+        (``Suite.labels(split)``) records which benchmark split it was, so the report scores it as the loop does."""
         if evals.skill_name is not None and evals.skill_name not in candidate.skills:
             raise ValueError(f"the candidate has no skill {evals.skill_name!r}")
         if evals.skill_name is None and baseline is None and configurations[1]:
@@ -268,7 +269,8 @@ class Verifier:
             sandbox = self.runtime.sandbox
             record_verification(candidate, verification_record(
                 benchmark, candidate, baseline, harness=self.harness, model=self.runtime.model,
-                sandbox=sandbox.describe(), isolated=sandbox.isolated, runs=runs, grader=self.grader.describe()))
+                sandbox=sandbox.describe(), isolated=sandbox.isolated, runs=runs, grader=self.grader.describe(),
+                suite=suite))
         return benchmark
 
     def _attempts(self, evals: Evals, case: Eval, configuration: str, agent: AgentConfig, index: int, folder: Path,
