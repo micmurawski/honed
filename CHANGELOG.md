@@ -7,6 +7,11 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- The report's Lineage view is benchmark-aware:
+  - a benchmark run records its benchmark, split and score weights (`Suite.labels`, `Verifier.verify(suite=)`);
+  - the view places nodes by the loop's blended dev score, or by the pooled or all-pass rate;
+  - it marks held-out test runs without placing nodes by them;
+  - each node's detail lists its benchmark runs.
 - Agentic and procedural roles (`honed.roles`, `docs/guides/roles.md`). The reflector, curator, merger and grader
   each have a base class (`BaseReflector`, `BaseCurator`, `BaseMerger`, `BaseGrader`) and two kinds:
   - **agentic**: `Reflector`, `Curator` and `Merger` as before, and `AgenticGrader`;

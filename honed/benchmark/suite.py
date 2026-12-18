@@ -133,3 +133,10 @@ class Suite:
 
     def runs(self, split: str) -> int:
         return self.manifest.runs.get(split, 1)
+
+    def labels(self, split: str) -> dict[str, Any]:
+        """What a verification on ``split`` records of the benchmark (``Verifier.verify(benchmark=...)``), so the
+        report's Lineage view scores it as the loop does: its name, the split, whether it is held out, and the weights
+        of the score."""
+        held = self.split is not None and split in self.split.held_out
+        return {"name": self.name, "split": split, "held_out": held, "weights": self.manifest.score.model_dump()}
