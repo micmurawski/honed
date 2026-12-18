@@ -44,7 +44,9 @@ from .grading import AgenticGrader, AssertionResult, BaseGrader, Grading
 WITH_SKILL, WITHOUT_SKILL, OLD_SKILL, BASELINE = "with_skill", "without_skill", "old_skill", "baseline"
 ANSWER = Path(".verifier/answer.md")
 TRANSIENT = ("runtime_failed",)  # A harness that exits without output: a provider or container hiccup, worth a retry.
-HARNESS_DIRS = {"claude": ".claude", "codex": ".codex"}  # Where each harness keeps its record, in the run's home.
+# Where each harness keeps its record, in the run's home. OpenCode keeps a database: its runs' sessions are not kept.
+HARNESS_DIRS = {"claude": ".claude", "codex": ".codex", "pi": ".pi/agent"}
+TASK_HARNESSES = ("claude", "codex", "pi", "opencode")  # Harnesses that can run a task (``Runtime.task``).
 
 
 @dataclass
@@ -193,8 +195,8 @@ class Verifier:
                  timeout: float = 1800, sandbox: Sandbox | None = None, runtime: Runtime | None = None,
                  grader: Runtime | BaseGrader | None = None, unsafe_host: bool = False):
         if runtime is None:
-            if harness not in ("claude", "codex"):
-                raise ValueError(f"no verifier runtime for {harness!r}; available: claude, codex")
+            if harness not in TASK_HARNESSES:
+                raise ValueError(f"no verifier runtime for {harness!r}; available: {', '.join(TASK_HARNESSES)}")
             runtime = RUNTIMES[harness](model=model, effort=effort, timeout=timeout, sandbox=sandbox)
         elif sandbox is not None:
             raise ValueError("give the sandbox to the runtime, not to the verifier")
@@ -323,7 +325,9 @@ class Verifier:
 def _keep_store(harness: str, project: Path, home: Path, into: Path) -> Path | None:
     """Copy the sessions ``harness`` recorded for ``project`` under ``home`` into ``into``, in the store's layout, so
     ``Sessions.add_harness_store(harness, project, home=into)`` finds them. None when there were none."""
-    root = home / HARNESS_DIRS.get(harness, f".{harness}")
+    if harness not in HARNESS_DIRS:
+        return None
+    root = home / HARNESS_DIRS[harness]
     folders = store_folders(harness, project, home=root) if root.is_dir() else []
     for found in folders:
         shutil.copytree(found, into / found.relative_to(root), dirs_exist_ok=True)

@@ -108,7 +108,15 @@ benchmark.json                         run_summary (mean and stddev per configur
                                        errors
 ```
 
-Claude Code and Codex can run tasks. Add your own notes on the outputs to `feedback.json` in each run's folder, as
+Claude Code, Codex, Pi and OpenCode can run tasks, each with the project's own setup and no permission prompts (the
+sandbox is the only limit):
+
+- Pi and OpenCode reach models that Claude Code and Codex do not, such as an open model through a router.
+  `Verifier("pi", model="openrouter/…")` tunes a configuration for one.
+- Pi's sessions are kept for reflection, as Claude Code's and Codex's are.
+- OpenCode keeps its sessions in a database, so its runs' sessions are not kept.
+
+Add your own notes on the outputs to `feedback.json` in each run's folder, as
 the guide suggests, and verify the next iteration into a new folder.
 
 ## In /evolve
