@@ -7,6 +7,9 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Several candidates per benchmark round: the recipe's `CANDIDATES` curates that many, each from its share of the
+  reflections, and runs each on dev. When more than one beats the release, `MERGER` (agentic by default, or a
+  `ProceduralMerger`) merges them, the merge runs too, and the best-scoring winner is proposed.
 - Agentic and procedural roles (`honed.roles`, `docs/guides/roles.md`). The reflector, curator, merger and grader
   each have a base class (`BaseReflector`, `BaseCurator`, `BaseMerger`, `BaseGrader`) and two kinds:
   - **agentic**: `Reflector`, `Curator` and `Merger` as before, and `AgenticGrader`;
