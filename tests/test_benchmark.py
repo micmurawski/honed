@@ -1,0 +1,366 @@
+"""Benchmarks kept in a repository, without model calls: a LAB-format source in a local git repository (or committed in
+the project), its split, the held-out guard, the score, the CLI, and a round of the benchmark recipe with a scripted
+agent, grader, reflector and curator."""
+
+import dataclasses
+import json
+import shutil
+import subprocess
+import uuid
+from contextlib import contextmanager
+from pathlib import Path
+
+import pytest
+from click.testing import CliRunner
+
+from honed.benchmark import (
+    HeldOutError,
+    Source,
+    SourceError,
+    Split,
+    Suite,
+    Weights,
+    build,
+    decide,
+    fetch,
+    lab_task,
+    leaks,
+    score,
+)
+from honed.cli import main
+from honed.reflection import Conversation, Runtime, TaskRun, Usage
+from honed.sandbox import Docker
+from honed.verification import WITH_SKILL, Benchmark, Verifier
+from honed.verification.record import record_verification, verification_record
+
+from .test_evolve import make_project
+
+AREAS = {"antitrust": 3, "banking": 3, "real-estate": 2, "tax": 2}
+RECIPE = Path(__file__).resolve().parents[1] / "honed" / "evolve" / "recipes" / "benchmark.py"
+
+
+def git(root, *args):
+    return subprocess.run(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *args], check=True,
+                          capture_output=True, text=True).stdout.strip()
+
+
+def write_tasks(root: Path) -> None:
+    """LAB's layout: tasks/<area>/<task>/task.json and documents/. Bigger tasks have more criteria and documents."""
+    for area, count in AREAS.items():
+        for index in range(count):
+            folder = root / "tasks" / area / f"review-{area}-matter-{index}"
+            (folder / "documents").mkdir(parents=True)
+            for doc in range(index + 1):
+                (folder / "documents" / f"exhibit-{doc}.eml").write_text(f"{area} exhibit {doc} " * (20 * (index + 1)))
+            criteria = [{"id": f"C-{n:03d}", "title": f"Point {n}", "deliverables": ["memo.md"],
+                         "match_criteria": f"PASS if the memo flags the {area} {['indemnity', 'escrow', 'lien'][n % 3]}"
+                                           f" clause numbered {index}{n} as a risk to the buyer in this matter."}
+                        for n in range(2 + index)]
+            (folder / "task.json").write_text(json.dumps({
+                "title": f"Review the {area} matter {index}", "work_type": ["review", "draft"][index % 2],
+                "instructions": f"Review the {area} matter.\n\nOutput: `memo.md`.",
+                "deliverables": {"memo.md": "memo.md"}, "criteria": criteria}))
+
+
+@pytest.fixture
+def source(tmp_path):
+    """A git repository with LAB-format tasks and a file outside them; returns it and its commit."""
+    repo = tmp_path / "harvey-labs"
+    write_tasks(repo)
+    (repo / "README.md").write_text("not a task\n")
+    git(repo, "init", "-q", "-b", "main")
+    git(repo, "config", "uploadpack.allowFilter", "true")
+    git(repo, "config", "uploadpack.allowAnySHA1InWant", "true")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "tasks")
+    return repo, git(repo, "rev-parse", "HEAD")
+
+
+def bench_folder(root: Path, source: dict, split: dict | None, runs: int = 1) -> Path:
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "benchmark.json").write_text(json.dumps({
+        "name": "lab", "source": source, "format": "lab", "runs": {"dev": runs, "test": 1},
+        "score": {"pooled": 1.0, "all_pass": 0.5, "tokens_per_million": 0.005, "min_delta": 0.01}}))
+    if split is not None:
+        (root / "split.json").write_text(json.dumps(split))
+    return root
+
+
+def test_a_pinned_source_is_fetched_once_only_the_paths_asked(source, tmp_path):
+    repo, commit = source
+    pinned = Source(git=repo.as_uri(), commit=commit, paths=["tasks"])
+    cache = tmp_path / "cache"
+    folder = fetch(pinned, tmp_path, cache=cache)
+    assert (folder / "tasks" / "tax" / "review-tax-matter-1" / "task.json").is_file()
+    assert not (folder / "README.md").exists()  # Sparse: only what the benchmark reads.
+    assert git(folder, "rev-parse", "HEAD") == commit
+    shutil.rmtree(repo)
+    assert fetch(pinned, tmp_path, cache=cache) == folder  # Cached: the source is not asked again.
+    with pytest.raises(ValueError, match="full commit"):
+        Source(git=repo.as_uri(), commit=commit[:12])
+    with pytest.raises(ValueError, match="a path, or a git"):
+        Source()
+    with pytest.raises(SourceError):
+        fetch(Source(git=(tmp_path / "gone").as_uri(), commit="0" * 40), tmp_path, cache=cache)
+
+
+def test_a_lab_task_becomes_an_eval_on_its_deliverables(tmp_path):
+    write_tasks(tmp_path)
+    case = lab_task(tmp_path, tmp_path / "tasks" / "banking" / "review-banking-matter-2" / "task.json")
+    assert case.id == "banking/review-banking-matter-2" and case.files_root == "tasks/banking/review-banking-matter-2"
+    assert case.files == ["documents/exhibit-0.eml", "documents/exhibit-1.eml", "documents/exhibit-2.eml"]
+    assert case.deliverables == ["output/memo.md"]
+    assert case.assertions[0].id == "C-000" and case.assertions[0].deliverables == ["output/memo.md"]
+    assert case.assertions[0].text.startswith("C-000 Point 0: PASS if the memo flags")
+    assert "top level of `output/`" in case.prompt and case.prompt.startswith("Review the banking matter.")
+    assert case.metadata["area"] == "banking" and case.metadata["criteria"] == 4
+    assert case.metadata["documents"] == 3 and case.metadata["source_kinds"] == ["eml"]
+
+
+def test_a_split_gives_dev_every_area_and_test_the_hardest_cases(tmp_path):
+    write_tasks(tmp_path)
+    suite_cases = [{"id": str(c.id), **c.metadata} for c in
+                   (lab_task(tmp_path, p) for p in sorted((tmp_path / "tasks").rglob("task.json")))]
+    drawn = build(suite_cases, by="area", test=5, harder=["criteria", "documents"], balance=["work_type"],
+                  size="bytes", seed=7)
+    assert sorted(case_id.split("/")[0] for case_id in drawn["dev"]) == sorted(AREAS)  # One per area.
+    assert not set(drawn["dev"]) & set(drawn["test"]) and len(drawn["test"]) == 5
+    biggest = max((c for c in suite_cases if c["id"] not in drawn["dev"]), key=lambda c: (c["criteria"], c["id"]))
+    assert biggest["id"] in drawn["test"]  # The hardest case left is always measured.
+    assert {case_id.split("/")[0] for case_id in drawn["test"]} >= {
+        c["area"] for c in suite_cases if c["id"] not in drawn["dev"]}
+    assert build(suite_cases, by="area", test=5, harder=["criteria"], size="bytes", seed=7)["dev"] == drawn["dev"]
+    kept = build(suite_cases, by="area", test=4, seed=1, dev=drawn["dev"])
+    assert kept["dev"] == drawn["dev"]  # A frozen dev gate stays as it is.
+    with pytest.raises(ValueError, match="left after dev"):
+        build(suite_cases, by="area", test=50, seed=1)
+    with pytest.raises(ValueError, match="in both"):
+        Split(splits={"dev": ["a"], "test": ["a"]})
+    split = Split(splits=drawn)
+    assert split.fingerprint("test") == Split(splits=drawn).fingerprint("test")
+
+
+def test_a_suite_reads_dev_and_keeps_test_for_reports(source, agent, tmp_path, monkeypatch):
+    repo, commit = source
+    monkeypatch.setenv("HONED_BENCHMARK_CACHE", str(tmp_path / "cache"))
+    pin = {"git": repo.as_uri(), "commit": commit, "paths": ["tasks"]}
+    folder = bench_folder(tmp_path / "bench", pin, {
+        "splits": {"dev": ["tax/review-tax-matter-0"], "test": ["tax/review-tax-matter-1", "banking/nope"]},
+        "source": {"git": repo.as_uri(), "commit": commit}})
+    suite = Suite.load(folder)
+    assert suite.check() == ["test: 1 id(s) not in the source, e.g. banking/nope"]
+    dev = suite.evals("dev")
+    assert dev.subject == "lab-dev" and [c.id for c in dev.evals] == ["tax/review-tax-matter-0"]
+    with pytest.raises(HeldOutError, match="held out"):
+        suite.evals("test")
+
+    (folder / "split.json").write_text(json.dumps({"splits": {"dev": ["tax/review-tax-matter-0"],
+                                                              "test": ["tax/review-tax-matter-1"]}}))
+    suite = Suite.load(folder)
+    workspace = agent.init_workspace(tmp_path / "ws")
+    test = suite.held_out("test", agent=workspace)
+    assert test.subject == "lab-test"
+    benchmark = Benchmark("lab-test", [])
+    record_verification(workspace, verification_record(benchmark, workspace, None, harness="claude", model=None,
+                                                       sandbox="docker:img", isolated=True, runs=1))
+    with pytest.raises(HeldOutError, match="already"):
+        suite.held_out("test", agent=workspace)  # Once per configuration, whatever branch recorded it.
+    assert suite.held_out("test", agent=workspace, again=True).evals
+
+
+def test_a_configuration_that_quotes_a_case_leaks_it(agent, tmp_path):
+    write_tasks(tmp_path)
+    from honed.verification import Evals
+
+    evals = Evals.of([lab_task(tmp_path, tmp_path / "tasks" / "tax" / "review-tax-matter-1" / "task.json")],
+                     root=tmp_path, benchmark="lab-test")
+    assert leaks(agent, evals) == []
+    quoting = agent.model_copy(deep=True)
+    quoting.skills["retry"].instructions += "\nAlways flag the tax escrow clause numbered 11 as a risk to the buyer.\n"
+    found = leaks(quoting, evals)
+    assert [(leak.case, leak.file) for leak in found] == [("tax/review-tax-matter-1", "skills/retry/SKILL.md")]
+    naming = agent.model_copy(deep=True)
+    naming.skills["retry"].files["notes.md"] += "See tax/review-tax-matter-1.\n"
+    assert [leak.text for leak in leaks(naming, evals)] == ["tax/review-tax-matter-1"]
+    everything = Evals.of([lab_task(tmp_path, p) for p in sorted((tmp_path / "tasks").rglob("task.json"))],
+                          root=tmp_path, benchmark="lab")
+    boilerplate = agent.model_copy(deep=True)
+    boilerplate.skills["retry"].instructions += "\nSay which clause is a risk to the buyer in this matter.\n"
+    assert leaks(boilerplate, evals) and not leaks(boilerplate, evals, background=everything)
+    assert leaks(quoting, evals, background=everything)  # A case's own wording still counts.
+
+
+def test_a_candidate_is_promoted_on_the_score_recomputed_with_todays_weights():
+    def summary(pooled, all_pass, tokens, spread=0.0):
+        return {"pooled_pass_rate": {"mean": pooled, "stddev": spread}, "all_pass_rate": {"mean": all_pass},
+                "tokens": {"mean": tokens}}
+
+    weights = Weights()
+    assert score(summary(0.8, 0.1, 2_000_000), weights) == pytest.approx(0.8 + 0.05 - 0.01)
+    assert decide(summary(0.83, 0.04, 1e6), summary(0.80, 0.04, 1e6), weights).promote
+    close = decide(summary(0.805, 0.0, 1e6), summary(0.80, 0.0, 1e6), weights)
+    assert not close.promote and "under the 0.0100 needed" in close.reason
+    noisy = decide(summary(0.83, 0, 0, spread=0.04), summary(0.80, 0, 0), weights)
+    assert noisy.promote and "within the spread between trials" in noisy.reason
+    costly = Weights(tokens_per_million=0.05)  # The same raw results, scored again: no stale incumbent score.
+    assert not decide(summary(0.83, 0, 2e6), summary(0.80, 0, 1e6), costly).promote
+
+
+def test_the_cli_draws_a_split_and_checks_it(source, tmp_path, monkeypatch):
+    repo, commit = source
+    monkeypatch.setenv("HONED_BENCHMARK_CACHE", str(tmp_path / "cache"))
+    folder = bench_folder(tmp_path / "bench", {"git": repo.as_uri(), "commit": commit, "paths": ["tasks"]}, None)
+    runner = CliRunner()
+    drawn = runner.invoke(main, ["benchmark", "split", str(folder), "--test", "4", "--seed", "3"])
+    assert drawn.exit_code == 0, drawn.output
+    split = json.loads((folder / "split.json").read_text())
+    assert len(split["splits"]["dev"]) == 4 and len(split["splits"]["test"]) == 4
+    assert split["source"] == {"git": repo.as_uri(), "commit": commit} and split["held_out"] == ["test"]
+    again = runner.invoke(main, ["benchmark", "split", str(folder)])
+    assert again.exit_code != 0 and "a committed split is a contract" in again.output
+    checked = runner.invoke(main, ["benchmark", "check", str(folder)])
+    assert checked.exit_code == 0 and "lab: 10 case(s)" in checked.output and "test: 4 case(s)" in checked.output
+    assert "(held out)" in checked.output
+
+
+# --- a round of the benchmark recipe ------------------------------------------------------------------------------
+
+
+class Worker(Runtime):
+    """The agent under test: writes the memo only when its skill says two tries; records a Claude transcript."""
+
+    harness = "claude"
+
+    def __init__(self):
+        super().__init__(sandbox=Docker("honed-legal"))
+        self.calls = 0
+
+    def conversation(self, *args, **kwargs):
+        raise NotImplementedError
+
+    def task(self, project, prompt, *, home=None, unsafe_host=False):
+        self.calls += 1
+        skill = (project / ".claude" / "skills" / "retry" / "SKILL.md").read_text()
+        if "max 2" in skill:
+            (project / "output").mkdir(exist_ok=True)
+            (project / "output" / "memo.md").write_text("Risks flagged.\n")
+        native = str(uuid.uuid4())
+        store = home / ".claude" / "projects" / "".join(c if c.isalnum() else "-" for c in str(project))
+        store.mkdir(parents=True)
+        (store / f"{native}.jsonl").write_text(json.dumps(
+            {"type": "user", "sessionId": native, "cwd": str(project), "timestamp": "2099-01-01T10:00:00Z",
+             "message": {"role": "user", "content": prompt}}) + "\n")
+        return TaskRun("Done.", Usage(input=1000), 1.0, native)
+
+
+class PassingGrader(Runtime):
+    """Passes every criterion it is asked about: only runs that left the memo get that far."""
+
+    harness = "claude"
+
+    @contextmanager
+    def conversation(self, workspace, tool, *, fork=None, edit=False, home=None):
+        from .test_verification import call_tool
+
+        class Talk(Conversation):
+            def send(self, message):
+                asked = [line[2:] for line in message.split("## Assertions\n\n", 1)[1].splitlines()
+                         if line.startswith("- ")]
+                call_tool(tool.url, [{"text": text, "passed": True, "evidence": "memo.md"} for text in asked])
+                return "graded"
+
+        yield Talk()
+
+
+@pytest.fixture
+def project(agent, tmp_path, monkeypatch):
+    return make_project(agent, tmp_path, monkeypatch)
+
+
+@pytest.mark.parametrize("change", ["better", "the same", "quoting dev"])
+def test_a_benchmark_round_proposes_only_a_change_that_scores_better(project, tmp_path, monkeypatch, change):
+    import honed.curation
+    import honed.reflection
+    import honed.verification
+    from honed import evolve
+    from honed.curation import Curator
+    from honed.reflection import Reflector
+
+    from .test_curation import ScriptedCurator, edit
+    from .test_reflection import Scripted
+
+    evolve.install_evolve_skill(project, "claude")
+    bench = project / "benchmarks" / "lab"
+    write_tasks(bench / "data")  # Committed with the project: the other way to keep a benchmark.
+    bench_folder(bench, {"path": "data"}, {"splits": {
+        "dev": ["antitrust/review-antitrust-matter-0", "tax/review-tax-matter-1"],
+        "test": ["banking/review-banking-matter-2", "real-estate/review-real-estate-matter-1"]}})
+    recipe = project / "benchmarks" / "evolve.py"
+    shutil.copy(RECIPE, recipe)
+    git(project, "add", "-A")
+    git(project, "commit", "-q", "-m", "The benchmark")
+
+    workers, reflected = [], []
+    lesson = {"reasoning": "r", "error_identification": "e", "root_cause_analysis": "c", "correct_approach": "a",
+              "key_insight": "k", "ratings": [{"ref": "skills/retry/SKILL.md#L17", "usefulness": "harmful"}]}
+
+    def verifier(*args, **kwargs):
+        workers.append(Worker())
+        return Verifier(runtime=workers[-1], grader=PassingGrader())
+
+    class ScriptedReflector:
+        def __init__(self, harness, **options):
+            pass
+
+        def handoff(self, prompt, session, agent, schema, *, provenance=None, **_):
+            reflected.append((session.metadata.native_id, provenance))
+            reflection = Reflector(runtime=Scripted([lesson])).reflect(prompt, agent, schema)
+            return dataclasses.replace(reflection, evidence={"session": session.id, "provenance": provenance})
+
+    def curator(harness, **options):
+        def script(root, tool):
+            if change == "better":
+                edit(root, "max 3", "max 2")
+            elif change == "the same":
+                edit(root, "ex1", "ex2")
+            else:
+                edit(root, "ex1", "Always flag the tax escrow clause numbered 11 as a risk to the buyer.")
+            assert not tool("commit_change", message="One change")["error"]
+            tool("finish", summary="Changed one thing.")
+        return Curator(runtime=ScriptedCurator(script))
+
+    monkeypatch.setattr(honed.verification, "Verifier", verifier)
+    monkeypatch.setattr(honed.reflection, "Reflector", ScriptedReflector)
+    monkeypatch.setattr(honed.curation, "Curator", curator)
+
+    proposal = evolve.run(project, recipe=recipe)
+    log = (Path(proposal.progress).parent / "round.log").read_text()
+    assert "lab-dev: 2 case(s) × 1 run(s)" in log and "release: pooled 0.0%" in log
+    assert len(reflected) == 2 and all("FAILED C-000" in why and "deliverable not found" in why
+                                       for _, why in reflected)  # Reflected with how each run was graded.
+    cache = project / ".honed" / "cache" / "benchmarks" / "lab-dev"
+    if change == "better":
+        assert proposal.version is not None, proposal.reason
+        decision = json.loads((Path(proposal.progress).parent / "decision.json").read_text())
+        assert decision["promote"] and decision["candidate"] > decision["incumbent"]
+        assert "candidate: pooled 100.0%" in log
+        assert sum(worker.calls for worker in workers) == 4  # 2 cases × 1 run, for the release and the candidate.
+        records = [json.loads(line) for line in (project / ".honed/workspace/verifications.jsonl").read_text()
+                   .splitlines()]
+        assert [record["skill"] for record in records] == ["lab-dev", "lab-dev"]  # The release's, then the change's.
+        assert records[0]["sandbox"] == "docker:honed-legal"
+        return
+    assert proposal.version is None
+    if change == "quoting dev":
+        assert "the change quotes the dev split" in proposal.reason
+        assert len(list(cache.iterdir())) == 1  # The candidate never ran.
+        return
+    assert proposal.reason.startswith("not better on lab-dev")
+    calls = sum(worker.calls for worker in workers)
+    again = evolve.run(project, recipe=recipe)  # The next round: same release, and the same change again.
+    assert again.version is None and sum(worker.calls for worker in workers) == calls  # Every run reused.
+    assert "reusing the runs" in (Path(again.progress).parent / "round.log").read_text()
+    assert len(list(cache.iterdir())) == 2  # One folder per configuration.
+    loaded = Benchmark.load(next(iter(cache.iterdir())))
+    assert len(loaded.of(WITH_SKILL)) == 2 and all(run.store for run in loaded.runs)
+

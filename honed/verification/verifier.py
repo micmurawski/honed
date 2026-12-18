@@ -10,14 +10,24 @@ as its user would (``Runtime.task``) — in the sandbox, since it runs commands.
     eval-<id>/<configuration>/run-<n>/outputs/   the project after the run (the agent's answer in .verifier/answer.md)
                                      timing.json  {"total_tokens", "duration_ms"}
                                      grading.json {"assertion_results", "summary"}
+                                     run.json     the session's ID, where its transcript was kept, the error if any
+                                     store/       with keep_sessions: the harness's record of the session
     benchmark.json                                means, standard deviations, the delta, and assertions to look at
+
+A configuration's evals (``Evals.benchmark``) compare the candidate with a ``baseline`` configuration instead, as
+``with_skill`` and ``baseline``; their summary adds what a benchmark of many assertions per case needs: the
+**pooled** pass rate (every assertion of every case in one trial, counted together) and the **all-pass** rate (cases
+whose every assertion passed).
 """
 
 from __future__ import annotations
 
 import json
+import shutil
 import statistics
+import threading
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, cast
@@ -26,12 +36,15 @@ from honed.reflection.runtimes import RUNTIMES, ReflectionError, Runtime, Usage
 from honed.resources.agent import AgentConfig
 from honed.resources.harness import Harness
 from honed.sandbox import Sandbox
+from honed.sessions.stores import store_folders
 
 from .evals import Eval, Evals
-from .grading import Grading, grade
+from .grading import AssertionResult, Grading, grade
 
-WITH_SKILL, WITHOUT_SKILL, OLD_SKILL = "with_skill", "without_skill", "old_skill"
+WITH_SKILL, WITHOUT_SKILL, OLD_SKILL, BASELINE = "with_skill", "without_skill", "old_skill", "baseline"
 ANSWER = Path(".verifier/answer.md")
+TRANSIENT = ("runtime_failed",)  # A harness that exits without output: a provider or container hiccup, worth a retry.
+HARNESS_DIRS = {"claude": ".claude", "codex": ".codex"}  # Where each harness keeps its record, in the run's home.
 
 
 @dataclass
@@ -46,6 +59,19 @@ class Run:
     usage: Usage = field(default_factory=Usage)
     seconds: float = 0.0
     error: str | None = None
+    session_id: str | None = None
+    store: Path | None = None  # A copy of the harness's session store, with keep_sessions.
+    attempts: int = 1
+
+    @property
+    def project(self) -> Path:
+        return self.folder / "outputs"
+
+    def to_dict(self) -> dict[str, Any]:
+        """``run.json``."""
+        return {"eval": self.eval_id, "configuration": self.configuration, "run": self.index,
+                "session_id": self.session_id, "store": str(self.store) if self.store else None,
+                "attempts": self.attempts, "error": self.error}
 
     def timing(self) -> dict[str, Any]:
         return {"total_tokens": self.usage.total, "duration_ms": round(self.seconds * 1000),
@@ -69,10 +95,29 @@ class Benchmark:
         return [run for run in self.runs if run.configuration == configuration]
 
     def summary(self, configuration: str) -> dict[str, dict[str, float]]:
+        """Means and standard deviations over the runs: ``pass_rate`` per run; ``pooled_pass_rate`` and
+        ``all_pass_rate`` per trial (the n-th run of every case), so their spread is the spread between trials."""
         runs = self.of(configuration)
+        trials: dict[int, list[Run]] = {}
+        for run in runs:
+            trials.setdefault(run.index, []).append(run)
+        pooled, all_pass = [], []
+        for trial in trials.values():
+            total = sum(len(run.grading.results) for run in trial)
+            pooled.append(sum(run.grading.passed for run in trial) / total if total else 0.0)
+            all_pass.append(sum(bool(run.grading.results) and run.grading.passed == len(run.grading.results)
+                                for run in trial) / len(trial))
         return {"pass_rate": _spread([run.grading.pass_rate for run in runs]),
+                "pooled_pass_rate": _spread(pooled), "all_pass_rate": _spread(all_pass),
                 "time_seconds": _spread([run.seconds for run in runs]),
                 "tokens": _spread([float(run.usage.total) for run in runs])}
+
+    def per_eval(self, configuration: str) -> dict[str, float]:
+        """Each eval's mean pass rate over its runs in ``configuration``: where a change helped, where it hurt."""
+        found: dict[str, list[float]] = {}
+        for run in self.of(configuration):
+            found.setdefault(str(run.eval_id), []).append(run.grading.pass_rate)
+        return {eval_id: round(statistics.fmean(rates), 4) for eval_id, rates in found.items()}
 
     @property
     def delta(self) -> dict[str, float]:
@@ -104,10 +149,31 @@ class Benchmark:
                 found["flaky"].append(entry)
         return found
 
+    @classmethod
+    def load(cls, folder: str | Path) -> Benchmark:
+        """A verification written into ``folder`` before (``benchmark.json`` and each run's files), to reuse its
+        runs: their grading, usage, and kept sessions."""
+        folder = Path(folder)
+        saved = json.loads((folder / "benchmark.json").read_text(encoding="utf-8"))
+        configurations = tuple(name for name in saved["run_summary"] if name != "delta")
+        runs = []
+        for path in sorted(folder.rglob("run-*/run.json")):  # eval-<id>/<configuration>/run-<n>; ids may hold "/".
+            meta = json.loads(path.read_text(encoding="utf-8"))
+            grading = json.loads((path.parent / "grading.json").read_text(encoding="utf-8"))
+            timing = json.loads((path.parent / "timing.json").read_text(encoding="utf-8"))
+            results = [AssertionResult(r["text"], r["passed"], r["evidence"]) for r in grading["assertion_results"]]
+            usage = Usage(input=timing.get("total_tokens", 0), cost=timing.get("cost_usd"))
+            store = Path(meta["store"]) if meta.get("store") else None
+            runs.append(Run(meta["eval"], meta["configuration"], meta["run"], path.parent, Grading(results), usage,
+                            timing.get("duration_ms", 0) / 1000, meta.get("error"), meta.get("session_id"), store,
+                            meta.get("attempts", 1)))
+        return cls(saved["skill_name"], runs, (configurations[0], configurations[1]))
+
     def to_dict(self) -> dict[str, Any]:
         """``benchmark.json``: the guide's ``run_summary``, plus the assertions to look at and failed runs."""
         return {"skill_name": self.skill,
                 "run_summary": {**{name: self.summary(name) for name in self.configurations}, "delta": self.delta},
+                "per_eval": {name: self.per_eval(name) for name in self.configurations},
                 "assertions": self.assertions(),
                 "errors": [{"eval": run.eval_id, "configuration": run.configuration, "run": run.index,
                             "error": run.error} for run in self.runs if run.error is not None]}
@@ -140,34 +206,57 @@ class Verifier:
         return self.runtime.harness
 
     def verify(self, candidate: AgentConfig, evals: Evals, *, into: str | Path, baseline: AgentConfig | None = None,
-               runs: int = 1, progress: Callable[[Run], None] | None = None, record: bool = True) -> Benchmark:
+               runs: int = 1, progress: Callable[[Run], None] | None = None, record: bool = True,
+               configurations: tuple[bool, bool] = (True, True), parallel: int = 1, retries: int = 0,
+               keep_sessions: bool = False) -> Benchmark:
         """Run every eval ``runs`` times with ``candidate`` and with the baseline: ``baseline`` (the old skill) if
-        given, else ``candidate`` without the skill. Writes each run's files and ``benchmark.json`` into ``into``.
+        given, else ``candidate`` without the skill. A benchmark's evals (``Evals.benchmark``) need ``baseline``: the
+        configuration to compare with. Writes each run's files and ``benchmark.json`` into ``into``.
+
+        ``configurations`` says which of the two to run: ``(True, False)`` runs only the candidate, when the
+        baseline's runs are known already (its summary is then empty). ``parallel`` runs that many at once.
+        A run whose harness failed without output is run again, up to ``retries`` times. ``keep_sessions`` keeps a
+        copy of each run's session store (``Run.store``), so the sessions can be indexed and reflected on (only in a
+        sandbox: on this machine they are in the user's own store already).
 
         With ``record`` (default) and a candidate read from a workspace, the summary is also committed to the
         workspace's ``verifications.jsonl`` (``honed.verification.record``), where the report finds it."""
-        if evals.skill_name not in candidate.skills:
+        if evals.skill_name is not None and evals.skill_name not in candidate.skills:
             raise ValueError(f"the candidate has no skill {evals.skill_name!r}")
-        if runs < 1:
-            raise ValueError("runs must be at least 1")
+        if evals.skill_name is None and baseline is None and configurations[1]:
+            raise ValueError(f"{evals.subject} tests a whole configuration: give the baseline to compare with")
+        if runs < 1 or parallel < 1 or retries < 0:
+            raise ValueError("runs and parallel must be at least 1, retries at least 0")
         if not self.runtime.sandbox.isolated and not self.unsafe_host:
             raise ReflectionError("sandbox", "the agent under test runs commands: give the verifier a sandbox, or "
                                              "pass unsafe_host=True to run it on this machine")
-        if baseline is None:
+        if baseline is None and evals.skill_name is None:  # Only the candidate runs (checked above).
+            name, other = BASELINE, candidate
+        elif baseline is None:
             name, other = WITHOUT_SKILL, candidate.model_copy(
                 update={"skills": {key: value for key, value in candidate.skills.items() if key != evals.skill_name}})
         else:
-            name, other = OLD_SKILL, baseline
+            name, other = (OLD_SKILL if evals.skill_name else BASELINE), baseline
         folder = Path(into)
-        done: list[Run] = []
-        for case in evals.evals:
-            for configuration, agent in ((WITH_SKILL, candidate), (name, other)):
-                for index in range(1, runs + 1):
-                    run = self._run(evals, case, configuration, agent, index, folder)
-                    done.append(run)
-                    if progress is not None:
-                        progress(run)
-        benchmark = Benchmark(evals.skill_name, done, (WITH_SKILL, name))
+        chosen = [pair for pair, wanted in zip(((WITH_SKILL, candidate), (name, other)), configurations, strict=True)
+                  if wanted]
+        work = [(case, configuration, agent, index) for case in evals.evals for configuration, agent in chosen
+                for index in range(1, runs + 1)]
+        lock = threading.Lock()
+
+        def one(item: tuple[Eval, str, AgentConfig, int]) -> Run:
+            run = self._attempts(evals, *item, folder, retries=retries, keep_sessions=keep_sessions)
+            if progress is not None:
+                with lock:
+                    progress(run)
+            return run
+
+        if parallel == 1:
+            done = [one(item) for item in work]
+        else:
+            with ThreadPoolExecutor(parallel) as pool:
+                done = list(pool.map(one, work))
+        benchmark = Benchmark(evals.subject, done, (WITH_SKILL, name))
         (folder / "benchmark.json").write_text(json.dumps(benchmark.to_dict(), indent=2) + "\n", encoding="utf-8")
         if record and candidate.workspace is not None:
             from .record import record_verification, verification_record
@@ -178,23 +267,39 @@ class Verifier:
                 sandbox=sandbox.describe(), isolated=sandbox.isolated, runs=runs))
         return benchmark
 
-    def _run(self, evals: Evals, case: Eval, configuration: str, agent: AgentConfig, index: int,
-             folder: Path) -> Run:
+    def _attempts(self, evals: Evals, case: Eval, configuration: str, agent: AgentConfig, index: int, folder: Path,
+                  *, retries: int, keep_sessions: bool) -> Run:
         run_folder = folder / case.name / configuration / f"run-{index}"
-        project = run_folder / "outputs"
         if run_folder.exists():
             raise ValueError(f"{run_folder} exists: verify into a new folder for each iteration")
+        for attempt in range(1, retries + 2):
+            run = self._run(evals, case, configuration, agent, index, run_folder, keep_sessions=keep_sessions)
+            run.attempts = attempt
+            if run.error is None or not run.error.startswith(TRANSIENT) or attempt > retries:
+                break
+            shutil.rmtree(run_folder)  # A hiccup, not the configuration: run it again from scratch.
+        (run_folder / "run.json").write_text(json.dumps(run.to_dict(), indent=2) + "\n", encoding="utf-8")
+        return run
+
+    def _run(self, evals: Evals, case: Eval, configuration: str, agent: AgentConfig, index: int,
+             run_folder: Path, *, keep_sessions: bool = False) -> Run:
+        project = run_folder / "outputs"
         project.mkdir(parents=True)
         evals.copy_files(case, project)
         agent.install(cast(Harness, self.harness), project)
         run = Run(case.id, configuration, index, run_folder, Grading.failed(case, "the run did not finish"))
+        keep = keep_sessions and self.runtime.sandbox.isolated
+        home = run_folder / "home" if keep else None
+        if home is not None:
+            home.mkdir()
         try:
-            task = self.runtime.task(project.resolve(), case.prompt, unsafe_host=self.unsafe_host)
+            task = self.runtime.task(project.resolve(), case.prompt, home=home.resolve() if home else None,
+                                     unsafe_host=self.unsafe_host)
         except ReflectionError as exc:
             run.error = f"{exc.code}: {exc}"
             run.grading = Grading.failed(case, f"the run did not finish ({exc.code})")
         else:
-            run.usage, run.seconds = task.usage, task.seconds
+            run.usage, run.seconds, run.session_id = task.usage, task.seconds, task.session_id
             answer = project / ANSWER
             answer.parent.mkdir(parents=True, exist_ok=True)
             answer.write_text(task.answer, encoding="utf-8")
@@ -202,7 +307,20 @@ class Verifier:
                 run.grading = grade(case, project.resolve(), (project / ANSWER).resolve(), self.grader)
             except ReflectionError as exc:
                 run.error = f"grading {exc.code}: {exc}"
+        if home is not None:  # Keep the harness's record of the session, not the home (it may hold credentials).
+            run.store = _keep_store(self.harness, project.resolve(), home, run_folder / "store")
+            shutil.rmtree(home, ignore_errors=True)
         (run_folder / "timing.json").write_text(json.dumps(run.timing(), indent=2) + "\n", encoding="utf-8")
         (run_folder / "grading.json").write_text(json.dumps(run.grading.to_dict(), indent=2) + "\n",
                                                  encoding="utf-8")
         return run
+
+
+def _keep_store(harness: str, project: Path, home: Path, into: Path) -> Path | None:
+    """Copy the sessions ``harness`` recorded for ``project`` under ``home`` into ``into``, in the store's layout, so
+    ``Sessions.add_harness_store(harness, project, home=into)`` finds them. None when there were none."""
+    root = home / HARNESS_DIRS.get(harness, f".{harness}")
+    folders = store_folders(harness, project, home=root) if root.is_dir() else []
+    for found in folders:
+        shutil.copytree(found, into / found.relative_to(root), dirs_exist_ok=True)
+    return into if folders else None

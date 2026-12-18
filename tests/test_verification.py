@@ -16,6 +16,7 @@ from honed.verification import (
     OLD_SKILL,
     WITH_SKILL,
     WITHOUT_SKILL,
+    Eval,
     Evals,
     GradingSubmission,
     Verifier,
@@ -153,7 +154,8 @@ def test_the_verifier_compares_the_candidate_with_and_without_the_skill(agent, t
     summary = saved["run_summary"]
     assert summary["with_skill"]["pass_rate"] == {"mean": 0.8333, "stddev": 0.2357}
     assert summary["without_skill"]["pass_rate"] == {"mean": 0.3333, "stddev": 0.0}
-    assert summary["delta"] == {"pass_rate": 0.5, "time_seconds": -2.0, "tokens": -200.0}
+    assert summary["delta"] == {"pass_rate": 0.5, "pooled_pass_rate": 0.5, "all_pass_rate": 0.5,
+                                "time_seconds": -2.0, "tokens": -200.0}
     flagged = saved["assertions"]
     assert [entry["text"] for entry in flagged["always_pass"]] == ["`test -f evals/files/sales.csv` succeeds"]
     assert flagged["flaky"] == [{"eval": "1", "text": TITLE, "with_skill": "1/2", "without_skill": "0/2"}]
@@ -248,3 +250,97 @@ def test_a_verification_is_committed_with_the_workspace_and_leaves_its_revision(
     assert _git(root, "log", "-1", "--format=%s").decode().startswith("Verify retry: pass rate 100%")
     assert Docker("img").describe() == "docker:img"
     assert Docker("img", network="host").describe() == "docker:img network=host"
+
+
+class Worker(Runtime):
+    """A benchmark's agent: writes the memo only when the configuration says so, keeps its transcript in its home,
+    and fails once without output on the first run it is given."""
+
+    harness = "claude"
+
+    def __init__(self):
+        super().__init__(sandbox=Docker("honed-agent"))
+        self.calls = 0
+
+    def conversation(self, *args, **kwargs):
+        raise NotImplementedError
+
+    def task(self, project, prompt, *, home=None, unsafe_host=False):
+        self.calls += 1
+        if self.calls == 1:
+            raise ReflectionError("runtime_failed", "claude failed: 502")
+        if "memo" in (project / "CLAUDE.md").read_text():
+            (project / "output").mkdir(exist_ok=True)
+            (project / "output" / "memo.md").write_text("The gap is flagged.\n")
+        if home is None:
+            return TaskRun("Done.", Usage(input=10), 1.0, f"s{self.calls}")
+        store = home / ".claude" / "projects" / str(project).replace("/", "-").replace(".", "-").replace("_", "-")
+        store.mkdir(parents=True)
+        (store / f"s{self.calls}.jsonl").write_text("{}\n")
+        (home / ".claude" / ".credentials.json").write_text("secret")
+        return TaskRun("Done.", Usage(input=10), 1.0, f"s{self.calls}")
+
+
+class MemoGrader(Grader):
+    @contextmanager
+    def conversation(self, workspace, tool, *, fork=None, edit=False, home=None):
+        grader = self
+
+        class Talk(Conversation):
+            def send(self, message):
+                grader.prompts.append(message)
+                grader.replies.append(call_tool(tool.url, [
+                    {"text": "C-1: flags the gap", "passed": True, "evidence": "memo.md says so"}]))
+                return "graded"
+
+        yield Talk()
+
+
+def test_a_benchmark_compares_two_configurations_pooled_and_keeps_the_sessions(agent, tmp_path):
+    from honed.verification import BASELINE
+
+    (tmp_path / "tasks" / "a" / "documents").mkdir(parents=True)
+    (tmp_path / "tasks" / "a" / "documents" / "sheet.txt").write_text("terms")
+    case = {"prompt": "Review the documents/ and write output/memo.md", "files_root": "tasks/a",
+            "files": ["documents/sheet.txt"], "deliverables": ["output/memo.md"],
+            "assertions": [{"id": "C-1", "text": "C-1: flags the gap", "deliverables": ["output/memo.md"]},
+                           {"id": "C-2", "text": "C-2: names the parties", "deliverables": ["output/memo.md"],
+                            "script": "grep -q gap output/memo.md"}]}
+    evals = Evals.of([Eval(id="a", **case), Eval(id="b", **{**case, "files": []})], root=tmp_path, benchmark="lab-dev")
+    assert evals.select(["b"]).evals[0].id == "b" and evals.subject == "lab-dev"
+    with pytest.raises(ValueError, match="no such eval"):
+        evals.select(["zz"])
+    with pytest.raises(ValueError, match="either skill_name"):
+        Evals.model_validate({"evals": []})
+    def configured(text):
+        return type(agent).model_validate({**agent.model_dump(), "context": [
+            {"filename": "CLAUDE.md", "content": text}]})
+
+    candidate, baseline = configured("Always write the memo."), configured("Answer briefly.")
+    with pytest.raises(ValueError, match="give the baseline"):
+        Verifier(runtime=Worker()).verify(candidate, evals, into=tmp_path / "nope")
+    worker, grader = Worker(), MemoGrader()
+    benchmark = Verifier(runtime=worker, grader=grader).verify(
+        candidate, evals, baseline=baseline, into=tmp_path / "dev", retries=1, parallel=2, keep_sessions=True,
+        record=False)
+    assert [(r.eval_id, r.configuration) for r in benchmark.runs] == [
+        ("a", WITH_SKILL), ("a", BASELINE), ("b", WITH_SKILL), ("b", BASELINE)]  # In order, though run in parallel.
+    assert worker.calls == 5 and sorted(r.attempts for r in benchmark.runs) == [1, 1, 1, 2]
+    with_memo, without = benchmark.summary(WITH_SKILL), benchmark.summary(BASELINE)
+    assert with_memo["pooled_pass_rate"]["mean"] == 1.0 and with_memo["all_pass_rate"]["mean"] == 1.0
+    assert without["pooled_pass_rate"]["mean"] == 0.0
+    missed = benchmark.of(BASELINE)[0].grading.results
+    assert {r.evidence for r in missed} == {"deliverable not found: output/memo.md"}  # Not asked of the grader.
+    assert len(grader.prompts) == 2 and "Judge only these files" in grader.prompts[0]
+    assert "`output/memo.md`" in grader.prompts[0] and "C-2" not in grader.prompts[0]
+    run = benchmark.runs[0]
+    assert (run.project / "documents" / "sheet.txt").read_text() == "terms"
+    kept = json.loads((run.folder / "run.json").read_text())
+    assert kept["session_id"] and kept["store"] == str(run.store)
+    assert list(run.store.glob("projects/*/s*.jsonl")) and not (run.folder / "home").exists()
+    assert not list(run.folder.rglob(".credentials.json"))  # The store is kept, not the home.
+    saved = json.loads((tmp_path / "dev" / "benchmark.json").read_text())
+    assert saved["per_eval"][WITH_SKILL] == {"a": 1.0, "b": 1.0}
+    only = Verifier(runtime=Worker(), grader=MemoGrader()).verify(
+        candidate, evals, into=tmp_path / "again", configurations=(True, False), record=False)
+    assert {r.configuration for r in only.runs} == {WITH_SKILL}

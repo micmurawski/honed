@@ -1,0 +1,212 @@
+# A /evolve recipe that learns from a benchmark instead of the project's sessions. Copy it into the project and edit
+# freely; run a round with `honed evolve --recipe <this file>`, and keep what it proposes with `honed evolve apply`.
+"""A round against a benchmark kept in the project (``honed.benchmark``): run the release on the dev split, reflect on
+the runs it did worst on, curate one change, check the change quotes no test case, run it on dev, and propose it only
+if it scores better by the benchmark's margin.
+
+    release ── dev runs (once per release, reused) ── reflect on the worst ── curate ── guard ── dev runs ── decide
+
+It follows the loop of the harness-optimization study (https://huggingface.co/spaces/joelniklaus/harness-optimization):
+the dev split is the gate, the test split is never read (``honed benchmark test`` reports on it, once per release),
+each round adds one change, and a candidate is promoted on the blended score
+``pooled + w × all_pass − w × tokens`` computed from raw results with today's weights. Every dev run is recorded in the
+configuration's ``verifications.jsonl``, so the report's Lineage view places each candidate by its score, the ones
+not promoted included.
+"""
+
+import os
+from collections import Counter
+from pathlib import Path
+
+from honed.benchmark import Suite, decide
+from honed.curation import Curator
+from honed.evolve import FAILURE_MODES, SCHEMA, USEFULNESS, Evolution
+from honed.flow import Flow
+from honed.flow.decorators import node
+from honed.reflection import Prompt, ReflectionError, Reflector
+from honed.resources import AgentConfig
+from honed.sandbox import Docker
+from honed.verification import WITH_SKILL, Benchmark, Run, Verifier
+
+BENCHMARK = Path("benchmarks/lab")  # The benchmark's folder, in the project.
+HARNESS = "claude"  # The harness the configuration is evolved for, and runs in on the benchmark.
+MODEL = None  # The model under test (None: the harness's default). A weaker one leaves more to learn.
+RUNTIME = "claude"  # Reflects, curates, and grades.
+# Where the agent under test and the grader run (required: they run commands). The image needs the harness and the
+# tools the benchmark's files need; examples/legal-bench/Dockerfile is one for LAB.
+SANDBOX = Docker(os.environ.get("HONED_BENCHMARK_IMAGE", "honed-legal"),
+                 env_file=os.environ.get("HONED_BENCHMARK_ENV", "~/.config/honed/claude.env"))
+PARALLEL = 4  # Runs at once.
+RETRIES = 2  # A run whose harness failed without output (a provider hiccup) is run again.
+TASK_TIMEOUT = 3600  # Seconds a benchmark run may take.
+TIMEOUT = 1800  # Seconds a reflection, curation or grading turn may take.
+REFLECT_ON = 6  # The dev cases the release did worst on, each one run's session reflected on.
+REFUSE_DEV_QUOTES = True  # A change that quotes a dev case is fitted to it: not proposed.
+
+PROMPTS = Path(__file__).resolve().parent / "prompts"
+_PACKAGED = Path(__import__("honed.evolve").evolve.__file__).parent / "skills" / "evolve" / "prompts"
+REFLECT = Prompt.load(PROMPTS / "reflect.md" if (PROMPTS / "reflect.md").is_file() else _PACKAGED / "reflect.md")
+CURATE = (_PACKAGED / "curate.md").read_text(encoding="utf-8").split("---", 2)[-1].strip() + """
+
+These sessions are runs of a benchmark, each graded criterion by criterion; how each run was graded is with it.
+Make one change: the mechanism that would fix the most failures across cases (where deliverables land, how documents
+are read, a check before finishing), not a fix for one case. Never write a case's facts, names, figures or wording
+into the configuration: it is judged on cases it has never seen."""
+
+
+def _suite(evolution: Evolution) -> Suite:
+    return Suite.load(evolution.project / BENCHMARK)
+
+
+def _verifier() -> Verifier:
+    from honed.reflection.runtimes import RUNTIMES
+
+    runtime = RUNTIMES[HARNESS](model=MODEL, timeout=TASK_TIMEOUT, sandbox=SANDBOX)
+    grader = RUNTIMES[RUNTIME](timeout=TIMEOUT, sandbox=SANDBOX)
+    return Verifier(runtime=runtime, grader=grader)
+
+
+def _runs_folder(evolution: Evolution, subject: str, agent: AgentConfig) -> Path:
+    """Where the dev runs of a configuration go: one folder per configuration (by content), reused by later rounds."""
+    content = (agent.revision or "unknown").rsplit("@", 1)[-1]
+    return evolution.project / ".honed" / "cache" / "benchmarks" / subject / content
+
+
+def _dev(evolution: Evolution, suite: Suite, agent: AgentConfig, record_on: AgentConfig) -> Benchmark:
+    """``agent``'s dev runs: the ones made before for the same configuration, or new ones, recorded on
+    ``record_on`` (a workspace's configuration with the same content)."""
+    subject = suite.subject("dev")
+    folder = _runs_folder(evolution, subject, agent)
+    if (folder / "benchmark.json").is_file():
+        evolution.log.info(f"{subject}: reusing the runs of {agent.version} in {folder}")
+        return Benchmark.load(folder)
+    evals = suite.evals("dev")
+    evolution.log.info(f"{subject}: {len(evals.evals)} case(s) × {suite.runs('dev')} run(s) with {agent.version}…")
+    return _verifier().verify(record_on, evals, into=folder, runs=suite.runs("dev"), configurations=(True, False),
+                              parallel=PARALLEL, retries=RETRIES, keep_sessions=True,
+                              progress=lambda run: evolution.log.info(
+                                  f"  {run.eval_id} run {run.index}: {run.grading.passed}/{len(run.grading.results)}"
+                                  + (f" ({run.error})" if run.error else "")))
+
+
+def _summary(evolution: Evolution, label: str, benchmark: Benchmark) -> dict[str, dict[str, float]]:
+    summary = benchmark.summary(WITH_SKILL)
+    evolution.log.info(f"{label}: pooled {summary['pooled_pass_rate']['mean']:.1%} "
+                       f"(± {summary['pooled_pass_rate']['stddev']:.1%} between trials), all-pass "
+                       f"{summary['all_pass_rate']['mean']:.1%}, {summary['tokens']['mean']:,.0f} tokens a run")
+    return summary
+
+
+@node(validate=False, metadata={"benchmark": str(BENCHMARK)})
+def baseline(evolution: Evolution):
+    """The benchmark checked against its source, and the release's dev runs: the score to beat."""
+    suite = _suite(evolution)
+    problems = suite.check()
+    if problems:
+        evolution.nothing("the benchmark does not match its source: " + "; ".join(problems))
+        return None, "stop"
+    if suite.leaks(evolution.release, "test"):
+        evolution.nothing("the release quotes the held-out split: fix that before evolving it")
+        return None, "stop"
+    candidate = evolution.candidate()  # The release, as a worktree: its dev runs are recorded there.
+    runs = _dev(evolution, suite, evolution.release, candidate)
+    worst = sorted(runs.per_eval(WITH_SKILL).items(), key=lambda item: (item[1], item[0]))[:REFLECT_ON]
+    chosen = []
+    for eval_id, rate in worst:
+        run = min((r for r in runs.of(WITH_SKILL) if str(r.eval_id) == eval_id and r.error is None),
+                  key=lambda r: r.grading.pass_rate, default=None)
+        if run is not None:
+            chosen.append(run)
+            evolution.log.info(f"  to reflect on: {eval_id} ({rate:.0%} of its criteria over its runs)")
+    return {"suite": suite, "candidate": candidate, "incumbent": _summary(evolution, "release", runs),
+            "to_reflect": chosen}, "go"
+
+
+@node(validate=False)
+def stop():
+    """Nothing to do this round."""
+
+
+@node(batch=True, items_key="to_reflect", item="run", results_key="reflected", validate=False,
+      metadata={"runtime": RUNTIME})
+def reflect(run: Run, evolution: Evolution, candidate: AgentConfig):
+    """One of the release's worst runs, reviewed with how it was graded: which lines of the configuration made it
+    miss what it missed."""
+    sessions = evolution.run_sessions(HARNESS, [run])
+    if not sessions:
+        evolution.log.warning(f"{run.eval_id}: its session was not kept; not reflected on")
+        return
+    missed = [r for r in run.grading.results if not r.passed]
+    graded = "\n".join(f"- FAILED {r.text[:300]} — grader: {r.evidence[:300]}" for r in missed[:40])
+    provenance = (f"The session is a benchmark run: case {run.eval_id}, with {evolution.release.name} "
+                  f"{evolution.release.version} installed for {HARNESS}. It passed {run.grading.passed} of "
+                  f"{len(run.grading.results)} criteria. The criteria it failed, and why the grader failed them:\n"
+                  f"{graded}")
+    try:
+        reflection = Reflector(RUNTIME, timeout=TIMEOUT, sandbox=SANDBOX).handoff(
+            REFLECT, sessions[0], candidate, SCHEMA, provenance=provenance)
+    except ReflectionError as error:
+        evolution.log.warning(f"{run.eval_id}: no reflection ({error})")
+        return
+    evolution.record(candidate, reflection)
+    rated = Counter(item.rating for item in reflection)
+    evolution.log.info(f"{run.eval_id}: {len(reflection)} rating(s) "
+                       f"({', '.join(f'{value} {label}' for label, value in rated.items()) or 'none'})")
+
+
+@node(validate=False, metadata={"runtime": RUNTIME})
+def curate(evolution: Evolution, candidate: AgentConfig):
+    """One change, where the reflections show the configuration made runs fail."""
+    if not evolution.curated(candidate):
+        reflections = candidate.reflections(SCHEMA)
+        if not reflections:
+            evolution.nothing("no reflection succeeded")
+            return None, "stop"
+        curation = Curator(RUNTIME, timeout=TIMEOUT, sandbox=SANDBOX).curate(
+            CURATE, reflections, candidate, scales=[USEFULNESS, FAILURE_MODES])
+        for commit in curation.commits:
+            evolution.log.info(f"  {commit.sha[:10]} {commit.message.splitlines()[0]}")
+        evolution.log.info(f"curator: {curation.summary}")
+    proposal = candidate.reload()
+    if proposal.revision == evolution.release.revision:
+        evolution.nothing("the curator changed nothing")
+        return None, "stop"
+    return {"proposal": proposal}, "go"
+
+
+@node(validate=False)
+def guard(evolution: Evolution, suite: Suite, proposal: AgentConfig):
+    """The change quotes no case: never a test case, and (REFUSE_DEV_QUOTES) no dev case."""
+    for split in ("test", "dev"):
+        found = suite.leaks(proposal, split)
+        for leak in found:
+            evolution.log.warning(f"{leak.file} quotes {split} case {leak.case}: {leak.text!r}")
+        if found and (split == "test" or REFUSE_DEV_QUOTES):
+            evolution.nothing(f"the change quotes the {split} split ({len(found)} place(s)); not proposed")
+            return {"proposal": None}, "stop"
+    return None, "go"
+
+
+@node(validate=False)
+def verify(evolution: Evolution, suite: Suite, proposal: AgentConfig, incumbent: dict):
+    """The change's dev runs, and the decision: proposed only if it beats the release by the margin."""
+    summary = _summary(evolution, "candidate", _dev(evolution, suite, proposal, proposal))
+    decision = decide(summary, incumbent, suite.manifest.score)
+    evolution.log.info(f"score {decision.candidate:.4f} against {decision.incumbent:.4f}: {decision.reason}")
+    (evolution.folder / "decision.json").write_text(__import__("json").dumps(decision.to_dict(), indent=2) + "\n")
+    if not decision.promote:
+        evolution.nothing(f"not better on {suite.subject('dev')}: {decision.reason}")
+        return {"proposal": None}
+    return {"proposal": proposal.reload()}
+
+
+baseline - "stop" >> stop
+baseline - "go" >> reflect >> curate
+curate - "stop" >> stop
+curate - "go" >> guard
+guard - "stop" >> stop
+guard - "go" >> verify
+
+
+def propose(evolution: Evolution) -> AgentConfig | None:
+    return evolution.track(Flow(start=baseline), {"evolution": evolution}).get("proposal")

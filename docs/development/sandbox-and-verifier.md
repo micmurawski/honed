@@ -1,6 +1,6 @@
 # Design: sandboxes and the Verifier
 
-Status: both parts are implemented. Part 1 (sandboxes) is in `honed.sandbox`; part 2 (the Verifier) is in
+Status: both parts are implemented; benchmarks built on the Verifier are in [Design: benchmarks in the repository](benchmarks.md). Part 1 (sandboxes) is in `honed.sandbox`; part 2 (the Verifier) is in
 `honed.verification`, on top of it. What differs from the design below is marked *Built:*.
 
 honed's learning cycle ends with a candidate: the curator edits a worktree of the agent's configuration, and a

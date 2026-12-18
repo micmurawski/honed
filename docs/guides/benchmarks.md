@@ -1,0 +1,142 @@
+# Evolve against a benchmark
+
+A benchmark is a set of cases with a grader. Each candidate configuration runs the same cases, graded the same way,
+so you can tell whether a change made the agent better. Keep the benchmark in the project's repository, beside the
+agent it judges: `benchmark.json` says where the cases come from, and `split.json` says which of them a loop may learn
+from.
+
+```text
+benchmarks/lab/benchmark.json   the source, pinned; its format; runs per split; how to score
+benchmarks/lab/split.json       which case ids are dev (learned from) and test (held out)
+```
+
+`examples/legal-bench` is a complete example for Harvey's Legal Agent Benchmark (LAB). [The design
+note](../development/benchmarks.md) explains the choices, and what the harness-optimization study did with LAB.
+
+## benchmark.json
+
+```json
+{
+  "name": "lab",
+  "source": {"git": "https://github.com/harveyai/harvey-labs",
+             "commit": "38936c4f07aa20c84b79abff7b4ad82d1f5902a9", "paths": ["tasks"], "license": "MIT"},
+  "format": "lab",
+  "split": "split.json",
+  "runs": {"dev": 3, "test": 1},
+  "score": {"pooled": 1.0, "all_pass": 0.5, "tokens_per_million": 0.005, "min_delta": 0.01}
+}
+```
+
+- **`source`:** a git repository pinned to a full commit hash. On first use, only that commit and only `paths` are
+  fetched, into `~/.cache/honed/benchmarks` (or `HONED_BENCHMARK_CACHE`). Alternatively, `{"path": "data"}` points to
+  a folder committed beside the manifest.
+- **`format`:**
+  - `lab`: one case per `tasks/**/task.json`, with the task's `documents/` as input files. Each rubric criterion
+    becomes an assertion on the deliverables it names, which the agent must save at the top level of `output/`.
+  - `evals`: an `evals.json` in the [evaluating-skills](verification.md#evals) format, with `benchmark` in place of
+    `skill_name`.
+- **`runs`:** how many times each case runs, per split. Three dev trials halve the noise of one.
+- **`score`:**
+  - A configuration scores
+    `pooled × pooled pass rate + all_pass × all-pass rate − tokens_per_million × tokens per run / 1e6`.
+  - A candidate is proposed only when its score beats the release's by `min_delta`.
+  - Both scores are computed from raw results every time, so changing the weights never compares old scores with
+    new ones.
+
+## split.json
+
+```json
+{"splits": {"dev": ["antitrust-competition/draft-pre-notification-briefing-paper", "…"], "test": ["…"]},
+ "held_out": ["test"],
+ "source": {"git": "https://github.com/harveyai/harvey-labs", "commit": "38936c4f07aa20c84b79abff7b4ad82d1f5902a9"},
+ "seed": 20260611}
+```
+
+The ids are the contract: commit them, and don't redraw a split that results were reported on. `honed benchmark
+check` fetches the source if needed, checks every id against it, and prints each split's fingerprint.
+
+To draw your own split:
+
+```sh
+honed benchmark split benchmarks/lab --by area --test 100 --seed 1
+```
+
+- **dev:** one case per value of `--by`, spread over the size quartiles.
+- **test:** first the hardest case on each `--harder` key (criteria, documents, deliverables, bytes), then at least
+  one case per value of `--by`. The rest are chosen so the split follows the whole benchmark's proportions on each
+  `--balance` key.
+- `--keep-dev` keeps a frozen dev split and draws only test.
+- The command prints each split's proportions beside the whole benchmark's.
+
+## A round
+
+Copy the recipe into the project, and run rounds with it:
+
+```sh
+cp "$(python -c 'import honed.evolve, pathlib; print(pathlib.Path(honed.evolve.__file__).parent)')/recipes/benchmark.py" benchmarks/evolve.py
+honed evolve --recipe benchmarks/evolve.py
+honed evolve apply          # when it proposes a change
+```
+
+A round:
+
+1. Checks the benchmark against its source, and checks that the release quotes no test case.
+2. Runs the release on dev, `runs` times per case, in the sandbox. This happens once per release: later rounds reuse
+   the runs.
+3. Picks the `REFLECT_ON` cases the release did worst on. For each, a reflector gets one run's session, with every
+   criterion it failed and the grader's evidence.
+4. A curator makes **one** change. Its prompt asks for a mechanism that fixes failures across cases, and forbids
+   copying any case's facts into the configuration.
+5. **Guard:**
+   - A change that quotes a test case is refused.
+   - With `REFUSE_DEV_QUOTES`, so is one that quotes a dev case.
+   - Wording that several cases share ("PASS if the memo identifies…") is not counted as a quote.
+6. Runs the change on dev. The round proposes it only if its score beats the release's by `min_delta`. The decision
+   is in the round's `decision.json`.
+
+What is recorded:
+- **Committed:** every dev run's summary, to the configuration's `verifications.jsonl`. The report's [Lineage
+  view](report.md#lineage) then places each candidate by its dev score, including candidates not promoted.
+- **Kept locally:** the runs, under `.honed/cache/benchmarks/<benchmark>-dev/<content hash>/`.
+
+Settings at the top of the recipe:
+- `HARNESS` and `MODEL`: what runs the cases.
+- `RUNTIME`: what reflects, curates and grades.
+- `SANDBOX`: required, since the agent runs commands. The image needs the tools the cases' files need;
+  `examples/legal-bench/Dockerfile` adds pandoc and Python's document libraries.
+- `PARALLEL`, `RETRIES` and the timeouts.
+
+## The test split
+
+The loop never reads test: `Suite.evals("test")` refuses. Report on it once per release:
+
+```sh
+honed benchmark test benchmarks/lab --image honed-legal --env-file ~/.config/honed/claude.env
+```
+
+It first checks that the release quotes no test case. It then runs the split, records the result like any
+verification, and prints the pooled and all-pass rates. A second run on the same configuration is refused unless you
+pass `--again`, and every run stays recorded. A test split that is run often turns into a dev split.
+
+## In code
+
+```python
+from honed.benchmark import Suite, decide
+from honed.verification import Verifier
+
+suite = Suite.load("benchmarks/lab")
+dev = suite.evals("dev")                                    # Evals(benchmark="lab-dev")
+result = Verifier("claude", sandbox=SANDBOX).verify(candidate, dev, baseline=release, runs=suite.runs("dev"),
+                                                    into="out/dev", parallel=4, retries=2, keep_sessions=True)
+decision = decide(result.summary("with_skill"), result.summary("baseline"), suite.manifest.score)
+```
+
+## Cost
+
+LAB is expensive:
+- **A dev round:** 72 runs of the candidate (24 cases × 3) and their grading, about 4,400 criterion judgements.
+- **The release's runs:** once per release.
+- **For comparison:** the study put one 100-task test run at $120–160 with an open model under test and one judge
+  call per criterion.
+
+Try a small split first: a hand-made dev of 4–6 cases and `"runs": {"dev": 1}`.

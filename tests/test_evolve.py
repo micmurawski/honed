@@ -28,6 +28,10 @@ def git(root, *args):
 def project(agent, tmp_path, monkeypatch):
     """A git project with a hand-made Claude configuration (the ``agent`` fixture installed), and a Claude session
     store holding its sessions."""
+    return make_project(agent, tmp_path, monkeypatch)
+
+
+def make_project(agent, tmp_path, monkeypatch):
     root = tmp_path / "app"
     root.mkdir()
     git(root, "init", "-q", "-b", "main")

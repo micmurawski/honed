@@ -44,6 +44,19 @@ passes when it exits with 0: use one for anything code checks better than a mode
 
 Keep evals out of the agent's files, so the curator cannot change what judges it.
 
+### A configuration's evals
+
+Evals can test a whole configuration instead of one skill. Give `benchmark` (a name) in place of `skill_name`, and
+pass the configuration to compare with as `baseline`: the runs are then `with_skill` (the candidate) and `baseline`.
+A [benchmark](benchmarks.md) kept in the repository makes such evals from its source. They may use the fields the
+guide does not have:
+
+- `deliverables`: the files, relative to the project, a run must leave. An assertion's own `deliverables` name the
+  files it is about: when one is missing, the assertion fails without the grader, and the grader judges only those
+  files.
+- `id` on an assertion (a rubric's criterion id), `metadata` on an eval (what splits are drawn by), and `files_root`:
+  the folder of the source an eval's `files` are relative to, and keep their path under in the project.
+
 ## What runs
 
 For every eval, in each configuration, `runs` times:
@@ -58,10 +71,28 @@ For every eval, in each configuration, `runs` times:
 
 A run that fails (a timeout, a crash) counts as failing every assertion, and is listed under `errors`.
 
+Options for many runs:
+
+- `parallel=N` runs N at once.
+- `retries=N` runs again a run whose harness exited without output, a provider or container hiccup, at most N times.
+  Each run's `run.json` says how many attempts it took.
+- `configurations=(True, False)` runs only the candidate, when the baseline's runs are known already. Its summary is
+  empty then.
+- `keep_sessions=True` keeps each run's session (the harness's own record of it, copied out of the run's sandbox home,
+  never the home itself) under `store/`, so the sessions can be indexed and reflected on.
+  `Evolution.run_sessions(harness, runs)` does that in a recipe.
+
+`Benchmark.load(into)` reads a verification back, with its runs, to reuse them.
+
 When the candidate was read from a workspace, the benchmark's summary is also committed to its `verifications.jsonl`
 (`record=False` turns that off): the revision verified, the baseline, the harness, the sandbox it ran in, and the
 `run_summary`, flagged assertions and errors. The configuration and its revision do not change. The report's
 [Lineage view](report.md#lineage) reads it from every branch.
+
+Each configuration's `run_summary` has the mean and standard deviation of `pass_rate` (per run), `time_seconds`
+and `tokens`, and of two rates per trial (the n-th run of every eval): `pooled_pass_rate`, every assertion of the
+trial counted together, and `all_pass_rate`, the share of evals whose every assertion passed. Their spread is the
+noise between trials. `per_eval` has each eval's mean pass rate.
 
 The folder `into` gets the guide's layout:
 
@@ -69,7 +100,9 @@ The folder `into` gets the guide's layout:
 eval-1/with_skill/run-1/outputs/       the project after the run; the agent's answer in .verifier/answer.md
                         timing.json    {"total_tokens": 84852, "duration_ms": 23332}
                         grading.json   {"assertion_results": [{"text", "passed", "evidence"}], "summary": {...}}
-benchmark.json                         run_summary (mean and stddev per configuration, delta), assertions, errors
+                        run.json       the session's ID, its kept store (keep_sessions), attempts, the error if any
+benchmark.json                         run_summary (mean and stddev per configuration, delta), per_eval, assertions,
+                                       errors
 ```
 
 Claude Code and Codex can run tasks. Add your own notes on the outputs to `feedback.json` in each run's folder, as

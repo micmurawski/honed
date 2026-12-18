@@ -951,6 +951,24 @@ that names the revision verified and the sandbox it ran in; the report's
 | A run | `Runtime.task(project, prompt)` → `TaskRun` (`answer`, `usage`, `seconds`) |
 | Recording | `verification.record_verification(agent, verification_record(benchmark, …))` → a line of the workspace's `verifications.jsonl`, committed; `Verifier.verify` does it for a workspace's candidate |
 
+### Benchmark suite
+
+A benchmark kept in the project's repository (see `docs/guides/benchmarks.md`):
+`benchmark.json` pins its **source** (a git repository at one commit, fetched
+into a cache, or a committed folder) and its **format**; `split.json` lists
+the case ids of each **split**. The loop learns from **dev**; **held-out**
+splits (test) are only reported on, once per release, and a **leakage** scan
+refuses a configuration that quotes their cases. A **score** blends the pooled
+and all-pass rates with tokens, and a candidate is promoted only when it beats
+the release by a margin.
+
+| Concept | Python |
+| --- | --- |
+| Suite | `benchmark.Suite.load(folder)` → `evals("dev")`, `held_out("test", agent=…)`, `leaks(agent, split)`, `check()` |
+| Split | `benchmark.build(cases, by=…, test=…, harder=…, balance=…)` → ids; `benchmark.Split` is `split.json` |
+| Score | `benchmark.score(summary, weights)`; `benchmark.decide(candidate, incumbent, weights)` → `Decision` |
+| A round | `honed/evolve/recipes/benchmark.py`, run with `honed evolve --recipe` |
+
 ## /evolve
 
 Evolving a project's configuration for one harness from that harness's sessions run in it (see
