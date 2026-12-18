@@ -125,9 +125,6 @@ benchmarks/evolve.py            the benchmark recipe, copied from honed/evolve/r
 
 - **A cheaper judge.** `ProceduralGrader` makes one cached call per criterion, as the study did (the recipe's
   `JUDGE`, `honed benchmark test --judge`). See `docs/guides/roles.md`.
-
-### Built since
-
 - **Mechanisms as code.** The curate prompts prefer hooks for mechanical failures (`honed.curation.MECHANISMS`).
   `deliverables_gate` is the study's Stop hook, and `install_mechanism` adds a hook procedurally when the reflections
   show its failure.
