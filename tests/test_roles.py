@@ -280,3 +280,34 @@ def test_the_cli_runtimes_still_curate_and_merge_as_before(candidates):
     assert isinstance(Curator("codex"), BaseCurator) and isinstance(Merger("claude"), BaseMerger)
     assert subprocess.run(["git", "-C", str(candidates.workspace.workspace), "status", "--porcelain"],
                           capture_output=True, text=True, check=True).stdout == ""
+
+
+def test_a_replay_grades_kept_runs_again_after_a_fix_without_running_the_agent(agent, tmp_path):
+    from honed.sandbox import Host
+    from honed.verification import REPLAYED, WITH_SKILL, Benchmark, replay
+
+    cases = [{"id": 1, "prompt": "Chart it.", "deliverables": ["out/chart.txt"],
+              "assertions": [{"contains": "title:"}]}]
+    evals = Evals.load(write_evals(tmp_path / "skill", cases))
+    worker = Agent()
+    Verifier(runtime=worker, grader=ProceduralGrader(), unsafe_host=True).verify(
+        agent, evals, runs=2, configurations=(True, False), into=tmp_path / "out")
+    source = Benchmark.load(tmp_path / "out")
+    assert [run.grading.passed for run in source.of(WITH_SKILL)] == [0, 0]  # chart.txt is not where it must be.
+    calls = worker.calls
+
+    def move(project):
+        (project / "out").mkdir()
+        (project / "chart.txt").rename(project / "out" / "chart.txt")
+
+    fixed = replay(source, evals, move, ProceduralGrader(), into=tmp_path / "replay-1")
+    assert worker.calls == calls  # No run.
+    assert [run.grading.passed for run in fixed.of(REPLAYED)] == [1, 0]  # Only the run that wrote a title gains.
+    assert fixed.delta["pass_rate"] == 0.5 and (tmp_path / "replay-1" / "benchmark.json").is_file()
+    assert (tmp_path / "out" / "eval-1" / WITH_SKILL / "run-1" / "outputs" / "chart.txt").is_file()  # Copies fixed.
+
+    shell = replay(source, evals, "mkdir out && mv chart.txt out/", ProceduralGrader(sandbox=Host()),
+                   into=tmp_path / "replay-2")
+    assert [run.grading.passed for run in shell.of(REPLAYED)] == [1, 0]
+    failing = replay(source, evals, "exit 3", ProceduralGrader(sandbox=Host()), into=tmp_path / "replay-3")
+    assert "the fix exited with 3" in failing.of(REPLAYED)[0].grading.results[0].evidence

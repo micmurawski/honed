@@ -136,15 +136,15 @@ class GradingSubmission:
             yield endpoint
 
 
-def run_in_sandbox(command: list[str], project: Path, sandbox: Sandbox, *,
-                   timeout: float = 120) -> subprocess.CompletedProcess[str] | None:
-    """Run ``command`` in ``project`` (read-only), in ``sandbox``; None when it timed out."""
+def run_in_sandbox(command: list[str], project: Path, sandbox: Sandbox, *, timeout: float = 120,
+                   writable: bool = False) -> subprocess.CompletedProcess[str] | None:
+    """Run ``command`` in ``project`` (read-only unless ``writable``), in ``sandbox``; None when it timed out."""
     try:
         if sandbox.isolated:
             sandbox.check()
         with home_for(sandbox) as home:
             name = run_name()
-            wrapped = sandbox.wrap(command, Room(project, home=home), env={}, name=name)
+            wrapped = sandbox.wrap(command, Room(project, writable=writable, home=home), env={}, name=name)
             try:
                 return subprocess.run(wrapped, cwd=project, capture_output=True, text=True, timeout=timeout,
                                       check=False)

@@ -59,13 +59,15 @@ honed skills uninstall reflect [--project DIR | --global] [--harness H …]
 honed benchmark check FOLDER
 honed benchmark split FOLDER [--by KEY] [--test N] [--harder KEY …] [--balance KEY …] [--size KEY] [--seed N]
                              [--keep-dev] [--force]
+honed benchmark replay FOLDER RUNS --fix CMD --image IMAGE [--into DIR] [--env-file FILE] [--harness H]
+                              [--judge MODEL]
 honed benchmark test FOLDER --image IMAGE [--env-file FILE] [--project DIR] [--split NAME] [--harness H]
                             [--model M] [--parallel N] [--judge MODEL] [--again]
 ```
 
 A [benchmark](../guides/benchmarks.md) kept in the repository: `check` fetches its source and checks the split
 against it, `split` draws `split.json`, and `test` runs a held-out split once on the project's release, in Docker, and
-records it; `--judge` grades with a [procedural grader](../guides/roles.md#a-cheaper-grader).
+records it; `replay` grades kept runs again after a fix, without running the agent; `--judge` grades with a [procedural grader](../guides/roles.md#a-cheaper-grader).
 
 `/reflect` on its own, for a project or, with `--global`, for every project (into the harness's own folder, as
 `agent install --global`). `/evolve` itself is per project: its workspace and sessions belong to one project.

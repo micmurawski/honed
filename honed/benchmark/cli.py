@@ -80,6 +80,46 @@ def _split(folder: Path, by: str, test: int, harder: tuple[str, ...], balance: t
         click.echo(f"  {' ' * len(key)}  test {proportions(cases, drawn['test'], key)}")
 
 
+@benchmark.command("replay", aliases=["r"])
+@click.argument("folder", type=FOLDER)
+@click.argument("runs", type=click.Path(exists=True, file_okay=False, path_type=Path))
+@click.option("--fix", required=True, help="A shell command run in each run's project (a copy), e.g. one that moves "
+                                           "the deliverables where the grader reads them.")
+@click.option("--into", type=click.Path(file_okay=False, path_type=Path), help="Default: next to RUNS, -replay-N.")
+@click.option("--image", required=True, help="The Docker image the fix and the grader run in.")
+@click.option("--env-file", help="Variables for the container.")
+@click.option("--harness", type=click.Choice(["claude", "codex"]), default="claude", show_default=True,
+              help="The grader's harness, without --judge.")
+@click.option("--judge", help="Grade procedurally with this Claude model. Use the judge RUNS were graded with.")
+def replay_command(folder: Path, runs: Path, fix: str, into: Path | None, image: str, env_file: str | None,
+                   harness: str, judge: str | None) -> None:
+    """Grade RUNS (a benchmark's runs folder) again after FIX, without running the agent: what the fix would score."""
+    from honed.reflection.runtimes import RUNTIMES
+    from honed.sandbox import Docker
+    from honed.verification import AgenticGrader, BaseGrader, Benchmark, ProceduralGrader, replay
+
+    suite = _suite(folder)
+    source = Benchmark.load(runs)
+    evals = suite.all().select([str(run.eval_id) for run in source.runs], benchmark=source.skill)
+    sandbox = Docker(image, env_file=env_file)
+    grader: BaseGrader
+    if judge:
+        from honed.models import AnthropicModel
+
+        grader = ProceduralGrader(AnthropicModel(judge, effort="low"), sandbox=sandbox)
+    else:
+        grader = AgenticGrader(RUNTIMES[harness](sandbox=sandbox))
+    target = into
+    number = 1
+    while target is None or (into is None and target.exists()):
+        target, number = runs.parent / f"{runs.name}-replay-{number}", number + 1
+    result = replay(source, evals, fix, grader, into=target)
+    before, after = result.summary(result.configurations[1]), result.summary(result.configurations[0])
+    click.echo(f"{source.skill}: pooled {before['pooled_pass_rate']['mean']:.1%} → "
+               f"{after['pooled_pass_rate']['mean']:.1%}, all-pass {before['all_pass_rate']['mean']:.1%} → "
+               f"{after['all_pass_rate']['mean']:.1%} ({target / 'benchmark.json'})")
+
+
 @benchmark.command("test", aliases=["t"])
 @click.argument("folder", type=FOLDER)
 @click.option("--project", type=click.Path(exists=True, file_okay=False, path_type=Path), default=Path("."),
