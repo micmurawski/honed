@@ -4,6 +4,7 @@ from pathlib import Path
 
 import click
 
+from honed.benchmark.cli import benchmark
 from honed.evolve.cli import evolve, reflect, setup_command, skills
 from honed.sessions.cli import sessions
 from honed.utils import AliasedGroup
@@ -109,3 +110,4 @@ main.add_command(skills)
 main.add_command(setup_command)
 main.add_command(evolve)
 main.add_command(reflect)
+main.add_command(benchmark)

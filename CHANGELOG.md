@@ -20,6 +20,19 @@ versions follow [Semantic Versioning](https://semver.org/).
 - The report has a **Lineage** view: every candidate, merge and release by round and by its verified score, best on
   top, joined to what it came from, with the best lineage drawn thick; a node shows its verification per skill and
   links its branch on GitHub when it is pushed.
+- Benchmarks kept in the repository (`honed.benchmark`): `benchmark.json` pins a source (a git commit, fetched
+  shallow and sparse into a cache, or a committed folder) and its format (`lab`: Harvey's Legal Agent Benchmark, or
+  `evals`), and `split.json` lists the dev and held-out test case ids. Splits are drawn as the harness-optimization
+  study drew LAB's; the held-out split is refused to a loop, run once per release (`honed benchmark test`), and a
+  configuration quoting its cases is refused. `honed benchmark check | split | test`.
+- A benchmark recipe (`honed/evolve/recipes/benchmark.py`, for `honed evolve --recipe`): the release's dev runs, a
+  reflection on each of its worst runs with how it was graded, one curated change, a leakage guard, the change's dev
+  runs, and a proposal only when its blended score beats the release's by a margin. `examples/legal-bench` runs it on
+  LAB.
+- The Verifier tests whole configurations (`Evals.benchmark` with a `baseline`), fails an assertion whose deliverable
+  is missing without asking the grader, reports pooled and all-pass rates per trial and per-eval pass rates, and runs
+  in parallel, retries harness failures, runs only the candidate when asked, and keeps each run's session for
+  reflection (`keep_sessions`; `Evolution.run_sessions`). `Benchmark.load` reads a verification back.
 
 ## 0.4.0
 

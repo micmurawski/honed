@@ -74,6 +74,21 @@ def record_verification(agent: AgentConfig, record: dict[str, Any], *, commit_it
 WITH = "with_skill"
 
 
+def all_verifications(agent: AgentConfig) -> list[dict[str, Any]]:
+    """Every verification recorded in ``agent``'s workspace, on any branch or in the working copy, oldest first."""
+    from honed.resources.evolution import _branches, _verifications
+
+    if agent.workspace is None:
+        return []
+    root = Path(agent.workspace)
+    return _verifications(root, _branches(root))
+
+
+def same_content(revision: str | None, other: str | None) -> bool:
+    """Whether two revisions (``version@rev_<hash>``) are the same configuration, whatever their versions say."""
+    return bool(revision and other) and str(revision).rsplit("@", 1)[-1] == str(other).rsplit("@", 1)[-1]
+
+
 def load_verifications(text: str) -> list[dict[str, Any]]:
     """The verifications in a ``verifications.jsonl`` text; lines that are not a verification are skipped."""
     found = []

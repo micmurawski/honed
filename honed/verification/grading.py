@@ -33,6 +33,15 @@ For each assertion, decide whether the run meets it, and give the evidence: quot
 
 Hand in every assertion, each once, with `{tool}`. If it is refused, fix what it lists and submit again."""
 
+DELIVERABLES = """
+
+## The deliverables
+
+Judge only these files, at these paths in the project (read documents such as .docx or .xlsx with the tools at hand,
+e.g. `pandoc` or Python). Work that is anywhere else, or only in the final answer, does not count.
+
+{files}"""
+
 
 @dataclass(frozen=True)
 class AssertionResult:
@@ -145,20 +154,31 @@ def run_script(script: str, project: Path, sandbox: Sandbox, *, timeout: float =
     return AssertionResult(f"`{script}` succeeds", done.returncode == 0, evidence)
 
 
+def missing_deliverables(assertion: Assertion, project: Path) -> list[str]:
+    """The deliverables ``assertion`` names that the run did not leave (as files) in ``project``."""
+    return [name for name in assertion.deliverables if not (project / name).is_file()]
+
+
 def grade(case: Eval, project: Path, answer_file: Path, grader: Runtime, *, script_timeout: float = 120) -> Grading:
-    """Grade the run whose project folder is ``project``: scripts first, then the grader for the rest."""
+    """Grade the run whose project folder is ``project``: an assertion whose deliverable is missing fails, scripts
+    run next, and the grader judges the rest."""
     results: dict[str, AssertionResult] = {}
     for assertion in case.assertions:
-        if assertion.script is not None:
+        if missing := missing_deliverables(assertion, project):
+            results[assertion.text] = AssertionResult(assertion.text, False,
+                                                      "deliverable not found: " + ", ".join(missing))
+        elif assertion.script is not None:
             result = run_script(assertion.script, project, grader.sandbox, timeout=script_timeout)
             results[assertion.text] = AssertionResult(assertion.text, result.passed, result.evidence)
-    judged = [assertion for assertion in case.assertions if assertion.script is None]
+    judged = [assertion for assertion in case.assertions if assertion.text not in results]
     usage = Usage()
     if judged:
         submission = GradingSubmission(judged)
         task = (INSTRUCTIONS.format(answer=answer_file.relative_to(project), tool=GRADING_TOOL)
                 + f"\n\n## The task the agent was given\n\n{case.prompt}"
                 + (f"\n\n## What a good result looks like\n\n{case.expected_output}" if case.expected_output else "")
+                + (DELIVERABLES.format(files="\n".join(f"- `{name}`" for name in case.deliverables))
+                   if case.deliverables else "")
                 + "\n\n## Assertions\n\n" + "\n".join(f"- {assertion.text}" for assertion in judged))
         with submission.serve() as tool, grader.conversation(project, tool) as talk:
             talk.send(task)
