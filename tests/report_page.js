@@ -58,6 +58,20 @@ if (cell) {  // Open a section: its chart renders in each view.
   result.chartStored = store["honed-report-chart"] || null;
   result.scoreChart = elements.detail.innerHTML.slice(0, elements.detail.innerHTML.indexOf('<div class="events">'));
 }
+result.lineage = {  // The Lineage view at rest, then with another node selected and another metric.
+  nodes: count("lineage", /class="ln-node"/g), linked: count("lineage", /class="ln-label linked"/g),
+  skills: count("lineage", /<tr><th scope="row">/g), local: count("lineage", /local only<\/span>/g),
+  unverifiedBand: (elements.lineage?.innerHTML || "").includes(">not verified</text>"),
+  html: elements.lineage?.innerHTML || "",
+};
+const other = [...(elements.lineage?.innerHTML || "").matchAll(/data-node="([^"]+)"/g)].map((m) => m[1]).find((id) => !result.lineage.html.includes(`<h3>${id}`));
+if (other) {
+  handlers["lineage:click"]({ target: { closest: (sel) => sel === "a" ? null : sel === "[data-node]" ? { getAttribute: () => other } : null } });
+  result.lineage.selectedAfter = elements.lineage.innerHTML.match(/<h3>([^ <]+)/)?.[1] || null;
+}
+handlers["ln-metric:click"]({ target: { closest: () => ({ dataset: { metric: "tokens" } }) } });
+result.lineage.tokensPressed = (elements["ln-metric"]?.innerHTML || "").includes('data-metric="tokens" aria-pressed="true"');
+result.lineage.tokensAxis = (elements.lineage?.innerHTML || "").includes("tokens per run");
 handlers["theme:click"]();
 result.theme = root.attrs["data-theme"] || null;
 handlers["g-bookkeeping:change"]({ target: { checked: true } });

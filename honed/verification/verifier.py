@@ -140,9 +140,12 @@ class Verifier:
         return self.runtime.harness
 
     def verify(self, candidate: AgentConfig, evals: Evals, *, into: str | Path, baseline: AgentConfig | None = None,
-               runs: int = 1, progress: Callable[[Run], None] | None = None) -> Benchmark:
+               runs: int = 1, progress: Callable[[Run], None] | None = None, record: bool = True) -> Benchmark:
         """Run every eval ``runs`` times with ``candidate`` and with the baseline: ``baseline`` (the old skill) if
-        given, else ``candidate`` without the skill. Writes each run's files and ``benchmark.json`` into ``into``."""
+        given, else ``candidate`` without the skill. Writes each run's files and ``benchmark.json`` into ``into``.
+
+        With ``record`` (default) and a candidate read from a workspace, the summary is also committed to the
+        workspace's ``verifications.jsonl`` (``honed.verification.record``), where the report finds it."""
         if evals.skill_name not in candidate.skills:
             raise ValueError(f"the candidate has no skill {evals.skill_name!r}")
         if runs < 1:
@@ -166,6 +169,13 @@ class Verifier:
                         progress(run)
         benchmark = Benchmark(evals.skill_name, done, (WITH_SKILL, name))
         (folder / "benchmark.json").write_text(json.dumps(benchmark.to_dict(), indent=2) + "\n", encoding="utf-8")
+        if record and candidate.workspace is not None:
+            from .record import record_verification, verification_record
+
+            sandbox = self.runtime.sandbox
+            record_verification(candidate, verification_record(
+                benchmark, candidate, baseline, harness=self.harness, model=self.runtime.model,
+                sandbox=sandbox.describe(), isolated=sandbox.isolated, runs=runs))
         return benchmark
 
     def _run(self, evals: Evals, case: Eval, configuration: str, agent: AgentConfig, index: int,
