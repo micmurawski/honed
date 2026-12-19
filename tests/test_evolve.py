@@ -248,6 +248,22 @@ def test_the_default_recipe_shows_its_progress_and_proposes(project, monkeypatch
     assert (project / ".honed/cache/progress.html").read_text() == page
 
 
+@pytest.mark.parametrize("evals, error", [("missing", "is not a folder"), ("empty", "no <skill>/evals/evals.json")])
+def test_a_wrong_evals_path_stops_the_round_before_it_starts(project, monkeypatch, tmp_path, evals, error):
+    import honed.reflection
+
+    reflected = []
+    monkeypatch.setattr(honed.reflection, "Reflector", lambda *a, **k: reflected.append(a))
+    (tmp_path / "empty").mkdir()
+    evolve.install_evolve_skill(project, "claude")
+    recipe = project / ".claude/skills/evolve/evolve.py"
+    recipe.write_text(recipe.read_text().replace(
+        "EVALS: Path | None = None", f"EVALS: Path | None = Path({str(tmp_path / evals)!r})"))
+    with pytest.raises(ValueError, match=f"EVALS: .*{error}"):
+        evolve.run(project)
+    assert reflected == []  # Stopped at find_sessions: nothing paid for.
+
+
 def test_a_project_evolves_one_harness(project):
     evolve.install_evolve_skill(project, "claude")
     with pytest.raises(ValueError, match="already evolves its claude configuration"):
