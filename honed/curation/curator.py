@@ -32,6 +32,7 @@ from honed.resources.reflection import ReflectionItem
 from honed.resources.targets import STRUCTURED_KINDS, ResourceTarget
 from honed.resources.views import agent_outline
 from honed.resources.workspace import JOURNAL_FILE, MANIFEST, mark_new_targets, read_workspace
+from honed.sandbox import Sandbox
 
 PROTECTED = (JOURNAL_FILE, MANIFEST, ".gitattributes")
 
@@ -206,11 +207,14 @@ class Curator:
     """
 
     def __init__(self, harness: str = "codex", *, model: str | None = None, effort: str | None = None,
-                 timeout: float = 1800, runtime: Runtime | None = None):
+                 timeout: float = 1800, runtime: Runtime | None = None, sandbox: Sandbox | None = None):
+        """``sandbox`` is where the harness runs (default: on this machine; see ``honed.sandbox``)."""
         if runtime is None:
             if harness not in RUNTIMES or harness == "antigravity":
                 raise ValueError(f"no curator runtime for {harness!r}; available: codex, claude, pi, opencode")
-            runtime = RUNTIMES[harness](model=model, effort=effort, timeout=timeout)
+            runtime = RUNTIMES[harness](model=model, effort=effort, timeout=timeout, sandbox=sandbox)
+        elif sandbox is not None:
+            raise ValueError("give the sandbox to the runtime, not to the curator")
         self.runtime = runtime
 
     @property

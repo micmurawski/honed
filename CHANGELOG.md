@@ -3,6 +3,14 @@
 Notable changes, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+### Added
+
+- Sandboxes: `Reflector`, `Curator` and `Merger` take `sandbox=` to run their harness in a throwaway Docker container
+  (`honed.sandbox.Docker`), one per turn, that sees only its workspace, a home of its own and the files honed hands
+  it. The `/evolve` recipe has a `SANDBOX` setting. honed's tool server also answers to `host.docker.internal`.
+
 ## 0.4.0
 
 ### Added
