@@ -46,7 +46,7 @@ reflection = Reflector("claude", sandbox=sandbox).handoff(PROMPT, session, agent
 
 Inside, the harness sees:
 
-- its workspace, read-only unless it curates or merges;
+- its workspace, read-only unless it curates or merges (its `.git` folder stays read-only);
 - a home directory of its own, at the same path as outside: an empty one per conversation, or the one a handed-off
   session was installed in, filled from `Docker(home=...)` first;
 - the few files honed hands it (Pi's extension, OpenCode's run configuration, the folder a Claude session was recorded

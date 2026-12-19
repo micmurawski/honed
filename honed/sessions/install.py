@@ -66,6 +66,15 @@ def default_home(harness: str) -> Path:
     raise ValueError(f"cannot install sessions into {harness!r}; installable: {', '.join(INSTALLABLE)}")
 
 
+def home_in(directory: Path, harness: str) -> Path:
+    """``harness``'s home for a process whose home directory is ``directory`` and whose environment moves nothing, as
+    in a sandbox."""
+    relative = {"codex": ".codex", "claude": ".claude", "pi": ".pi/agent", "opencode": ".local/share/opencode"}
+    if harness not in relative:
+        raise ValueError(f"cannot install sessions into {harness!r}; installable: {', '.join(INSTALLABLE)}")
+    return directory / relative[harness]
+
+
 def copy_session_id(events: EventLike, harness: str) -> str:
     """A stable ID for a copy of exactly these events in ``harness``: same selection, same ID."""
     events = records(events)

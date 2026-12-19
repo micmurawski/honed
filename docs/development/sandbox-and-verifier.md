@@ -43,9 +43,14 @@ Curator("codex", sandbox=...)   # Merger too; Runtime(sandbox=...) underneath; H
   paths. Prompts cite files by path, Claude finds a session by the folder it was recorded in, and Pi and OpenCode
   read run files honed wrote: none of that needs rewriting.
 - **A home per conversation.** Turns of one conversation share a home (where the harness keeps the session it
-  resumes); it is removed afterwards. A handed-off session is installed into that home, or into `Reflector(home=)`.
+  resumes); it is removed afterwards. A handed-off session is installed into that home, where the harness looks in
+  it (`.claude/projects`, `.codex/sessions`, ...); `Reflector(home=)` stays the harness's home on this machine.
   `Docker(home=)` is a template copied into each new home (settings, credential files).
-- **Credentials** come only from `env_file` / `env` / the home template, never from the user's environment.
+- **A writable workspace keeps `.git` read-only.** honed commits in a curator's or merger's clone on this machine
+  afterwards, so the harness must not change its hooks or configuration.
+- **Credentials** come only from `env_file` / `env` / the home template, never from the user's environment. The
+  values of `env` reach the container through the docker client's environment, not its command line, which any user
+  of the machine can read.
 - **honed's tools.** The MCP server still listens on 127.0.0.1 behind a random path. Its DNS-rebinding protection
   now also accepts `host.docker.internal`, and tool URLs are rewritten to that host for a container (`--add-host`
   makes the name work on Linux too). With `network="host"` the URL is unchanged.
