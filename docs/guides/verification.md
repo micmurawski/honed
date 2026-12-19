@@ -76,3 +76,6 @@ Set `EVALS` in the recipe to a folder of `<skill>/evals/evals.json`, and `SANDBO
 skill the proposal has is verified against the release, `RUNS` times per eval, into the round's folder under
 `verify/<skill>/`; the round's log shows the change in pass rate, time and tokens. A worse result does not stop the
 proposal: applying it stays your decision.
+
+A relative `EVALS` is taken from the project. If it is not a folder, or holds no `<skill>/evals/evals.json`, the
+round stops before it reflects on anything, so a mistyped path does not skip verification unnoticed.
