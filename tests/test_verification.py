@@ -1,0 +1,228 @@
+"""Verification without model calls: a scripted agent works in each run's project, and a scripted grader calls the
+real ``submit_grading`` tool."""
+
+import json
+import urllib.request
+from contextlib import contextmanager
+from pathlib import Path
+
+import pytest
+
+from honed.reflection import Conversation, ReflectionError, Runtime, TaskRun, Usage, runtimes
+from honed.reflection.runtimes import ClaudeRuntime, CodexRuntime
+from honed.sandbox import Docker, Host
+from honed.verification import (
+    GRADING_TOOL,
+    OLD_SKILL,
+    WITH_SKILL,
+    WITHOUT_SKILL,
+    Evals,
+    GradingSubmission,
+    Verifier,
+    run_script,
+)
+
+CHART = "The output includes a chart"
+TITLE = "The chart has a title"
+
+
+def write_evals(folder: Path, cases: list[dict]) -> Path:
+    (folder / "evals" / "files").mkdir(parents=True)
+    (folder / "evals" / "files" / "sales.csv").write_text("month,total\njan,3\n")
+    path = folder / "evals" / "evals.json"
+    path.write_text(json.dumps({"skill_name": "retry", "evals": cases}))
+    return path
+
+
+CASES = [{"id": 1, "prompt": "Chart the sales in evals/files/sales.csv", "files": ["evals/files/sales.csv"],
+          "assertions": [CHART, TITLE, {"script": "test -f evals/files/sales.csv"}]}]
+
+
+class Agent(Runtime):
+    """Makes a chart only when the skill is installed; its title comes and goes from run to run."""
+
+    harness = "claude"
+
+    def __init__(self, fail_on: int | None = None):
+        super().__init__()
+        self.calls = 0
+        self.fail_on = fail_on
+
+    def conversation(self, *args, **kwargs):
+        raise NotImplementedError
+
+    def task(self, project, prompt, *, home=None, unsafe_host=False):
+        self.calls += 1
+        if self.calls == self.fail_on:
+            raise ReflectionError("timeout", "did not finish")
+        if (project / ".claude" / "skills" / "retry" / "SKILL.md").is_file():
+            (project / "chart.txt").write_text("title: Sales\n" if self.calls % 2 else "no title\n")
+        return TaskRun("Done.", Usage(input=100 * self.calls, output=10), 2.0 + self.calls, f"s{self.calls}")
+
+
+def call_tool(url, results):
+    body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": GRADING_TOOL, "arguments": {"results": results}}}
+    request = urllib.request.Request(url, json.dumps(body).encode(), {
+        "Content-Type": "application/json", "Accept": "application/json, text/event-stream"})
+    with urllib.request.urlopen(request) as response:
+        return json.loads(response.read())["result"]
+
+
+class Grader(Runtime):
+    """Reads the project and grades it; its first submission leaves an assertion out, to be told and fix it."""
+
+    harness = "claude"
+
+    def __init__(self):
+        super().__init__()
+        self.replies: list[dict] = []
+        self.prompts: list[str] = []
+
+    @contextmanager
+    def conversation(self, workspace, tool, *, fork=None, edit=False, home=None):
+        grader = self
+
+        class Talk(Conversation):
+            def send(self, message):
+                grader.prompts.append(message)
+                assert "Done." == (workspace / ".verifier" / "answer.md").read_text()
+                chart = workspace / "chart.txt"
+                results = [{"text": CHART, "passed": chart.is_file(), "evidence": "chart.txt" if chart.is_file()
+                            else "no chart.txt"},
+                           {"text": TITLE, "passed": chart.is_file() and "title:" in chart.read_text(),
+                            "evidence": "the first line of chart.txt"}]
+                grader.replies.append(call_tool(tool.url, results[:1]))
+                grader.replies.append(call_tool(tool.url, results))
+                self.usage += Usage(input=5)
+                return "graded"
+
+        yield Talk()
+
+
+def test_evals_load_in_the_guides_format(tmp_path):
+    evals = Evals.load(write_evals(tmp_path, CASES))
+    case = evals.evals[0]
+    assert [a.text for a in case.assertions] == [CHART, TITLE, "`test -f evals/files/sales.csv` succeeds"]
+    assert case.assertions[2].script == "test -f evals/files/sales.csv"
+    project = tmp_path / "project"
+    evals.copy_files(case, project)
+    assert (project / "evals" / "files" / "sales.csv").read_text().startswith("month")
+    with pytest.raises(ValueError, match="file not found"):
+        Evals.load(write_evals(tmp_path / "missing", [{**CASES[0], "files": ["nope.csv"]}]))
+    with pytest.raises(ValueError, match="outside"):
+        Evals.load(write_evals(tmp_path / "escape", [{**CASES[0], "files": ["../../etc/passwd"]}]))
+    with pytest.raises(ValueError, match="unique"):
+        Evals.model_validate({"skill_name": "s", "evals": [{"id": 1, "prompt": "a"}, {"id": 1, "prompt": "b"}]})
+
+
+def test_a_grading_answers_every_assertion_once_with_evidence():
+    submission = GradingSubmission(Evals.model_validate(
+        {"skill_name": "s", "evals": [{"id": 1, "prompt": "p", "assertions": [CHART, TITLE]}]}).evals[0].assertions)
+    with pytest.raises(ValueError) as error:
+        submission.submit([{"text": CHART, "passed": True, "evidence": " "},
+                           {"text": CHART, "passed": "yes", "evidence": "x"},
+                           {"text": "Something else", "passed": False, "evidence": "x"}])
+    message = str(error.value)
+    assert "evidence" in message and "twice" in message and "must be true or false" in message
+    assert "not an assertion asked" in message and f"missing: {TITLE!r}" in message
+    assert submission.results is None
+    assert "1 of 2" in submission.submit([{"text": TITLE, "passed": False, "evidence": "none"},
+                                          {"text": CHART, "passed": True, "evidence": "chart.txt"}])
+    assert [result.text for result in submission.results] == [CHART, TITLE]  # In the order asked.
+
+
+def test_the_verifier_compares_the_candidate_with_and_without_the_skill(agent, tmp_path):
+    evals = Evals.load(write_evals(tmp_path / "skill", CASES))
+    grader = Grader()
+    verifier = Verifier(runtime=Agent(), grader=grader, unsafe_host=True)
+    benchmark = verifier.verify(agent, evals, runs=2, into=tmp_path / "iteration-1")
+    assert [(run.configuration, run.index) for run in benchmark.runs] == [
+        (WITH_SKILL, 1), (WITH_SKILL, 2), (WITHOUT_SKILL, 1), (WITHOUT_SKILL, 2)]
+    assert grader.replies[0]["isError"] and "missing" in grader.replies[0]["content"][0]["text"]
+    assert "Chart the sales" in grader.prompts[0] and "`test -f" not in grader.prompts[0]  # Scripts are not asked.
+    run = tmp_path / "iteration-1" / "eval-1" / "with_skill" / "run-1"
+    assert (run / "outputs" / ".claude" / "skills" / "retry" / "SKILL.md").is_file()
+    assert not (tmp_path / "iteration-1" / "eval-1" / "without_skill" / "run-1" / "outputs" / ".claude" / "skills"
+                / "retry").exists()
+    assert json.loads((run / "timing.json").read_text()) == {"total_tokens": 110, "duration_ms": 3000}
+    grading = json.loads((run / "grading.json").read_text())
+    assert grading["summary"] == {"passed": 3, "failed": 0, "total": 3, "pass_rate": 1.0}
+    assert grading["assertion_results"][2]["evidence"] == "exit code 0"
+    saved = json.loads((tmp_path / "iteration-1" / "benchmark.json").read_text())
+    summary = saved["run_summary"]
+    assert summary["with_skill"]["pass_rate"] == {"mean": 0.8333, "stddev": 0.2357}
+    assert summary["without_skill"]["pass_rate"] == {"mean": 0.3333, "stddev": 0.0}
+    assert summary["delta"] == {"pass_rate": 0.5, "time_seconds": -2.0, "tokens": -200.0}
+    flagged = saved["assertions"]
+    assert [entry["text"] for entry in flagged["always_pass"]] == ["`test -f evals/files/sales.csv` succeeds"]
+    assert flagged["flaky"] == [{"eval": "1", "text": TITLE, "with_skill": "1/2", "without_skill": "0/2"}]
+    assert flagged["always_fail"] == [] and saved["errors"] == []
+
+
+def test_a_run_that_fails_counts_as_failing_every_assertion(agent, tmp_path):
+    evals = Evals.load(write_evals(tmp_path / "skill", CASES))
+    benchmark = Verifier(runtime=Agent(fail_on=1), grader=Grader(), unsafe_host=True).verify(
+        agent, evals, baseline=agent, into=tmp_path / "out")
+    failed = benchmark.runs[0]
+    assert failed.error == "timeout: did not finish" and failed.grading.pass_rate == 0
+    assert benchmark.configurations == (WITH_SKILL, OLD_SKILL)
+    assert benchmark.to_dict()["errors"] == [{"eval": 1, "configuration": WITH_SKILL, "run": 1,
+                                              "error": "timeout: did not finish"}]
+    with pytest.raises(ValueError, match="new folder"):
+        Verifier(runtime=Agent(), grader=Grader(), unsafe_host=True).verify(agent, evals, into=tmp_path / "out")
+
+
+def test_the_agent_under_test_runs_only_in_a_sandbox_unless_allowed(agent, tmp_path):
+    evals = Evals.load(write_evals(tmp_path / "skill", CASES))
+    with pytest.raises(ReflectionError, match="sandbox") as error:
+        Verifier(runtime=Agent(), grader=Grader()).verify(agent, evals, into=tmp_path / "out")
+    assert error.value.code == "sandbox" and not (tmp_path / "out").exists()
+    with pytest.raises(ReflectionError, match="unsafe_host"):
+        ClaudeRuntime().task(tmp_path, "Do it")
+    with pytest.raises(ValueError, match="no skill"):
+        Verifier(runtime=Agent(), unsafe_host=True).verify(agent, Evals.model_validate(
+            {"skill_name": "other", "evals": []}), into=tmp_path / "x")
+    assert isinstance(Verifier("codex").grader, CodexRuntime) and isinstance(Verifier().runtime.sandbox, Host)
+
+
+def test_script_assertions_pass_on_a_zero_exit(tmp_path):
+    (tmp_path / "out.json").write_text("{}")
+    assert run_script("test -f out.json", tmp_path, Host()).passed
+    failed = run_script("echo missing >&2; exit 3", tmp_path, Host())
+    assert not failed.passed and failed.evidence == "exit code 3: missing"
+
+
+@pytest.fixture
+def commands(monkeypatch):
+    monkeypatch.setattr(Docker, "check", lambda self: None)
+    seen = []
+
+    def fake_run(command, *, cwd, timeout, stdin=None, env_overrides=None):
+        seen.append((command, stdin))
+        if "codex" in command:
+            return "\n".join(json.dumps(event) for event in (
+                {"type": "thread.started", "thread_id": "t9"},
+                {"type": "item.completed", "item": {"type": "agent_message", "text": "made it"}},
+                {"type": "turn.completed", "usage": {"input_tokens": 40, "cached_input_tokens": 0,
+                                                     "output_tokens": 2}}))
+        return json.dumps({"subtype": "success", "result": "made it", "session_id": "c9",
+                           "usage": {"input_tokens": 40, "output_tokens": 2}, "total_cost_usd": 0.01})
+
+    monkeypatch.setattr(runtimes, "_run", fake_run)
+    return seen
+
+
+def test_a_task_runs_the_project_as_its_user_would_with_the_container_as_its_only_sandbox(commands, tmp_path):
+    claude = ClaudeRuntime(model="m", sandbox=Docker("img")).task(tmp_path, "Chart it")
+    assert (claude.answer, claude.session_id, claude.usage.total, claude.usage.cost) == ("made it", "c9", 42, 0.01)
+    command, stdin = commands[0]
+    agent = command[command.index("img") + 1:]
+    assert agent[:2] == ["claude", "-p"] and stdin == "Chart it"
+    assert agent[agent.index("--setting-sources") + 1] == "project" and "bypassPermissions" in agent
+    assert "--strict-mcp-config" not in agent and "--disable-slash-commands" not in agent  # The project's own setup.
+    assert f"--mount=type=bind,src={tmp_path.resolve()},dst={tmp_path.resolve()}" in command  # Writable.
+    codex = CodexRuntime(sandbox=Docker("img")).task(tmp_path, "Chart it")
+    assert (codex.answer, codex.session_id, codex.usage.total) == ("made it", "t9", 42)
+    assert 'sandbox_mode="danger-full-access"' in commands[1][0]
+    assert not any(part.startswith("features.") for part in commands[1][0])  # Hooks and skills stay on.
