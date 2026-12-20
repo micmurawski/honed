@@ -952,6 +952,7 @@ that names the revision verified and the sandbox it ran in; the report's
 | Evals | `verification.Evals.load(path)` → `Evals` (`skill_name`, `evals`: `Eval` with `prompt`, `expected_output`, `files`, `assertions`) |
 | Verifying | `verification.Verifier(harness, sandbox=…).verify(candidate, evals, into=…, baseline=None, runs=1)` → `Benchmark` (`runs`, `summary(configuration)`, `delta`, `assertions()`) |
 | A run | `Runtime.task(project, prompt)` → `TaskRun` (`answer`, `usage`, `seconds`) |
+| Replay | `verification.replay(benchmark, evals, fix, grader, into=…)` → `Benchmark` of the runs after `fix` against the originals, graded again without running the agent |
 | Recording | `verification.record_verification(agent, verification_record(benchmark, …))` → a line of the workspace's `verifications.jsonl`, committed; `Verifier.verify` does it for a workspace's candidate |
 
 ### Benchmark suite

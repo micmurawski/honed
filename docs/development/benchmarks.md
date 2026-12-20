@@ -129,6 +129,8 @@ benchmarks/evolve.py            the benchmark recipe, copied from honed/evolve/r
   `JUDGE`, `honed benchmark test --judge`). See `docs/guides/roles.md`.
 - **Statistics.** `honed.benchmark.paired` compares two configurations case by case: a sign test, and a bootstrap
   interval of the mean gain. `decide(..., cases=)` records it, and the score's `significance` makes it a gate.
+- **Causal replay.** `honed.verification.replay` and `honed benchmark replay` grade kept runs again after a
+  deterministic fix, which costs grading only, with no new runs.
 
 ### Not built
 
@@ -139,7 +141,6 @@ benchmarks/evolve.py            the benchmark recipe, copied from honed/evolve/r
   model through Hugging Face's router, and Pi or OpenCode tasks would reach such models.
 - **Several candidates a round.** The study stacked mechanisms from earlier orphans. honed curates one candidate per
   round, though `Merger` could combine several.
-- **Causal replay.** The study re-scored old transcripts after a deterministic fix, which costs no new runs.
 - **Report.** The Lineage view shows a benchmark as one "skill" row with its pass rate. Plotting the blended score,
   and marking which configurations were run on test, would make it a benchmark view.
 - **Contamination.** LAB is public, so models may have seen it. Scores compare configurations; they are not a clean
