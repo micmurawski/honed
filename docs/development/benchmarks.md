@@ -127,6 +127,8 @@ benchmarks/evolve.py            the benchmark recipe, copied from honed/evolve/r
   `honed benchmark estimate` prints it, and the recipe's `BUDGET` / `BUDGET_TOKENS` stop a round before it runs.
 - **A cheaper judge.** `ProceduralGrader` makes one cached call per criterion, as the study did (the recipe's
   `JUDGE`, `honed benchmark test --judge`). See `docs/guides/roles.md`.
+- **Statistics.** `honed.benchmark.paired` compares two configurations case by case: a sign test, and a bootstrap
+  interval of the mean gain. `decide(..., cases=)` records it, and the score's `significance` makes it a gate.
 
 ### Not built
 
@@ -135,8 +137,6 @@ benchmarks/evolve.py            the benchmark recipe, copied from honed/evolve/r
   deliverable is in `output/`. A curate prompt or tool that proposes hooks explicitly is worth trying.
 - **Other models under test.** Only Claude Code and Codex can run tasks (`Runtime.task`). The study tuned an open
   model through Hugging Face's router, and Pi or OpenCode tasks would reach such models.
-- **Statistics.** A margin and the spread between trials are all there is. A paired comparison over cases (bootstrap,
-  or a sign test over `per_eval`) would say more with 24 cases.
 - **Several candidates a round.** The study stacked mechanisms from earlier orphans. honed curates one candidate per
   round, though `Merger` could combine several.
 - **Causal replay.** The study re-scored old transcripts after a deterministic fix, which costs no new runs.

@@ -394,3 +394,29 @@ def test_a_round_is_priced_from_earlier_runs():
     assert priced.over(tokens=5000) == "estimated at 6,000 tokens, over the budget of 5,000"
     unpriced = estimate_round(evals, 1, [Benchmark("b", [run(None, None)], (WITH_SKILL, "baseline"))])
     assert unpriced.cost is None and unpriced.tokens == 3000 and "without costs" in unpriced.basis
+
+
+def test_a_gain_must_hold_case_by_case_when_the_score_asks_for_significance():
+    from honed.benchmark import paired, sign_test
+
+    assert sign_test(5, 0) == 1 / 32 and sign_test(0, 0) == 1.0 and sign_test(3, 3) == 0.65625
+    incumbent = {str(case): 0.5 for case in range(10)}
+    broad = paired({case: 0.6 for case in incumbent}, incumbent)
+    assert (broad.wins, broad.losses, broad.ties) == (10, 0, 0) and broad.p_value == 0.001
+    assert broad.low == broad.high == broad.mean == 0.1
+    lucky = {**incumbent, "0": 1.0}  # One case moved the mean.
+    one = paired(lucky, incumbent)
+    assert (one.wins, one.ties, one.p_value) == (1, 9, 0.5) and one.low <= 0.0 < one.high
+    with pytest.raises(ValueError, match="no case"):
+        paired({"a": 1.0}, {"b": 1.0})
+
+    def summary(rate):
+        return {"pooled_pass_rate": {"mean": rate, "stddev": 0.0}, "all_pass_rate": {"mean": 0.0}}
+
+    strict = Weights(significance=0.1)
+    assert decide(summary(0.6), summary(0.5), strict, cases=({c: 0.6 for c in incumbent}, incumbent)).promote
+    refused = decide(summary(0.55), summary(0.5), strict, cases=(lucky, incumbent))
+    assert not refused.promote and "not case by case" in refused.reason and refused.to_dict()["paired"]["wins"] == 1
+    assert decide(summary(0.55), summary(0.5), Weights(), cases=(lucky, incumbent)).promote  # The margin alone.
+    with pytest.raises(ValueError, match="cases="):
+        decide(summary(0.6), summary(0.5), strict)

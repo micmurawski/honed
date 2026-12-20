@@ -40,6 +40,9 @@ note](../development/benchmarks.md) explains the choices, and what the harness-o
   - A configuration scores
     `pooled × pooled pass rate + all_pass × all-pass rate − tokens_per_million × tokens per run / 1e6`.
   - A candidate is proposed only when its score beats the release's by `min_delta`.
+  - Optionally, `significance` (e.g. `0.1`) also requires the gain to hold case by case. A one-sided sign test
+    counts the cases the candidate did better and worse on, and must reach that level. On 24 cases, a gain that one
+    lucky case carries does not pass.
   - Both scores are computed from raw results every time, so changing the weights never compares old scores with
     new ones.
 
@@ -91,8 +94,11 @@ A round:
    - A change that quotes a test case is refused.
    - With `REFUSE_DEV_QUOTES`, so is one that quotes a dev case.
    - Wording that several cases share ("PASS if the memo identifies…") is not counted as a quote.
-6. Runs the change on dev. The round proposes it only if its score beats the release's by `min_delta`. The decision
-   is in the round's `decision.json`.
+6. Runs the change on dev. The round proposes it only if its score beats the release's by `min_delta` (and, with
+   `significance`, case by case). The decision is in the round's `decision.json`, with the case-by-case comparison:
+   - wins, losses and ties;
+   - the mean per-case gain, with a bootstrap interval;
+   - the sign test's p-value.
 
 What is recorded:
 - **Committed:** every dev run's summary, to the configuration's `verifications.jsonl`. The report's [Lineage

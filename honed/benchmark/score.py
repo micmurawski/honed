@@ -14,6 +14,8 @@ from typing import Any
 
 from pydantic import BaseModel
 
+from .stats import Paired
+
 
 class Weights(BaseModel):
     model_config = {"extra": "forbid"}
@@ -21,6 +23,9 @@ class Weights(BaseModel):
     all_pass: float = 0.5
     tokens_per_million: float = 0.005
     min_delta: float = 0.01
+    # With a significance (e.g. 0.1), a candidate must also win case by case: a one-sided sign test over the cases
+    # whose pass rate changed must reach it (``honed.benchmark.stats``). None: the margin alone decides.
+    significance: float | None = None
 
 
 def _mean(summary: dict[str, Any], key: str) -> float:
@@ -41,6 +46,7 @@ class Decision:
     incumbent: float
     noise: float  # The larger spread of the pooled pass rate between trials, of the two.
     reason: str
+    paired: Paired | None = None  # Case by case, when the per-case rates were given.
 
     @property
     def margin(self) -> float:
@@ -48,16 +54,31 @@ class Decision:
 
     def to_dict(self) -> dict[str, Any]:
         return {"promote": self.promote, "candidate": self.candidate, "incumbent": self.incumbent,
-                "margin": self.margin, "noise": self.noise, "reason": self.reason}
+                "margin": self.margin, "noise": self.noise, "reason": self.reason,
+                **({"paired": self.paired.to_dict()} if self.paired else {})}
 
 
-def decide(candidate: dict[str, Any], incumbent: dict[str, Any], weights: Weights) -> Decision:
-    """Whether ``candidate`` beats ``incumbent`` (two ``Benchmark.summary``s) by ``weights.min_delta``."""
+def decide(candidate: dict[str, Any], incumbent: dict[str, Any], weights: Weights, *,
+           cases: tuple[dict[str, float], dict[str, float]] | None = None) -> Decision:
+    """Whether ``candidate`` beats ``incumbent`` (two ``Benchmark.summary``s) by ``weights.min_delta``. With ``cases``
+    (the candidate's and the incumbent's ``Benchmark.per_eval``), the decision also compares them case by case, and,
+    when ``weights.significance`` is set, promotes only a gain the sign test finds significant."""
+    from .stats import paired as compare
+
     ours, theirs = score(candidate, weights), score(incumbent, weights)
     noise = max(float(candidate.get("pooled_pass_rate", {}).get("stddev", 0.0)),
                 float(incumbent.get("pooled_pass_rate", {}).get("stddev", 0.0)))
+    pairs = compare(*cases) if cases is not None else None
     margin = ours - theirs
     if margin < weights.min_delta:
-        return Decision(False, ours, theirs, noise, f"{margin:+.4f} is under the {weights.min_delta:.4f} needed")
+        return Decision(False, ours, theirs, noise, f"{margin:+.4f} is under the {weights.min_delta:.4f} needed",
+                        pairs)
     note = f"; within the spread between trials ({noise:.4f})" if margin < noise else ""
-    return Decision(True, ours, theirs, noise, f"{margin:+.4f} beats {weights.min_delta:.4f}{note}")
+    if weights.significance is not None:
+        if pairs is None:
+            raise ValueError("weights.significance needs the per-case rates: pass cases=")
+        if pairs.p_value > weights.significance:
+            return Decision(False, ours, theirs, noise, f"{margin:+.4f} beats {weights.min_delta:.4f}{note}, but not "
+                            f"case by case: {pairs}, over the {weights.significance} needed", pairs)
+        note += f"; case by case, {pairs}"
+    return Decision(True, ours, theirs, noise, f"{margin:+.4f} beats {weights.min_delta:.4f}{note}", pairs)

@@ -10,6 +10,9 @@ versions follow [Semantic Versioning](https://semver.org/).
 - Benchmark budgets: `honed.benchmark.estimate_round` prices a round's runs from earlier runs of the benchmark, the
   agent's and the grader's usage (now kept in `grading.json` as `grader_usage`). `honed benchmark estimate` prints it,
   and the benchmark recipe logs it and stops before any run over `BUDGET` (USD) or `BUDGET_TOKENS`.
+- Paired comparisons for benchmarks: `honed.benchmark.paired` compares two configurations' per-case pass rates, with
+  wins, losses and ties, a bootstrap interval of the mean gain, and a one-sided sign test. The recipe's decision
+  records it, and `score.significance` in `benchmark.json` promotes only a gain that holds case by case.
 - Agentic and procedural roles (`honed.roles`, `docs/guides/roles.md`). The reflector, curator, merger and grader
   each have a base class (`BaseReflector`, `BaseCurator`, `BaseMerger`, `BaseGrader`) and two kinds:
   - **agentic**: `Reflector`, `Curator` and `Merger` as before, and `AgenticGrader`;
