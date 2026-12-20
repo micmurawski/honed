@@ -7,6 +7,15 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Agentic and procedural roles (`honed.roles`, `docs/guides/roles.md`). The reflector, curator, merger and grader
+  each have a base class (`BaseReflector`, `BaseCurator`, `BaseMerger`, `BaseGrader`) and two kinds:
+  - **agentic**: `Reflector`, `Curator` and `Merger` as before, and `AgenticGrader`;
+  - **procedural**: `ProceduralReflector`, `ProceduralCurator` (with `prune_harmful` or `.with_model`),
+    `ProceduralMerger` (merges file by file with git; conflicts by policy or `.with_model`) and `ProceduralGrader`.
+  `ProceduralGrader` makes one cached call per criterion: the cheaper judge for rubric benchmarks (the recipe's
+  `JUDGE`, `honed benchmark test --judge`). Procedural roles call `honed.models.AnthropicModel`; install it with
+  `pip install 'honed[api]'`. Assertions can be `contains` or `pattern`, checked in code. `Verifier(grader=)`
+  takes any grader, and its record names it.
 - Sandboxes: `Reflector`, `Curator` and `Merger` take `sandbox=` to run their harness in a throwaway Docker container
   (`honed.sandbox.Docker`), one per turn, that sees only its workspace, a home of its own and the files honed hands
   it. The `/evolve` recipe has a `SANDBOX` setting. honed's tool server also answers to `host.docker.internal`.
