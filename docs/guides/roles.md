@@ -106,3 +106,27 @@ The merger works file by file:
 
 A function, or `.with_model(model)`, can settle the overlapping files instead: one call per file, given the base, each
 version, and the curators' reasons.
+
+## Mechanisms
+
+A check that runs as code (a hook, or a script a skill runs) is followed every time; an instruction only when the
+agent remembers it. The harness-optimization study's largest gain was a Stop hook that refused to finish until every
+deliverable was where the grader reads it. honed nudges curators that way:
+
+- The `/evolve` curate prompt (version 2) prefers a hook or script for mechanical failures.
+- The benchmark recipe adds `honed.curation.MECHANISMS`: the hook format, and the Stop-hook protocol.
+
+honed also offers mechanisms as code:
+
+```python
+from honed.curation import ProceduralCurator, deliverables_gate, failures_named, install_mechanism
+
+gate = deliverables_gate("output", patterns=["*.docx"])        # A Stop hook, for Claude Code.
+curator = ProceduralCurator(install_mechanism(gate, when=failures_named("deliverable", "output/", at_least=2)))
+```
+
+`deliverables_gate` blocks the agent's stop while `output/` is empty or lacks a file matching each pattern. It exits
+with 2, and stderr gives the reason. It lets the second stop through (`stop_hook_active`), so it never loops.
+`install_mechanism` adds the hook in one commit when `when` gives a reason. `failures_named` gives one when enough
+ratings name the failure in the fields beside them. `add_hook(context, hook, reason)` does the same inside your own
+procedure.

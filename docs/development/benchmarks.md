@@ -133,12 +133,12 @@ benchmarks/evolve.py            the benchmark recipe, copied from honed/evolve/r
   deterministic fix, which costs grading only, with no new runs.
 - **Other models under test.** Pi and OpenCode run tasks too (`Runtime.task`, `Verifier("pi")`,
   `honed benchmark test --harness pi`), so an open model behind a router can be the model under test.
+- **Mechanisms as code.** The curate prompts prefer hooks for mechanical failures (`honed.curation.MECHANISMS`).
+  `deliverables_gate` is the study's Stop hook, and `install_mechanism` adds a hook procedurally when the reflections
+  show its failure.
 
 ### Not built
 
-- **Mechanisms as code.** The curator can edit hooks and skill scripts, but its prompt leans towards instructions.
-  The study's largest gains were deterministic checks, for example a Stop hook that refuses to finish until every
-  deliverable is in `output/`. A curate prompt or tool that proposes hooks explicitly is worth trying.
 - **Several candidates a round.** The study stacked mechanisms from earlier orphans. honed curates one candidate per
   round, though `Merger` could combine several.
 - **Report.** The Lineage view shows a benchmark as one "skill" row with its pass rate. Plotting the blended score,
