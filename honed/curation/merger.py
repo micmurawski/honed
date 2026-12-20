@@ -28,6 +28,7 @@ from honed.resources.git import _git, agent_at, branch_name, commit, commit_jour
 from honed.resources.journal import Change, Entry, Journal, Rated, load_journal
 from honed.resources.targets import ResourceTarget
 from honed.resources.workspace import JOURNAL_FILE
+from honed.sandbox import Sandbox
 
 from .curator import WORKSPACE, Commit, CurationError, CurationTools, frozen_note
 
@@ -92,11 +93,14 @@ class Merger:
     """
 
     def __init__(self, harness: str = "codex", *, model: str | None = None, effort: str | None = None,
-                 timeout: float = 1800, runtime: Runtime | None = None):
+                 timeout: float = 1800, runtime: Runtime | None = None, sandbox: Sandbox | None = None):
+        """``sandbox`` is where the harness runs (default: on this machine; see ``honed.sandbox``)."""
         if runtime is None:
             if harness not in RUNTIMES or harness == "antigravity":
                 raise ValueError(f"no merger runtime for {harness!r}; available: codex, claude, pi, opencode")
-            runtime = RUNTIMES[harness](model=model, effort=effort, timeout=timeout)
+            runtime = RUNTIMES[harness](model=model, effort=effort, timeout=timeout, sandbox=sandbox)
+        elif sandbox is not None:
+            raise ValueError("give the sandbox to the runtime, not to the merger")
         self.runtime = runtime
 
     @property

@@ -56,3 +56,4 @@ nav:
       - Contributing: development/index.md
       - Package releases: development/releases.md
       - Maintain these docs: development/documentation.md
+      - "Design: sandboxes and the Verifier": development/sandbox-and-verifier.md

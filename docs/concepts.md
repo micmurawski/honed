@@ -645,6 +645,15 @@ reflect on attached or handed-off evidence. Antigravity cannot reflect yet: it
 reads MCP servers only from the user's own configuration, so the submit tool
 cannot be connected for one run.
 
+### Sandbox
+
+Where a reflector, curator or merger's harness runs: on this machine (`Host`,
+the default), or in a throwaway container (`Docker`), one per turn. In a
+container the harness sees its workspace (read-only unless it edits), a home of
+its own where its sessions live, and the files honed hands it, at the same paths
+as outside; it reaches honed's tools at `host.docker.internal`. Pass
+`sandbox=` to `Reflector`, `Curator` or `Merger` (`honed.sandbox`).
+
 ### Reflection prompt
 
 The instructions that turn the reflector into a reviewer. They ask it to read the
