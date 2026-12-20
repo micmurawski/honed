@@ -30,6 +30,7 @@ from honed.benchmark import (
 from honed.cli import main
 from honed.reflection import Conversation, Runtime, TaskRun, Usage
 from honed.sandbox import Docker
+from honed.sessions.stores import claude_project_folder
 from honed.verification import WITH_SKILL, Benchmark, Verifier
 from honed.verification.record import record_verification, verification_record
 
@@ -245,7 +246,7 @@ class Worker(Runtime):
             (project / "output").mkdir(exist_ok=True)
             (project / "output" / "memo.md").write_text("Risks flagged.\n")
         native = str(uuid.uuid4())
-        store = home / ".claude" / "projects" / "".join(c if c.isalnum() else "-" for c in str(project))
+        store = home / ".claude" / "projects" / claude_project_folder(project)  # As Claude names it.
         store.mkdir(parents=True)
         (store / f"{native}.jsonl").write_text(json.dumps(
             {"type": "user", "sessionId": native, "cwd": str(project), "timestamp": "2099-01-01T10:00:00Z",

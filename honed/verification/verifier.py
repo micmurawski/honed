@@ -7,12 +7,18 @@
 Each run gets a fresh project folder with the eval's files and one configuration installed, and the agent works in it
 as its user would (``Runtime.task``) — in the sandbox, since it runs commands. The folder ``into`` follows the guide:
 
-    eval-<id>/<configuration>/run-<n>/outputs/   the project after the run (the agent's answer in .verifier/answer.md)
+    eval-<id>/<configuration>/run-<n>/project/   the project after the run (the agent's answer in .verifier/answer.md)
                                      timing.json  {"total_tokens", "duration_ms"}
                                      grading.json {"assertion_results", "summary"}
                                      run.json     the session's ID, where its transcript was kept, the error if any
                                      store/       with keep_sessions: the harness's record of the session
     benchmark.json                                means, standard deviations, the delta, and assertions to look at
+
+A run is finished once its ``run.json`` is written, so a verification can be stopped and resumed (``resume=True``):
+the finished runs are kept and the rest are made, a run stopped halfway from scratch. A run the agent finished but
+the grader could not (a limit) is only graded again. When a usage, rate or credit limit is hit, no new run starts:
+the runs under way finish and ``verify`` raises ``Incomplete``, recording nothing, so running it again later carries
+on where it stopped. ``max_runs`` spends a little at a time: at most that many new runs per call.
 
 A configuration's evals (``Evals.benchmark``) compare the candidate with a ``baseline`` configuration instead, as
 ``with_skill`` and ``baseline``; their summary adds what a benchmark of many assertions per case needs: the
@@ -44,6 +50,13 @@ from .grading import AgenticGrader, AssertionResult, BaseGrader, Grading
 WITH_SKILL, WITHOUT_SKILL, OLD_SKILL, BASELINE = "with_skill", "without_skill", "old_skill", "baseline"
 ANSWER = Path(".verifier/answer.md")
 TRANSIENT = ("runtime_failed",)  # A harness that exits without output: a provider or container hiccup, worth a retry.
+# What a provider says when the account cannot go on for now: a usage or rate limit, no credit left, overloaded.
+LIMIT_SIGNS = ("usage limit", "rate limit", "rate_limit", "hit your limit", "credit balance",
+               "insufficient_quota", "quota exceeded", "overloaded")
+GRADING_LIMIT = "grading limit"  # A run.json error: the agent finished, the grader hit a limit. Graded on resume.
+# The run's project folder. The agent works in it, so its name must not read like a place to put files: a task asking
+# for `output/` was answered in a folder named `outputs`, the agent taking that for the folder asked for.
+PROJECT = "project"
 HARNESS_DIRS = {"claude": ".claude", "codex": ".codex"}  # Where each harness keeps its record, in the run's home.
 
 
@@ -65,7 +78,8 @@ class Run:
 
     @property
     def project(self) -> Path:
-        return self.folder / "outputs"
+        older = self.folder / "outputs"  # Runs verified before the folder was renamed.
+        return older if older.is_dir() and not (self.folder / PROJECT).exists() else self.folder / PROJECT
 
     def to_dict(self) -> dict[str, Any]:
         """``run.json``."""
@@ -76,6 +90,42 @@ class Run:
     def timing(self) -> dict[str, Any]:
         return {"total_tokens": self.usage.total, "duration_ms": round(self.seconds * 1000),
                 **({"cost_usd": self.usage.cost} if self.usage.cost is not None else {})}
+
+
+class Incomplete(ValueError):
+    """A verification stopped before every run was made: a limit was hit, or ``max_runs`` were made. The finished
+    runs are kept in ``folder``; ``verify(..., resume=True)`` into it makes the rest."""
+
+    def __init__(self, folder: Path, done: int, total: int, reason: str):
+        self.folder, self.done, self.total, self.reason = folder, done, total, reason
+        super().__init__(f"{done} of {total} run(s) done in {folder}: {reason}; run it again to resume")
+
+
+class _LimitHit(Exception):
+    """A run stopped by a limit: the verification starts no new run."""
+
+
+def limit_reached(error: BaseException) -> bool:
+    """Whether ``error`` says the account hit a usage, rate or credit limit (not that the configuration failed)."""
+    if isinstance(error, ReflectionError) and error.code == "limit":
+        return True
+    if getattr(error, "status_code", None) in (429, 529):  # The Anthropic SDK's rate-limit and overloaded errors.
+        return True
+    text = str(error).lower()
+    return any(sign in text for sign in LIMIT_SIGNS)
+
+
+def _load_run(path: Path) -> Run:
+    """The finished run whose ``run.json`` is ``path``."""
+    meta = json.loads(path.read_text(encoding="utf-8"))
+    grading = json.loads((path.parent / "grading.json").read_text(encoding="utf-8"))
+    timing = json.loads((path.parent / "timing.json").read_text(encoding="utf-8"))
+    results = [AssertionResult(r["text"], r["passed"], r["evidence"]) for r in grading["assertion_results"]]
+    usage = Usage(input=timing.get("total_tokens", 0), cost=timing.get("cost_usd"))
+    store = Path(meta["store"]) if meta.get("store") else None
+    return Run(meta["eval"], meta["configuration"], meta["run"], path.parent, Grading(results), usage,
+               timing.get("duration_ms", 0) / 1000, meta.get("error"), meta.get("session_id"), store,
+               meta.get("attempts", 1))
 
 
 def _spread(values: list[float]) -> dict[str, float]:
@@ -156,17 +206,8 @@ class Benchmark:
         folder = Path(folder)
         saved = json.loads((folder / "benchmark.json").read_text(encoding="utf-8"))
         configurations = tuple(name for name in saved["run_summary"] if name != "delta")
-        runs = []
-        for path in sorted(folder.rglob("run-*/run.json")):  # eval-<id>/<configuration>/run-<n>; ids may hold "/".
-            meta = json.loads(path.read_text(encoding="utf-8"))
-            grading = json.loads((path.parent / "grading.json").read_text(encoding="utf-8"))
-            timing = json.loads((path.parent / "timing.json").read_text(encoding="utf-8"))
-            results = [AssertionResult(r["text"], r["passed"], r["evidence"]) for r in grading["assertion_results"]]
-            usage = Usage(input=timing.get("total_tokens", 0), cost=timing.get("cost_usd"))
-            store = Path(meta["store"]) if meta.get("store") else None
-            runs.append(Run(meta["eval"], meta["configuration"], meta["run"], path.parent, Grading(results), usage,
-                            timing.get("duration_ms", 0) / 1000, meta.get("error"), meta.get("session_id"), store,
-                            meta.get("attempts", 1)))
+        # eval-<id>/<configuration>/run-<n>; ids may hold "/".
+        runs = [_load_run(path) for path in sorted(folder.rglob("run-*/run.json"))]
         return cls(saved["skill_name"], runs, (configurations[0], configurations[1]))
 
     def to_dict(self) -> dict[str, Any]:
@@ -212,7 +253,7 @@ class Verifier:
     def verify(self, candidate: AgentConfig, evals: Evals, *, into: str | Path, baseline: AgentConfig | None = None,
                runs: int = 1, progress: Callable[[Run], None] | None = None, record: bool = True,
                configurations: tuple[bool, bool] = (True, True), parallel: int = 1, retries: int = 0,
-               keep_sessions: bool = False) -> Benchmark:
+               keep_sessions: bool = False, resume: bool = False, max_runs: int | None = None) -> Benchmark:
         """Run every eval ``runs`` times with ``candidate`` and with the baseline: ``baseline`` (the old skill) if
         given, else ``candidate`` without the skill. A benchmark's evals (``Evals.benchmark``) need ``baseline``: the
         configuration to compare with. Writes each run's files and ``benchmark.json`` into ``into``.
@@ -223,14 +264,18 @@ class Verifier:
         copy of each run's session store (``Run.store``), so the sessions can be indexed and reflected on (only in a
         sandbox: on this machine they are in the user's own store already).
 
+        ``resume`` carries on a verification stopped before (into the same folder, with the same candidate): its
+        finished runs are kept, not made again. ``max_runs`` caps the new runs this call makes. When runs are left
+        (``max_runs`` made, or a usage limit hit) it raises ``Incomplete`` and records nothing.
+
         With ``record`` (default) and a candidate read from a workspace, the summary is also committed to the
         workspace's ``verifications.jsonl`` (``honed.verification.record``), where the report finds it."""
         if evals.skill_name is not None and evals.skill_name not in candidate.skills:
             raise ValueError(f"the candidate has no skill {evals.skill_name!r}")
         if evals.skill_name is None and baseline is None and configurations[1]:
             raise ValueError(f"{evals.subject} tests a whole configuration: give the baseline to compare with")
-        if runs < 1 or parallel < 1 or retries < 0:
-            raise ValueError("runs and parallel must be at least 1, retries at least 0")
+        if runs < 1 or parallel < 1 or retries < 0 or (max_runs is not None and max_runs < 0):
+            raise ValueError("runs and parallel must be at least 1, retries and max_runs at least 0")
         if not self.runtime.sandbox.isolated and not self.unsafe_host:
             raise ReflectionError("sandbox", "the agent under test runs commands: give the verifier a sandbox, or "
                                              "pass unsafe_host=True to run it on this machine")
@@ -247,19 +292,44 @@ class Verifier:
         work = [(case, configuration, agent, index) for case in evals.evals for configuration, agent in chosen
                 for index in range(1, runs + 1)]
         lock = threading.Lock()
+        started = 0  # New runs (not kept ones), against max_runs.
+        stopped: list[str] = []  # Why no new run starts: a limit hit, or max_runs made.
 
-        def one(item: tuple[Eval, str, AgentConfig, int]) -> Run:
-            run = self._attempts(evals, *item, folder, retries=retries, keep_sessions=keep_sessions)
+        def one(item: tuple[Eval, str, AgentConfig, int]) -> Run | None:
+            nonlocal started
+            case, configuration, _, index = item
+            kept = self._kept(folder / case.name / configuration / f"run-{index}", resume)
+            regrade = kept is not None and (kept.error or "").startswith(GRADING_LIMIT)
+            if kept is not None and not regrade:
+                return kept  # Finished in an earlier call.
+            with lock:
+                if not stopped and max_runs is not None and started >= max_runs:
+                    stopped.append(f"max_runs ({max_runs}) made")
+                if stopped:
+                    return None
+                started += 1
+            try:
+                if kept is not None:  # The agent's work is there; only its grading is missing.
+                    run = self._regrade(case, kept)
+                else:
+                    run = self._attempts(evals, *item, folder, retries=retries, keep_sessions=keep_sessions)
+            except _LimitHit as hit:
+                with lock:
+                    stopped.append(f"a limit was hit ({str(hit)[:200]})")
+                return None
             if progress is not None:
                 with lock:
                     progress(run)
             return run
 
         if parallel == 1:
-            done = [one(item) for item in work]
+            found = [one(item) for item in work]
         else:
             with ThreadPoolExecutor(parallel) as pool:
-                done = list(pool.map(one, work))
+                found = list(pool.map(one, work))
+        done = [run for run in found if run is not None]
+        if len(done) < len(work):
+            raise Incomplete(folder, len(done), len(work), stopped[0] if stopped else "stopped")
         benchmark = Benchmark(evals.subject, done, (WITH_SKILL, name))
         (folder / "benchmark.json").write_text(json.dumps(benchmark.to_dict(), indent=2) + "\n", encoding="utf-8")
         if record and candidate.workspace is not None:
@@ -271,23 +341,64 @@ class Verifier:
                 sandbox=sandbox.describe(), isolated=sandbox.isolated, runs=runs, grader=self.grader.describe()))
         return benchmark
 
+    @staticmethod
+    def _kept(run_folder: Path, resume: bool) -> Run | None:
+        """The run an earlier call finished in ``run_folder``, to keep (or only grade again). A run it left halfway,
+        or one that failed on a hiccup, is removed, to be made again."""
+        if not run_folder.exists():
+            return None
+        if not resume:
+            raise ValueError(f"{run_folder} exists: verify into a new folder for each iteration, or resume")
+        meta = run_folder / "run.json"
+        if meta.is_file():
+            run = _load_run(meta)
+            if run.error is None or not run.error.startswith(TRANSIENT):
+                return run
+        shutil.rmtree(run_folder)
+        return None
+
     def _attempts(self, evals: Evals, case: Eval, configuration: str, agent: AgentConfig, index: int, folder: Path,
                   *, retries: int, keep_sessions: bool) -> Run:
         run_folder = folder / case.name / configuration / f"run-{index}"
-        if run_folder.exists():
-            raise ValueError(f"{run_folder} exists: verify into a new folder for each iteration")
         for attempt in range(1, retries + 2):
             run = self._run(evals, case, configuration, agent, index, run_folder, keep_sessions=keep_sessions)
             run.attempts = attempt
             if run.error is None or not run.error.startswith(TRANSIENT) or attempt > retries:
                 break
             shutil.rmtree(run_folder)  # A hiccup, not the configuration: run it again from scratch.
-        (run_folder / "run.json").write_text(json.dumps(run.to_dict(), indent=2) + "\n", encoding="utf-8")
+        return self._finish(run)
+
+    @staticmethod
+    def _finish(run: Run) -> Run:
+        """Write ``run.json``, which marks the run finished; a grading stopped by a limit stops the verification."""
+        (run.folder / "run.json").write_text(json.dumps(run.to_dict(), indent=2) + "\n", encoding="utf-8")
+        if run.error is not None and run.error.startswith(GRADING_LIMIT):
+            raise _LimitHit(run.error)
         return run
+
+    def _regrade(self, case: Eval, run: Run) -> Run:
+        """Grade again a run the agent finished and a limit kept from being graded."""
+        run.error = None
+        self._grade(run, case, run.project)
+        (run.folder / "grading.json").write_text(json.dumps(run.grading.to_dict(), indent=2) + "\n",
+                                                 encoding="utf-8")
+        return self._finish(run)
+
+    def _grade(self, run: Run, case: Eval, project: Path) -> None:
+        try:
+            run.grading = self.grader.grade(case, project.resolve(), (project / ANSWER).resolve())
+        except Exception as exc:  # An API client's own errors (a rate limit) are not ReflectionErrors.
+            if limit_reached(exc):
+                run.error = f"{GRADING_LIMIT}: {exc}"
+                run.grading = Grading.failed(case, "not graded yet: a limit was hit")
+            elif isinstance(exc, ReflectionError):
+                run.error = f"grading {exc.code}: {exc}"
+            else:
+                raise
 
     def _run(self, evals: Evals, case: Eval, configuration: str, agent: AgentConfig, index: int,
              run_folder: Path, *, keep_sessions: bool = False) -> Run:
-        project = run_folder / "outputs"
+        project = run_folder / PROJECT
         project.mkdir(parents=True)
         evals.copy_files(case, project)
         agent.install(cast(Harness, self.harness), project)
@@ -300,6 +411,10 @@ class Verifier:
             task = self.runtime.task(project.resolve(), case.prompt, home=home.resolve() if home else None,
                                      unsafe_host=self.unsafe_host)
         except ReflectionError as exc:
+            if limit_reached(exc):  # Not the configuration's doing: left without run.json, made again on resume.
+                if home is not None:
+                    shutil.rmtree(home, ignore_errors=True)
+                raise _LimitHit(str(exc)) from exc
             run.error = f"{exc.code}: {exc}"
             run.grading = Grading.failed(case, f"the run did not finish ({exc.code})")
         else:
@@ -307,10 +422,7 @@ class Verifier:
             answer = project / ANSWER
             answer.parent.mkdir(parents=True, exist_ok=True)
             answer.write_text(task.answer, encoding="utf-8")
-            try:
-                run.grading = self.grader.grade(case, project.resolve(), (project / ANSWER).resolve())
-            except ReflectionError as exc:
-                run.error = f"grading {exc.code}: {exc}"
+            self._grade(run, case, project)
         if home is not None:  # Keep the harness's record of the session, not the home (it may hold credentials).
             run.store = _keep_store(self.harness, project.resolve(), home, run_folder / "store")
             shutil.rmtree(home, ignore_errors=True)

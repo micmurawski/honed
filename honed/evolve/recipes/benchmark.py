@@ -26,7 +26,7 @@ from honed.flow.decorators import node
 from honed.reflection import Prompt, ReflectionError, Reflector
 from honed.resources import AgentConfig
 from honed.sandbox import Docker
-from honed.verification import WITH_SKILL, Benchmark, Run, Verifier
+from honed.verification import WITH_SKILL, Benchmark, Incomplete, Run, Verifier
 
 BENCHMARK = Path("benchmarks/lab")  # The benchmark's folder, in the project.
 HARNESS = "claude"  # The harness the configuration is evolved for, and runs in on the benchmark.
@@ -45,6 +45,12 @@ TIMEOUT = 1800  # Seconds a reflection, curation or grading turn may take.
 # direct, cached call per criterion: much cheaper on a rubric of ~60 criteria. Keep it the same across rounds and for
 # the held-out run, or the scores do not compare. Needs `pip install 'honed[api]'` and `ant auth login` (or a key).
 JUDGE = os.environ.get("HONED_JUDGE_MODEL") or None
+# Spend a little at a time: at most this many new benchmark runs per `honed evolve` (None: no cap). A round that stops
+# on it, or on a usage limit, keeps every finished run and its own state; run `honed evolve` again to carry on.
+MAX_RUNS = int(os.environ["HONED_BENCHMARK_MAX_RUNS"]) if os.environ.get("HONED_BENCHMARK_MAX_RUNS") else None
+# Only the first SAMPLE dev cases (None: all of dev): a cheap, rough first look. Its scores compare only with the same
+# sample's.
+SAMPLE = int(os.environ["HONED_BENCHMARK_SAMPLE"]) if os.environ.get("HONED_BENCHMARK_SAMPLE") else None
 REFLECT_ON = 6  # The dev cases the release did worst on, each one run's session reflected on.
 REFUSE_DEV_QUOTES = True  # A change that quotes a dev case is fitted to it: not proposed.
 
@@ -76,26 +82,44 @@ def _verifier() -> Verifier:
 
 
 def _runs_folder(evolution: Evolution, subject: str, agent: AgentConfig) -> Path:
-    """Where the dev runs of a configuration go: one folder per configuration (by content), reused by later rounds."""
+    """Where the dev runs of a configuration go: one folder per configuration (by content), reused by later rounds
+    and carried on by a stopped one."""
     content = (agent.revision or "unknown").rsplit("@", 1)[-1]
     return evolution.project / ".honed" / "cache" / "benchmarks" / subject / content
+
+
+def _dev_evals(suite: Suite):
+    evals = suite.evals("dev")
+    if SAMPLE is None or SAMPLE >= len(evals.evals):
+        return evals
+    return evals.select([str(case.id) for case in evals.evals[:SAMPLE]], benchmark=_subject(suite))
+
+
+def _subject(suite: Suite) -> str:
+    return suite.subject("dev") + (f"-sample{SAMPLE}" if SAMPLE else "")
 
 
 def _dev(evolution: Evolution, suite: Suite, agent: AgentConfig, record_on: AgentConfig) -> Benchmark:
     """``agent``'s dev runs: the ones made before for the same configuration, or new ones, recorded on
     ``record_on`` (a workspace's configuration with the same content)."""
-    subject = suite.subject("dev")
+    subject = _subject(suite)
     folder = _runs_folder(evolution, subject, agent)
     if (folder / "benchmark.json").is_file():
         evolution.log.info(f"{subject}: reusing the runs of {agent.version} in {folder}")
         return Benchmark.load(folder)
-    evals = suite.evals("dev")
-    evolution.log.info(f"{subject}: {len(evals.evals)} case(s) × {suite.runs('dev')} run(s) with {agent.version}…")
-    return _verifier().verify(record_on, evals, into=folder, runs=suite.runs("dev"), configurations=(True, False),
-                              parallel=PARALLEL, retries=RETRIES, keep_sessions=True,
-                              progress=lambda run: evolution.log.info(
-                                  f"  {run.eval_id} run {run.index}: {run.grading.passed}/{len(run.grading.results)}"
-                                  + (f" ({run.error})" if run.error else "")))
+    evals = _dev_evals(suite)
+    kept = len(list(folder.rglob("run-*/run.json"))) if folder.is_dir() else 0
+    evolution.log.info(f"{subject}: {len(evals.evals)} case(s) × {suite.runs('dev')} run(s) with {agent.version}"
+                       + (f", carrying on from {kept} finished" if kept else "") + "…")
+    try:
+        return _verifier().verify(record_on, evals, into=folder, runs=suite.runs("dev"), configurations=(True, False),
+                                  parallel=PARALLEL, retries=RETRIES, keep_sessions=True, resume=True,
+                                  max_runs=MAX_RUNS, progress=lambda run: evolution.log.info(
+                                      f"  {run.eval_id} run {run.index}: {run.grading.passed}/"
+                                      f"{len(run.grading.results)}" + (f" ({run.error})" if run.error else "")))
+    except Incomplete as stopped:  # The round stays open: `honed evolve` again resumes it, these runs included.
+        evolution.log.warning(f"{subject}: stopped, {stopped}")
+        raise
 
 
 def _summary(evolution: Evolution, label: str, benchmark: Benchmark) -> dict[str, dict[str, float]]:
@@ -144,6 +168,9 @@ def reflect(run: Run, evolution: Evolution, candidate: AgentConfig):
     sessions = evolution.run_sessions(HARNESS, [run])
     if not sessions:
         evolution.log.warning(f"{run.eval_id}: its session was not kept; not reflected on")
+        return
+    if sessions[0].id in {kept.session for kept in candidate.reload().journal.reflections}:
+        evolution.log.info(f"{run.eval_id}: reflected on before this round stopped; kept")
         return
     missed = [r for r in run.grading.results if not r.passed]
     graded = "\n".join(f"- FAILED {r.text[:300]} — grader: {r.evidence[:300]}" for r in missed[:40])
@@ -204,7 +231,7 @@ def verify(evolution: Evolution, suite: Suite, proposal: AgentConfig, incumbent:
     evolution.log.info(f"score {decision.candidate:.4f} against {decision.incumbent:.4f}: {decision.reason}")
     (evolution.folder / "decision.json").write_text(__import__("json").dumps(decision.to_dict(), indent=2) + "\n")
     if not decision.promote:
-        evolution.nothing(f"not better on {suite.subject('dev')}: {decision.reason}")
+        evolution.nothing(f"not better on {_subject(suite)}: {decision.reason}")
         return {"proposal": None}
     return {"proposal": proposal.reload()}
 

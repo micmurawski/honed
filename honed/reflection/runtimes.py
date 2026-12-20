@@ -404,7 +404,8 @@ class _ClaudeConversation(Conversation):
             "--tools",
             "Read,Grep,Glob,Edit,Write" if self.edit else "Read,Grep,Glob",
             "--allowedTools",
-            ",".join([*self.tool.qualified, *(["Edit", "Write"] if self.edit else [])]),
+            # dontAsk denies every tool not listed here: reading the configuration included.
+            ",".join(["Read", "Grep", "Glob", *self.tool.qualified, *(["Edit", "Write"] if self.edit else [])]),
             "--permission-mode",
             "dontAsk",
             "--setting-sources",

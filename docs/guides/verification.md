@@ -100,7 +100,7 @@ noise between trials. `per_eval` has each eval's mean pass rate.
 The folder `into` gets the guide's layout:
 
 ```text
-eval-1/with_skill/run-1/outputs/       the project after the run; the agent's answer in .verifier/answer.md
+eval-1/with_skill/run-1/project/       the project after the run; the agent's answer in .verifier/answer.md
                         timing.json    {"total_tokens": 84852, "duration_ms": 23332}
                         grading.json   {"assertion_results": [{"text", "passed", "evidence"}], "summary": {...}}
                         run.json       the session's ID, its kept store (keep_sessions), attempts, the error if any

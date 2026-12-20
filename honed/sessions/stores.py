@@ -19,6 +19,30 @@ from pathlib import Path
 
 from .install import default_home
 
+CLAUDE_NAME_LIMIT = 200  # Claude Code keeps a project's folder name to this many characters, then a hash.
+
+
+def claude_project_folder(cwd: str | Path) -> str:
+    """The folder of Claude Code's store that holds the sessions run in ``cwd``: the path with every character but a
+    letter or digit as ``-``; past 200 characters, cut there and followed by ``-`` and a hash of the path (djb2, in
+    base 36), as Claude Code 2.1 names it."""
+    name = re.sub(r"[^A-Za-z0-9]", "-", str(cwd))
+    if len(name) <= CLAUDE_NAME_LIMIT:
+        return name
+    digest = 0
+    for char in str(cwd):
+        digest = (digest * 31 + ord(char)) & 0xFFFFFFFF
+    digest = abs(digest - (1 << 32) if digest >= 1 << 31 else digest)
+    return f"{name[:CLAUDE_NAME_LIMIT]}-{_base36(digest)}"
+
+
+def _base36(number: int) -> str:
+    digits = ""
+    while number:
+        number, rest = divmod(number, 36)
+        digits = "0123456789abcdefghijklmnopqrstuvwxyz"[rest] + digits
+    return digits or "0"
+
 
 def _mangled(path: Path, harness: str) -> str:
     if harness == "claude":
@@ -40,6 +64,9 @@ def store_folders(harness: str, project: str | Path, *, home: str | Path | None 
         return []
     name = _mangled(project, harness)
     stem = name.removesuffix("--") if harness == "pi" else name
+    if harness == "claude" and len(name) > CLAUDE_NAME_LIMIT:  # Claude cuts a long one and adds a hash.
+        return sorted(folder for folder in store.iterdir() if folder.is_dir()
+                      and folder.name == claude_project_folder(project))
     return sorted(folder for folder in store.iterdir() if folder.is_dir()
                   and (folder.name == name or folder.name.startswith(stem + "-")))
 

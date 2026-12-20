@@ -16,10 +16,14 @@ from honed.verification import (
     OLD_SKILL,
     WITH_SKILL,
     WITHOUT_SKILL,
+    AssertionResult,
+    BaseGrader,
     Eval,
     Evals,
     GradingSubmission,
+    Incomplete,
     Verifier,
+    limit_reached,
     run_script,
 )
 
@@ -44,10 +48,11 @@ class Agent(Runtime):
 
     harness = "claude"
 
-    def __init__(self, fail_on: int | None = None):
+    def __init__(self, fail_on: int | None = None, error: Exception | None = None):
         super().__init__()
         self.calls = 0
         self.fail_on = fail_on
+        self.error = error or ReflectionError("timeout", "did not finish")
 
     def conversation(self, *args, **kwargs):
         raise NotImplementedError
@@ -55,7 +60,7 @@ class Agent(Runtime):
     def task(self, project, prompt, *, home=None, unsafe_host=False):
         self.calls += 1
         if self.calls == self.fail_on:
-            raise ReflectionError("timeout", "did not finish")
+            raise self.error
         if (project / ".claude" / "skills" / "retry" / "SKILL.md").is_file():
             (project / "chart.txt").write_text("title: Sales\n" if self.calls % 2 else "no title\n")
         return TaskRun("Done.", Usage(input=100 * self.calls, output=10), 2.0 + self.calls, f"s{self.calls}")
@@ -143,8 +148,8 @@ def test_the_verifier_compares_the_candidate_with_and_without_the_skill(agent, t
     assert grader.replies[0]["isError"] and "missing" in grader.replies[0]["content"][0]["text"]
     assert "Chart the sales" in grader.prompts[0] and "`test -f" not in grader.prompts[0]  # Scripts are not asked.
     run = tmp_path / "iteration-1" / "eval-1" / "with_skill" / "run-1"
-    assert (run / "outputs" / ".claude" / "skills" / "retry" / "SKILL.md").is_file()
-    assert not (tmp_path / "iteration-1" / "eval-1" / "without_skill" / "run-1" / "outputs" / ".claude" / "skills"
+    assert (run / "project" / ".claude" / "skills" / "retry" / "SKILL.md").is_file()
+    assert not (tmp_path / "iteration-1" / "eval-1" / "without_skill" / "run-1" / "project" / ".claude" / "skills"
                 / "retry").exists()
     assert json.loads((run / "timing.json").read_text()) == {"total_tokens": 110, "duration_ms": 3000}
     grading = json.loads((run / "grading.json").read_text())
@@ -344,3 +349,104 @@ def test_a_benchmark_compares_two_configurations_pooled_and_keeps_the_sessions(a
     only = Verifier(runtime=Worker(), grader=MemoGrader()).verify(
         candidate, evals, into=tmp_path / "again", configurations=(True, False), record=False)
     assert {r.configuration for r in only.runs} == {WITH_SKILL}
+
+
+USAGE_LIMIT = ReflectionError("incomplete", "Claude turn failed: Claude AI usage limit reached|1766000000")
+
+
+class RateLimited(Exception):
+    status_code = 429  # As the Anthropic SDK's RateLimitError.
+
+
+class CountingGrader(BaseGrader):
+    """Passes every assertion; raises a rate limit on its ``limit_on``-th grading."""
+
+    kind = "procedural"
+
+    def __init__(self, limit_on: int | None = None):
+        self.sandbox, self.calls, self.limit_on = Host(), 0, limit_on
+
+    def describe(self):
+        return {"kind": self.kind}
+
+    def judge(self, case, assertions, project, answer_file):
+        self.calls += 1
+        if self.calls == self.limit_on:
+            raise RateLimited("rate limited")
+        return [AssertionResult(a.text, True, "seen") for a in assertions], Usage()
+
+
+FIVE = [{**CASES[0], "id": n} for n in range(1, 6)]
+
+
+def test_a_verification_stopped_by_a_usage_limit_resumes_where_it_stopped(agent, tmp_path):
+    evals = Evals.load(write_evals(tmp_path / "skill", FIVE))
+    into = tmp_path / "out"
+    first = Agent(fail_on=3, error=USAGE_LIMIT)
+    with pytest.raises(Incomplete, match="2 of 5 run.* limit") as stopped:
+        Verifier(runtime=first, grader=CountingGrader(), unsafe_host=True).verify(
+            agent, evals, into=into, configurations=(True, False), record=False)
+    assert stopped.value.done == 2 and first.calls == 3  # No run started after the limit.
+    assert not (into / "benchmark.json").exists() and len(list(into.rglob("run.json"))) == 2
+    with pytest.raises(ValueError, match="or resume"):
+        Verifier(runtime=Agent(), grader=CountingGrader(), unsafe_host=True).verify(
+            agent, evals, into=into, configurations=(True, False), record=False)
+    second, grader = Agent(), CountingGrader()
+    done = Verifier(runtime=second, grader=grader, unsafe_host=True).verify(
+        agent, evals, into=into, configurations=(True, False), record=False, resume=True)
+    assert second.calls == 3 and grader.calls == 3  # Only the three runs left; the stopped one from scratch.
+    assert [run.eval_id for run in done.runs] == [1, 2, 3, 4, 5] and all(run.error is None for run in done.runs)
+    assert (into / "benchmark.json").is_file()
+
+
+def test_a_grading_stopped_by_a_limit_is_only_graded_again(agent, tmp_path):
+    evals = Evals.load(write_evals(tmp_path / "skill", FIVE[:3]))
+    into = tmp_path / "out"
+    with pytest.raises(Incomplete, match="1 of 3"):  # Case 2 waits for its grading.
+        Verifier(runtime=Agent(), grader=CountingGrader(limit_on=2), unsafe_host=True).verify(
+            agent, evals, into=into, configurations=(True, False), record=False)
+    kept = json.loads((into / "eval-2" / "with_skill" / "run-1" / "run.json").read_text())
+    assert kept["error"].startswith("grading limit")
+    worker, grader = Agent(), CountingGrader()
+    done = Verifier(runtime=worker, grader=grader, unsafe_host=True).verify(
+        agent, evals, into=into, configurations=(True, False), record=False, resume=True)
+    assert worker.calls == 1 and grader.calls == 2  # Case 2 graded again, case 3 run; case 1 kept.
+    assert all(run.error is None and run.grading.pass_rate == 1.0 for run in done.runs)
+
+
+def test_max_runs_spends_a_little_at_a_time(agent, tmp_path):
+    evals = Evals.load(write_evals(tmp_path / "skill", FIVE))
+    into, calls = tmp_path / "out", []
+    for _ in range(2):
+        worker = Agent()
+        with pytest.raises(Incomplete, match="max_runs"):
+            Verifier(runtime=worker, grader=CountingGrader(), unsafe_host=True).verify(
+                agent, evals, into=into, configurations=(True, False), record=False, resume=True, max_runs=2)
+        calls.append(worker.calls)
+    worker = Agent()
+    done = Verifier(runtime=worker, grader=CountingGrader(), unsafe_host=True).verify(
+        agent, evals, into=into, configurations=(True, False), record=False, resume=True, max_runs=2)
+    assert calls + [worker.calls] == [2, 2, 1] and len(done.runs) == 5
+
+
+def test_limits_are_told_from_failures():
+    assert limit_reached(USAGE_LIMIT)
+    assert limit_reached(RateLimited("x")) and limit_reached(RuntimeError("Your credit balance is too low"))
+    assert not limit_reached(ReflectionError("timeout", "claude did not finish within 3600s"))
+
+
+def test_the_agentic_grader_is_given_documents_as_text(tmp_path, monkeypatch):
+    from honed.verification import grading
+
+    (tmp_path / "output").mkdir()
+    (tmp_path / "output" / "memo.docx").write_bytes(b"PK\x03\x04 binary")
+    (tmp_path / "output" / "notes.md").write_text("plain")
+    monkeypatch.setattr(grading, "document_text", lambda name, project, sandbox: f"text of {name}")
+    case = Eval(id="a", prompt="Write the memo", assertions=["The memo flags the gap"],
+                deliverables=["output/memo.docx", "output/notes.md", "output/gone.xlsx"])
+    texts = grading._as_text(case, tmp_path, Host())
+    assert texts == {"output/memo.docx": ".verifier/text/output/memo.docx.txt"}  # Text and missing files are not.
+    assert (tmp_path / texts["output/memo.docx"]).read_text() == "text of output/memo.docx"
+    prompt = grading._task(case, tmp_path, tmp_path / ".verifier" / "answer.md", case.assertions, texts)
+    assert "- `output/memo.docx` (as text: `.verifier/text/output/memo.docx.txt`)" in prompt
+    assert "- `output/notes.md`\n" in prompt
