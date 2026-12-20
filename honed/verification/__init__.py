@@ -19,7 +19,17 @@ from .grading import (
 )
 from .record import VERIFICATIONS_FILE, load_verifications, record_verification, verification_record
 from .replay import REPLAYED, replay
-from .verifier import BASELINE, OLD_SKILL, WITH_SKILL, WITHOUT_SKILL, Benchmark, Run, Verifier
+from .verifier import (
+    BASELINE,
+    OLD_SKILL,
+    WITH_SKILL,
+    WITHOUT_SKILL,
+    Benchmark,
+    Incomplete,
+    Run,
+    Verifier,
+    limit_reached,
+)
 
 __all__ = [
     "BASELINE",
@@ -38,11 +48,13 @@ __all__ = [
     "Evals",
     "Grading",
     "GradingSubmission",
+    "Incomplete",
     "ProceduralGrader",
     "Run",
     "Verifier",
     "document_text",
     "grade",
+    "limit_reached",
     "load_verifications",
     "missing_deliverables",
     "record_verification",

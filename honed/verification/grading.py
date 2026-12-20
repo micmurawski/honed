@@ -41,8 +41,8 @@ DELIVERABLES = """
 
 ## The deliverables
 
-Judge only these files, at these paths in the project (read documents such as .docx or .xlsx with the tools at hand,
-e.g. `pandoc` or Python). Work that is anywhere else, or only in the final answer, does not count.
+Judge only these files, at these paths in the project. A document such as a .docx or .xlsx is also given as text,
+at the path shown beside it: read that. Work that is anywhere else, or only in the final answer, does not count.
 
 {files}"""
 
@@ -249,18 +249,39 @@ class BaseGrader(Role):
         """A result for each of ``assertions``, with what judging them cost."""
 
 
-def _task(case: Eval, project: Path, answer_file: Path, judged: list[Assertion]) -> str:
+def _task(case: Eval, project: Path, answer_file: Path, judged: list[Assertion],
+          texts: dict[str, str] | None = None) -> str:
+    texts = texts or {}
+    files = "\n".join(f"- `{name}`" + (f" (as text: `{texts[name]}`)" if name in texts else "")
+                      for name in case.deliverables)
     return (INSTRUCTIONS.format(answer=answer_file.relative_to(project), tool=GRADING_TOOL)
             + f"\n\n## The task the agent was given\n\n{case.prompt}"
             + (f"\n\n## What a good result looks like\n\n{case.expected_output}" if case.expected_output else "")
-            + (DELIVERABLES.format(files="\n".join(f"- `{name}`" for name in case.deliverables))
-               if case.deliverables else "")
+            + (DELIVERABLES.format(files=files) if case.deliverables else "")
             + "\n\n## Assertions\n\n" + "\n".join(f"- {assertion.text}" for assertion in judged))
+
+
+AS_TEXT = Path(".verifier/text")
+
+
+def _as_text(case: Eval, project: Path, sandbox: Sandbox) -> dict[str, str]:
+    """Each deliverable that is a document (not plain text) converted to text beside the run, for a grader whose tools
+    read text only: ``{deliverable: the text's path in the project}``."""
+    found: dict[str, str] = {}
+    for name in case.deliverables:
+        kind = Path(name).suffix.lower().lstrip(".")
+        if not (project / name).is_file() or kind in TEXT or not kind:
+            continue
+        target = AS_TEXT / f"{name}.txt"
+        (project / target).parent.mkdir(parents=True, exist_ok=True)
+        (project / target).write_text(document_text(name, project, sandbox), encoding="utf-8")
+        found[name] = target.as_posix()
+    return found
 
 
 class AgenticGrader(BaseGrader):
     """An agent in a harness reads the run's project (read-only, in the runtime's sandbox) and hands in every
-    assertion with ``submit_grading``: it reads what it needs, opening documents with the tools at hand."""
+    assertion with ``submit_grading``: it reads what it needs; documents are converted to text for it first."""
 
     kind = "agentic"
 
@@ -277,8 +298,9 @@ class AgenticGrader(BaseGrader):
     def judge(self, case: Eval, assertions: list[Assertion], project: Path,
               answer_file: Path) -> tuple[list[AssertionResult], Usage]:
         submission = GradingSubmission(assertions)
+        texts = _as_text(case, project, self.sandbox)
         with submission.serve() as tool, self.runtime.conversation(project, tool) as talk:
-            talk.send(_task(case, project, answer_file, assertions))
+            talk.send(_task(case, project, answer_file, assertions, texts))
             if submission.results is None:
                 talk.send(f"You have not handed in the grading. Call `{GRADING_TOOL}` with every assertion.")
             usage = talk.usage

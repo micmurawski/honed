@@ -174,7 +174,9 @@ class Sandboxed(Scripted):
     @contextmanager
     def conversation(self, workspace, tool, *, fork=None, home=None):
         self.home = home
-        self.installed_in_home = fork is not None and home is not None and Path(fork.path).is_relative_to(home)
+        # Where the harness, with ``home`` as its HOME, looks for it: its own folder there.
+        self.installed_in_home = fork is not None and home is not None and Path(fork.path).is_relative_to(
+            Path(home) / {"claude": ".claude", "codex": ".codex"}[self.harness])
         with super().conversation(workspace, tool, fork=fork) as talk:
             yield talk
 

@@ -153,7 +153,8 @@ def test_the_lineage_scores_benchmark_runs_as_the_loop_does_and_marks_held_out_o
     merged = Merger(runtime=ScriptedCurator(merger)).merge("Merge.", [candidates.one, candidates.two]).agent
 
     def bench(agent, passes, split):  # Two trials of one case: the first `passes` of them pass.
-        runs = [Run(1, WITH_SKILL, i, tmp_path, Grading([AssertionResult("works", i <= passes, "seen")])) for i in (1, 2)]
+        runs = [Run(1, WITH_SKILL, i, tmp_path, Grading([AssertionResult("works", i <= passes, "seen")]))
+                for i in (1, 2)]
         labels = {"name": "lab", "split": split, "held_out": split == "test", "weights": Weights().model_dump()}
         record_verification(agent, verification_record(
             Benchmark(f"lab-{split}", runs, (WITH_SKILL, "baseline")), agent, None, harness="claude", model="m",

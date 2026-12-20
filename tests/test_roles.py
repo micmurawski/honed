@@ -304,7 +304,7 @@ def test_a_replay_grades_kept_runs_again_after_a_fix_without_running_the_agent(a
     assert worker.calls == calls  # No run.
     assert [run.grading.passed for run in fixed.of(REPLAYED)] == [1, 0]  # Only the run that wrote a title gains.
     assert fixed.delta["pass_rate"] == 0.5 and (tmp_path / "replay-1" / "benchmark.json").is_file()
-    assert (tmp_path / "out" / "eval-1" / WITH_SKILL / "run-1" / "outputs" / "chart.txt").is_file()  # Copies fixed.
+    assert (tmp_path / "out" / "eval-1" / WITH_SKILL / "run-1" / "project" / "chart.txt").is_file()  # Copies fixed.
 
     shell = replay(source, evals, "mkdir out && mv chart.txt out/", ProceduralGrader(sandbox=Host()),
                    into=tmp_path / "replay-2")

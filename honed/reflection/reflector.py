@@ -28,7 +28,7 @@ from honed.resources.reflection import ReflectionItem, ReflectionSchema
 from honed.roles import Role
 from honed.sandbox import Sandbox
 from honed.sessions.events import records
-from honed.sessions.install import InstalledSession
+from honed.sessions.install import InstalledSession, store_home
 from honed.sessions.redact import Redaction, summary
 from honed.sessions.session import EventSequence, Session
 from honed.sessions.threads import Thread
@@ -367,7 +367,9 @@ class Reflector(BaseReflector):
         own_home = tempfile.TemporaryDirectory(prefix="honed-home-") if isolated and self.home is None else None
         with own_home or nullcontext():
             home = Path(own_home.name) if own_home else Path(self.home) if self.home is not None else None
-            installed = history.install(self.harness, home=home, overwrite=True, strict=False)
+            # ``home`` is the sandboxed harness's HOME; it looks for its sessions in its own folder there.
+            store = store_home(self.harness, home) if isolated and home is not None else home
+            installed = history.install(self.harness, home=store, overwrite=True, strict=False)
             try:
                 counts = self.redaction.file(installed.path)
                 if counts:

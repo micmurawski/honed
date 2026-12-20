@@ -27,7 +27,7 @@ from honed.sandbox import Sandbox
 
 from .evals import Evals
 from .grading import AssertionResult, BaseGrader, Grading, run_in_sandbox
-from .verifier import ANSWER, WITH_SKILL, Benchmark, Run
+from .verifier import ANSWER, PROJECT, WITH_SKILL, Benchmark, Run
 
 REPLAYED = "replayed"
 Fix = str | Callable[[Path], None]
@@ -58,10 +58,10 @@ def replay(source: Benchmark, evals: Evals, fix: Fix, grader: BaseGrader, *, int
         if run.error is None and run.project.is_dir():
             if folder.exists():
                 shutil.rmtree(folder)
-            shutil.copytree(run.project, folder / "outputs", symlinks=True)
-            note = _apply(fix, (folder / "outputs").resolve(), box, timeout)
-            again.grading = grader.grade(case, (folder / "outputs").resolve(),
-                                         (folder / "outputs" / ANSWER).resolve(), script_timeout=script_timeout)
+            shutil.copytree(run.project, folder / PROJECT, symlinks=True)
+            note = _apply(fix, (folder / PROJECT).resolve(), box, timeout)
+            again.grading = grader.grade(case, (folder / PROJECT).resolve(),
+                                         (folder / PROJECT / ANSWER).resolve(), script_timeout=script_timeout)
             if note:
                 again.grading = Grading([AssertionResult(r.text, r.passed, f"{r.evidence} ({note})")
                                          for r in again.grading.results], again.grading.usage)

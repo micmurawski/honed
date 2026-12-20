@@ -151,13 +151,18 @@ def replay_command(folder: Path, runs: Path, fix: str, into: Path | None, image:
 @click.option("--judge", help="Grade procedurally with this Claude model (e.g. claude-sonnet-5-5), one cached call per "
                               "criterion, instead of an agent in the harness. Use the judge the dev rounds used.")
 @click.option("--again", is_flag=True, help="Run it though this release was run on the split already.")
+@click.option("--max-runs", type=click.IntRange(min=1), help="Make at most this many new runs now; run the command "
+                                                             "again to carry on.")
 def test_command(folder: Path, project: Path, split_name: str, image: str, env_file: str | None, harness: str,
-                 model: str | None, parallel: int, judge: str | None, again: bool) -> None:
-    """Run the held-out split once on the project's release, and record it (verifications.jsonl)."""
+                 model: str | None, parallel: int, judge: str | None, again: bool, max_runs: int | None) -> None:
+    """Run the held-out split once on the project's release, and record it (verifications.jsonl).
+
+    A run stopped before it finished (Ctrl-C, a usage limit, --max-runs) is carried on by the same command: the runs
+    it finished are kept, and it is recorded once, when every run is made."""
     from honed.evolve.setup import WORKSPACE
     from honed.resources import AgentConfig
     from honed.sandbox import Docker
-    from honed.verification import Verifier
+    from honed.verification import Incomplete, Verifier
 
     suite = _suite(folder)
     release = AgentConfig.from_workspace(project.resolve() / WORKSPACE)
@@ -179,9 +184,12 @@ def test_command(folder: Path, project: Path, split_name: str, image: str, env_f
         from honed.verification import ProceduralGrader
 
         grader = ProceduralGrader(AnthropicModel(judge, effort="low"), sandbox=sandbox)
-    result = Verifier(harness, model=model, sandbox=sandbox, grader=grader).verify(
-        release, evals, into=into, runs=suite.runs(split_name), configurations=(True, False), parallel=parallel,
-        retries=2, suite=suite.labels(split_name))
+    try:
+        result = Verifier(harness, model=model, sandbox=sandbox, grader=grader).verify(
+            release, evals, into=into, runs=suite.runs(split_name), configurations=(True, False), parallel=parallel,
+            retries=2, resume=True, max_runs=max_runs, suite=suite.labels(split_name))
+    except Incomplete as stopped:
+        raise click.ClickException(f"{stopped} (the same command)") from None
     summary = result.summary("with_skill")
     click.echo(f"{suite.subject(split_name)} on {release.version}: pooled {summary['pooled_pass_rate']['mean']:.1%}, "
                f"all-pass {summary['all_pass_rate']['mean']:.1%} ({into / 'benchmark.json'})")

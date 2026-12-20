@@ -26,7 +26,7 @@ from honed.flow.decorators import node
 from honed.reflection import Prompt, ReflectionError, Reflector
 from honed.resources import AgentConfig
 from honed.sandbox import Docker
-from honed.verification import WITH_SKILL, Benchmark, Run, Verifier
+from honed.verification import WITH_SKILL, Benchmark, Incomplete, Run, Verifier
 
 BENCHMARK = Path("benchmarks/lab")  # The benchmark's folder, in the project.
 HARNESS = "claude"  # The harness the configuration is evolved for, and runs in on the benchmark.
@@ -47,6 +47,12 @@ TIMEOUT = 1800  # Seconds a reflection, curation or grading turn may take.
 JUDGE = os.environ.get("HONED_JUDGE_MODEL") or None
 BUDGET = None  # In USD: stop before any run when the round's runs are estimated to cost more (e.g. 40.0).
 BUDGET_TOKENS = None  # The same in tokens, for harnesses that report no cost (e.g. 20_000_000).
+# Spend a little at a time: at most this many new benchmark runs per `honed evolve` (None: no cap). A round that stops
+# on it, or on a usage limit, keeps every finished run and its own state; run `honed evolve` again to carry on.
+MAX_RUNS = int(os.environ["HONED_BENCHMARK_MAX_RUNS"]) if os.environ.get("HONED_BENCHMARK_MAX_RUNS") else None
+# Only the first SAMPLE dev cases (None: all of dev): a cheap, rough first look. Its scores compare only with the same
+# sample's.
+SAMPLE = int(os.environ["HONED_BENCHMARK_SAMPLE"]) if os.environ.get("HONED_BENCHMARK_SAMPLE") else None
 REFLECT_ON = 6  # The dev cases the release did worst on, each one run's session reflected on.
 # Candidates a round curates, each from its share of the reflections (the i-th takes every CANDIDATES-th), so they
 # differ. Each runs on dev; when more than one beats the release, MERGER merges those, the merge runs on dev too, and
@@ -85,26 +91,49 @@ def _verifier() -> Verifier:
 
 
 def _runs_folder(evolution: Evolution, subject: str, agent: AgentConfig) -> Path:
-    """Where the dev runs of a configuration go: one folder per configuration (by content), reused by later rounds."""
+    """Where the dev runs of a configuration go: one folder per configuration (by content), reused by later rounds
+    and carried on by a stopped one."""
     content = (agent.revision or "unknown").rsplit("@", 1)[-1]
     return evolution.project / ".honed" / "cache" / "benchmarks" / subject / content
+
+
+def _dev_evals(suite: Suite):
+    evals = suite.evals("dev")
+    if SAMPLE is None or SAMPLE >= len(evals.evals):
+        return evals
+    return evals.select([str(case.id) for case in evals.evals[:SAMPLE]], benchmark=_subject(suite))
+
+
+def _subject(suite: Suite) -> str:
+    return suite.subject("dev") + (f"-sample{SAMPLE}" if SAMPLE else "")
+
+
+def _labels(suite: Suite) -> dict:
+    """What the dev runs record of the benchmark. A sample says so: its scores compare only with the same sample's."""
+    return {**suite.labels("dev"), **({"sample": SAMPLE} if SAMPLE else {})}
 
 
 def _dev(evolution: Evolution, suite: Suite, agent: AgentConfig, record_on: AgentConfig) -> Benchmark:
     """``agent``'s dev runs: the ones made before for the same configuration, or new ones, recorded on
     ``record_on`` (a workspace's configuration with the same content)."""
-    subject = suite.subject("dev")
+    subject = _subject(suite)
     folder = _runs_folder(evolution, subject, agent)
     if (folder / "benchmark.json").is_file():
         evolution.log.info(f"{subject}: reusing the runs of {agent.version} in {folder}")
         return Benchmark.load(folder)
-    evals = suite.evals("dev")
-    evolution.log.info(f"{subject}: {len(evals.evals)} case(s) × {suite.runs('dev')} run(s) with {agent.version}…")
-    return _verifier().verify(record_on, evals, into=folder, runs=suite.runs("dev"), configurations=(True, False),
-                              parallel=PARALLEL, retries=RETRIES, keep_sessions=True, suite=suite.labels("dev"),
-                              progress=lambda run: evolution.log.info(
-                                  f"  {run.eval_id} run {run.index}: {run.grading.passed}/{len(run.grading.results)}"
-                                  + (f" ({run.error})" if run.error else "")))
+    evals = _dev_evals(suite)
+    kept = len(list(folder.rglob("run-*/run.json"))) if folder.is_dir() else 0
+    evolution.log.info(f"{subject}: {len(evals.evals)} case(s) × {suite.runs('dev')} run(s) with {agent.version}"
+                       + (f", carrying on from {kept} finished" if kept else "") + "…")
+    try:
+        return _verifier().verify(record_on, evals, into=folder, runs=suite.runs("dev"), configurations=(True, False),
+                                  parallel=PARALLEL, retries=RETRIES, keep_sessions=True, resume=True,
+                                  max_runs=MAX_RUNS, suite=_labels(suite), progress=lambda run: evolution.log.info(
+                                      f"  {run.eval_id} run {run.index}: {run.grading.passed}/"
+                                      f"{len(run.grading.results)}" + (f" ({run.error})" if run.error else "")))
+    except Incomplete as stopped:  # The round stays open: `honed evolve` again resumes it, these runs included.
+        evolution.log.warning(f"{subject}: stopped, {stopped}")
+        raise
 
 
 def _summary(evolution: Evolution, label: str, benchmark: Benchmark) -> dict[str, dict[str, float]]:
@@ -126,11 +155,11 @@ def baseline(evolution: Evolution):
     if suite.leaks(evolution.release, "test"):
         evolution.nothing("the release quotes the held-out split: fix that before evolving it")
         return None, "stop"
-    subject = suite.subject("dev")
+    subject = _subject(suite)
     cached = (_runs_folder(evolution, subject, evolution.release) / "benchmark.json").is_file()
-    estimate = estimate_round(suite.evals("dev"), suite.runs("dev"),
+    estimate = estimate_round(_dev_evals(suite), suite.runs("dev"),
                               history(evolution.project / ".honed" / "cache" / "benchmarks" / subject),
-                              candidates=1 if cached else 2)  # The candidate's runs, and the release's if not run.
+                              candidates=max(1, CANDIDATES) + (0 if cached else 1))  # And the release's, if not run.
     evolution.log.info(f"this round: {estimate}")
     if reason := estimate.over(BUDGET, tokens=BUDGET_TOKENS):
         evolution.nothing(reason)
@@ -163,6 +192,9 @@ def reflect(run: Run, evolution: Evolution, candidate: AgentConfig):
     sessions = evolution.run_sessions(HARNESS, [run])
     if not sessions:
         evolution.log.warning(f"{run.eval_id}: its session was not kept; not reflected on")
+        return
+    if sessions[0].id in {kept.session for kept in candidate.reload().journal.reflections}:
+        evolution.log.info(f"{run.eval_id}: reflected on before this round stopped; kept")
         return
     missed = [r for r in run.grading.results if not r.passed]
     graded = "\n".join(f"- FAILED {r.text[:300]} — grader: {r.evidence[:300]}" for r in missed[:40])
@@ -275,7 +307,7 @@ def verify(evolution: Evolution, suite: Suite, proposals: list, incumbent: dict,
         [{"name": proposal.workspace.name if proposal.workspace else None, **decision.to_dict()}
          for proposal, decision, _ in decided] if len(decided) > 1 else decided[0][1].to_dict(), indent=2) + "\n")
     if not winners:
-        evolution.nothing(f"not better on {suite.subject('dev')}: {decided[0][1].reason}")
+        evolution.nothing(f"not better on {_subject(suite)}: {decided[0][1].reason}")
         return {"proposal": None}
     best = max(winners, key=lambda found: score(found[2], weights))[0]
     return {"proposal": best.reload()}
