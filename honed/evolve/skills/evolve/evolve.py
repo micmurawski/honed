@@ -60,9 +60,26 @@ TAIL_MIN_EVENTS = 20  # A shorter tail is not worth a reflection: the session co
 # https://agentskills.io/skill-creation/evaluating-skills. Keep it out of the agent's files, so the curator cannot
 # change what judges it. Each eval runs RUNS times with the proposal and with the release, in SANDBOX (required: the
 # agent runs commands), and is graded; benchmark.json goes into the round's folder, and a summary is committed to the
-# proposal's verifications.jsonl, which the report's Lineage view reads. None skips verification.
+# proposal's verifications.jsonl, which the report's Lineage view reads. None skips verification. A relative path is
+# taken from the project. A path that is not a folder of evals stops the round before it starts.
 EVALS: Path | None = None
 RUNS = 1
+
+
+def evals_files(evolution: Evolution) -> list[Path]:
+    """The evals.json files under EVALS (none when it is None). Raises ValueError when EVALS is set but is not a
+    folder, or holds no <skill>/evals/evals.json: a mistyped path would otherwise skip verification unnoticed."""
+    if EVALS is None:
+        return []
+    folder = Path(EVALS).expanduser()
+    if not folder.is_absolute():
+        folder = Path(evolution.project) / folder
+    if not folder.is_dir():
+        raise ValueError(f"EVALS: {folder} is not a folder")
+    found = sorted(folder.glob("*/evals/evals.json"))
+    if not found:
+        raise ValueError(f"EVALS: no <skill>/evals/evals.json in {folder}")
+    return found
 
 
 def history(session):
@@ -81,6 +98,7 @@ def history(session):
 @node(validate=False, metadata={"harness": HARNESS, "window": f"{WINDOW.days} days", "min": MIN_SESSIONS})
 def find_sessions(evolution: Evolution):
     """The harness's sessions run in this project in the last WINDOW; enough of them to learn from?"""
+    evals_files(evolution)  # A wrong EVALS stops the round now, not after reflection and curation are paid for.
     sessions = evolution.sessions(harness=HARNESS, since=WINDOW)  # Never one that ran /evolve.
     evolution.log.info(f"{len(sessions)} {HARNESS} session(s) in the last {WINDOW.days} days")
     for session in sessions:
@@ -202,7 +220,7 @@ def verify(evolution: Evolution, proposal: AgentConfig | None = None):
     if SANDBOX is None:  # The agent under test runs commands: never on this machine from a recipe.
         evolution.log.warning("not verified: verification runs the agent with every tool, so it needs SANDBOX")
         return
-    for path in sorted(Path(EVALS).glob("*/evals/evals.json")):
+    for path in evals_files(evolution):
         evals = Evals.load(path)
         if evals.skill_name not in proposal.skills:
             continue
