@@ -69,6 +69,15 @@ versions follow [Semantic Versioning](https://semver.org/).
   in parallel, retries harness failures, runs only the candidate when asked, and keeps each run's session for
   reflection (`keep_sessions`; `Evolution.run_sessions`). `Benchmark.load` reads a verification back.
 
+### Fixed
+
+- `honed.benchmark.decide` compares the rounded margin: a candidate exactly `min_delta` ahead (0.03 against 0.02) was
+  refused by float error.
+- The benchmark recipe tells an unchanged candidate by its content, not its version string.
+- The benchmark recipe's several candidates are decided case by case when the score asks for `significance`, and its
+  budget estimate counts every candidate (and uses the dev sample, with `HONED_BENCHMARK_SAMPLE`).
+- Replayed runs keep their project in `project/`, like verified ones.
+
 ## 0.4.0
 
 ### Added

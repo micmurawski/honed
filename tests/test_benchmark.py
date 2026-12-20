@@ -205,6 +205,7 @@ def test_a_candidate_is_promoted_on_the_score_recomputed_with_todays_weights():
     assert decide(summary(0.83, 0.04, 1e6), summary(0.80, 0.04, 1e6), weights).promote
     close = decide(summary(0.805, 0.0, 1e6), summary(0.80, 0.0, 1e6), weights)
     assert not close.promote and "under the 0.0100 needed" in close.reason
+    assert decide(summary(0.03, 0, 0), summary(0.02, 0, 0), weights).promote  # Exactly the margin, in floats.
     noisy = decide(summary(0.83, 0, 0, spread=0.04), summary(0.80, 0, 0), weights)
     assert noisy.promote and "within the spread between trials" in noisy.reason
     costly = Weights(tokens_per_million=0.05)  # The same raw results, scored again: no stale incumbent score.

@@ -27,6 +27,7 @@ from honed.reflection import Prompt, ReflectionError, Reflector
 from honed.resources import AgentConfig
 from honed.sandbox import Docker
 from honed.verification import WITH_SKILL, Benchmark, Incomplete, Run, Verifier
+from honed.verification.record import same_content
 
 BENCHMARK = Path("benchmarks/lab")  # The benchmark's folder, in the project.
 HARNESS = "claude"  # The harness the configuration is evolved for, and runs in on the benchmark.
@@ -237,7 +238,7 @@ def curate(evolution: Evolution, candidate: AgentConfig):
                 evolution.log.info(f"  {name} {commit.sha[:10]} {commit.message.splitlines()[0]}")
             evolution.log.info(f"{name} curator: {curation.summary}")
         proposal = worktree.reload()
-        if proposal.revision == evolution.release.revision:
+        if same_content(proposal.revision, evolution.release.revision):
             evolution.log.info(f"{name}: the curator changed nothing")
             continue
         proposals.append(proposal)

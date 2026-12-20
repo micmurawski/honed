@@ -1,9 +1,10 @@
 # Design: benchmarks in the repository
 
-Status: explored. `honed.benchmark`, the Verifier's benchmark support, the benchmark recipe
-(`honed/evolve/recipes/benchmark.py`) and the LAB example (`examples/legal-bench`) are built and tested without model
-calls. The LAB source and the committed split were checked against harvey-labs at its pinned commit: 1,251 tasks
-read, every split id found. No round has run with real models yet, so cost and gains are unmeasured.
+Status: built. `honed.benchmark`, the Verifier's benchmark support, the benchmark recipe
+(`honed/evolve/recipes/benchmark.py`) and the LAB example (`examples/legal-bench`) are tested without model calls.
+The LAB source and the committed split were checked against harvey-labs at its pinned commit: 1,251 tasks read,
+every split id found. One real two-case LAB round has run (`HONED_BENCHMARK_SAMPLE=2`), and the bugs it found are
+fixed. No full dev round has run with real models, so cost and gains at that scale are unmeasured.
 
 honed evolves a configuration from what its sessions show. A benchmark adds what sessions cannot: the same cases, run
 again for each candidate, graded the same way, so two configurations can be compared on a number. The
@@ -62,7 +63,8 @@ with a legal benchmark, and what it takes to keep the number honest.
 | Frontier and orphan history | Candidate branches and their `verifications.jsonl` records. The report's Lineage view shows every candidate by its dev score, including those not promoted. |
 | Split pinned to a commit and seed | `benchmark.json` (source and commit) and `split.json` (ids), committed. |
 | `_touched_test()` | The loop is never given test cases (`Suite.evals("test")` refuses). Plus a leakage scan of each change, and a ledger of test runs. |
-| Judge: one call per criterion, cached | A grader agent per run, all of the run's criteria in one conversation, in the sandbox. |
+| Judge: one call per criterion, cached | `ProceduralGrader` (the recipe's `JUDGE`): the same, after converting the deliverables to text in the sandbox. By default, `AgenticGrader`: an agent per run, all of its criteria in one conversation. |
+| Proposer reading orphans, stacking mechanisms | `CANDIDATES` per round, each curated from its share of the reflections; the winners are merged (`MERGER`) and the merge runs too. |
 
 ## Where to keep a benchmark
 
@@ -78,7 +80,8 @@ committed**, because it is the contract. Two runs on the same split print the sa
 check`). Results are split the same way:
 - **Committed:** the small summary, in `verifications.jsonl` on the branch it verified.
 - **Kept locally:** per-run outputs and sessions, in `.honed/cache/benchmarks/<benchmark>-<split>/<content hash>/`,
-  where later rounds reuse them. Publishing them (the study used a Hugging Face bucket) is not built.
+  where later rounds reuse them, and where an interrupted round (Ctrl-C, a usage limit, `MAX_RUNS`) carries on with
+  `honed evolve` again. Publishing them (the study used a Hugging Face bucket) is not built.
 
 What `examples/legal-bench` commits for LAB:
 
@@ -137,7 +140,12 @@ benchmarks/evolve.py            the benchmark recipe, copied from honed/evolve/r
   `deliverables_gate` is the study's Stop hook, and `install_mechanism` adds a hook procedurally when the reflections
   show its failure.
 - **Several candidates a round.** The benchmark recipe's `CANDIDATES` curates several from shares of the
-  reflections, runs each on dev, merges the winners (`MERGER`), runs the merge, and proposes the best.
+  reflections, runs each on dev, merges the winners (`MERGER`), runs the merge, and proposes the best. Each is
+  decided with the paired comparison when the score asks for `significance`, and the budget estimate counts them.
+- **Spending over several sessions.** `Verifier.verify(resume=True, max_runs=N)` keeps finished runs and raises
+  `Incomplete` when runs are left. The recipe resumes its dev runs (`HONED_BENCHMARK_MAX_RUNS`), and
+  `HONED_BENCHMARK_SAMPLE` runs only the first dev cases for a cheap first look, recorded as a sample.
+  `honed benchmark test --max-runs` does the same for the held-out run.
 - **Report.** Benchmark runs record their split and weights (`Suite.labels`). The Lineage view places nodes by the
   blended dev score (or by the pooled or all-pass rate), and marks held-out test runs without placing nodes by them.
 

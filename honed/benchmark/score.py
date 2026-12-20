@@ -69,7 +69,7 @@ def decide(candidate: dict[str, Any], incumbent: dict[str, Any], weights: Weight
     noise = max(float(candidate.get("pooled_pass_rate", {}).get("stddev", 0.0)),
                 float(incumbent.get("pooled_pass_rate", {}).get("stddev", 0.0)))
     pairs = compare(*cases) if cases is not None else None
-    margin = ours - theirs
+    margin = round(ours - theirs, 4)  # Both are rounded to 4 places: 0.58 - 0.57 must clear a 0.01 margin.
     if margin < weights.min_delta:
         return Decision(False, ours, theirs, noise, f"{margin:+.4f} is under the {weights.min_delta:.4f} needed",
                         pairs)
