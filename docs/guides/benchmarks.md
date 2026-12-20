@@ -100,6 +100,15 @@ A round:
    - the mean per-case gain, with a bootstrap interval;
    - the sign test's p-value.
 
+With `CANDIDATES = 2` (or more), the round curates several candidates. Each one works from its share of the
+reflections (the i-th takes every N-th), so they differ. Each runs on dev, and the decision is per candidate:
+
+- If more than one beats the release, `MERGER` merges them: by default an agentic `Merger(RUNTIME)`;
+  `ProceduralMerger("first")` merges with git and needs no model.
+- The merge runs on dev too, and the best-scoring winner is proposed. On a tie, the first wins: the smallest change.
+- `decision.json` lists every decision.
+- Each candidate costs a dev run of the split. Price the round with `honed benchmark estimate --candidates`.
+
 What is recorded:
 - **Committed:** every dev run's summary, to the configuration's `verifications.jsonl`. The report's [Lineage
   view](report.md#lineage) then places each candidate by its dev score, including candidates not promoted.

@@ -136,11 +136,11 @@ benchmarks/evolve.py            the benchmark recipe, copied from honed/evolve/r
 - **Mechanisms as code.** The curate prompts prefer hooks for mechanical failures (`honed.curation.MECHANISMS`).
   `deliverables_gate` is the study's Stop hook, and `install_mechanism` adds a hook procedurally when the reflections
   show its failure.
+- **Several candidates a round.** The benchmark recipe's `CANDIDATES` curates several from shares of the
+  reflections, runs each on dev, merges the winners (`MERGER`), runs the merge, and proposes the best.
 
 ### Not built
 
-- **Several candidates a round.** The study stacked mechanisms from earlier orphans. honed curates one candidate per
-  round, though `Merger` could combine several.
 - **Report.** The Lineage view shows a benchmark as one "skill" row with its pass rate. Plotting the blended score,
   and marking which configurations were run on test, would make it a benchmark view.
 - **Contamination.** LAB is public, so models may have seen it. Scores compare configurations; they are not a clean
