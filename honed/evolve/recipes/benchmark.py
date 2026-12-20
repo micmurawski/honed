@@ -101,7 +101,7 @@ def _dev(evolution: Evolution, suite: Suite, agent: AgentConfig, record_on: Agen
     evals = suite.evals("dev")
     evolution.log.info(f"{subject}: {len(evals.evals)} case(s) × {suite.runs('dev')} run(s) with {agent.version}…")
     return _verifier().verify(record_on, evals, into=folder, runs=suite.runs("dev"), configurations=(True, False),
-                              parallel=PARALLEL, retries=RETRIES, keep_sessions=True,
+                              parallel=PARALLEL, retries=RETRIES, keep_sessions=True, suite=suite.labels("dev"),
                               progress=lambda run: evolution.log.info(
                                   f"  {run.eval_id} run {run.index}: {run.grading.passed}/{len(run.grading.results)}"
                                   + (f" ({run.error})" if run.error else "")))

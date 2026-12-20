@@ -138,10 +138,10 @@ benchmarks/evolve.py            the benchmark recipe, copied from honed/evolve/r
   show its failure.
 - **Several candidates a round.** The benchmark recipe's `CANDIDATES` curates several from shares of the
   reflections, runs each on dev, merges the winners (`MERGER`), runs the merge, and proposes the best.
+- **Report.** Benchmark runs record their split and weights (`Suite.labels`). The Lineage view places nodes by the
+  blended dev score (or by the pooled or all-pass rate), and marks held-out test runs without placing nodes by them.
 
 ### Not built
 
-- **Report.** The Lineage view shows a benchmark as one "skill" row with its pass rate. Plotting the blended score,
-  and marking which configurations were run on test, would make it a benchmark view.
 - **Contamination.** LAB is public, so models may have seen it. Scores compare configurations; they are not a clean
   measure of a model.

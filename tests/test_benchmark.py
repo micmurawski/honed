@@ -151,6 +151,10 @@ def test_a_suite_reads_dev_and_keeps_test_for_reports(source, agent, tmp_path, m
     assert suite.check() == ["test: 1 id(s) not in the source, e.g. banking/nope"]
     dev = suite.evals("dev")
     assert dev.subject == "lab-dev" and [c.id for c in dev.evals] == ["tax/review-tax-matter-0"]
+    assert suite.labels("dev") == {"name": "lab", "split": "dev", "held_out": False,
+                                   "weights": {"pooled": 1.0, "all_pass": 0.5, "tokens_per_million": 0.005,
+                                               "min_delta": 0.01}}
+    assert suite.labels("test")["held_out"]  # What the report's Lineage marks, and never places a node by.
     with pytest.raises(HeldOutError, match="held out"):
         suite.evals("test")
 

@@ -111,7 +111,9 @@ reflections (the i-th takes every N-th), so they differ. Each runs on dev, and t
 
 What is recorded:
 - **Committed:** every dev run's summary, to the configuration's `verifications.jsonl`. The report's [Lineage
-  view](report.md#lineage) then places each candidate by its dev score, including candidates not promoted.
+  view](report.md#lineage) then places each candidate by its dev score (the blended score, by default), including
+  candidates not promoted. `honed benchmark test` records its held-out run too, which the view marks without
+  scoring by it.
 - **Kept locally:** the runs, under `.honed/cache/benchmarks/<benchmark>-dev/<content hash>/`.
 
 Settings at the top of the recipe:

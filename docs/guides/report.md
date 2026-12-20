@@ -15,7 +15,7 @@ another) and follows sections across renames by their lineage ID.
 | View | Shows |
 | --- | --- |
 | **Evolution graph** | The workspace's history as the agent's evolution, newest first: each change commit a row (section changed, reason, branch, author), candidates as lanes forking from their base, merges joined to the candidates they drew on, releases as tags. The merged-from edges are dashed: they come from the journal, since git records a merge as a line from the base. Bookkeeping commits and dead branches can be shown or hidden. Select a row for its reason, diff, and — for a merger commit — the candidate commits it drew on. A run that forked from an older version than the latest release is flagged. |
-| **Lineage** | Every candidate, merge and release by round (left to right) and by its verified score (best on top), joined to what it came from: where lines meet, candidates were merged. The best lineage is drawn thick; what was never verified sits in a band below the axis. Score by pass rate, change against the verifier's baseline, tokens or time (fewer on top). Select a node for its verification per skill, with flaky assertions and failed runs, where it ran (a run outside a sandbox is flagged), and its branches; see [lineage](#lineage). |
+| **Lineage** | Every candidate, merge and release by round (left to right) and by its verified score (best on top), joined to what it came from: where lines meet, candidates were merged. The best lineage is drawn thick; what was never verified sits in a band below the axis. Score by pass rate, change against the verifier's baseline, tokens or time (fewer on top); with benchmark runs, by the benchmark's score, pooled or all-pass rate, with held-out runs marked. Select a node for its verification per skill, with flaky assertions and failed runs, where it ran (a run outside a sandbox is flagged), and its branches; see [lineage](#lineage). |
 | **Section versions** | One section's text at the base, in each candidate (new words in bold), and merged — coloured by where each phrase came from: a candidate, several, or the merger itself. |
 | **Changes** | Every committed change per branch, with its reason and diff. |
 | **Ratings** | A grid of every section against every revision, coloured by its ratings there (in the scale's colours) and marked with what happened (✎ modified, → moved, + added, ✕ removed, ✓ kept). Select a section for its history: a chart, then each change with its reason, commit, and diff, and each rating with the reflection that gave it. |
@@ -53,6 +53,17 @@ The Lineage view places each configuration by what [verification](verification.m
 on the branch it verified, in `verifications.jsonl` at the workspace's root (one JSON line each, merged by union like
 the journal), so the view finds it on any branch the report reads. A node takes the latest verification of each skill
 of its configuration, matched by content, so a release shows its merge's; its score is the mean over those skills.
+
+### Benchmarks
+
+A run of a benchmark kept in the repository ([benchmarks](benchmarks.md)) records which benchmark and split it was,
+and the weights of its score (the record's `benchmark` field). When there are such runs:
+
+- The view scores nodes as the loop decides. The **score** is pooled + ½ all-pass − a token cost, with the
+  benchmark's own weights, and it is the default. **Pooled** and **all-pass** are the two rates on their own.
+- Only dev runs place a node. A held-out (test) run is a diamond under the node, and its numbers are in the node's
+  detail and the diamond's tooltip. A test score never moves a node, so the view never invites choosing by test.
+- A node's detail lists each benchmark run: split, pooled rate ± its spread between trials, all-pass rate and score.
 
 Branch names link to GitHub when the workspace's `origin` is a GitHub repository and the branch is pushed (as far as
 the last fetch or push knows); other branches show their name and "local only".

@@ -63,6 +63,7 @@ result.lineage = {  // The Lineage view at rest, then with another node selected
   skills: count("lineage", /<tr><th scope="row">/g), local: count("lineage", /local only<\/span>/g),
   unverifiedBand: (elements.lineage?.innerHTML || "").includes(">not verified</text>"),
   html: elements.lineage?.innerHTML || "",
+  scorePressed: (elements["ln-metric"]?.innerHTML || "").includes('data-metric="score" aria-pressed="true"'),
 };
 const other = [...(elements.lineage?.innerHTML || "").matchAll(/data-node="([^"]+)"/g)].map((m) => m[1]).find((id) => !result.lineage.html.includes(`<h3>${id}`));
 if (other) {

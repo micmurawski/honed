@@ -181,7 +181,7 @@ def test_command(folder: Path, project: Path, split_name: str, image: str, env_f
         grader = ProceduralGrader(AnthropicModel(judge, effort="low"), sandbox=sandbox)
     result = Verifier(harness, model=model, sandbox=sandbox, grader=grader).verify(
         release, evals, into=into, runs=suite.runs(split_name), configurations=(True, False), parallel=parallel,
-        retries=2)
+        retries=2, suite=suite.labels(split_name))
     summary = result.summary("with_skill")
     click.echo(f"{suite.subject(split_name)} on {release.version}: pooled {summary['pooled_pass_rate']['mean']:.1%}, "
                f"all-pass {summary['all_pass_rate']['mean']:.1%} ({into / 'benchmark.json'})")

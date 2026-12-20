@@ -26,9 +26,11 @@ UNION_MERGE = f"{VERIFICATIONS_FILE} merge=union"
 
 def verification_record(benchmark: Benchmark, candidate: AgentConfig, baseline: AgentConfig | None, *,
                         harness: str, model: str | None, sandbox: str, isolated: bool, runs: int,
-                        at: datetime | None = None, grader: dict[str, Any] | None = None) -> dict[str, Any]:
+                        at: datetime | None = None, grader: dict[str, Any] | None = None,
+                        suite: dict[str, Any] | None = None) -> dict[str, Any]:
     """One line of ``verifications.jsonl`` for ``benchmark``, which verified ``candidate`` against ``baseline``
-    (None: the candidate without the skill)."""
+    (None: the candidate without the skill). ``suite``: the benchmark kept in the repository it ran
+    (``Suite.labels``), if any."""
     at = at or datetime.now(UTC)
     summary = benchmark.to_dict()
     tokens = sum(run.usage.total for run in benchmark.runs)
@@ -46,6 +48,7 @@ def verification_record(benchmark: Benchmark, candidate: AgentConfig, baseline: 
         "harness": harness, "model": model, "sandbox": sandbox, "isolated": isolated,
         "runs": runs, "evals": len({str(run.eval_id) for run in benchmark.runs}),
         **({"grader": grader} if grader else {}),
+        **({"benchmark": suite} if suite else {}),
         "run_summary": summary["run_summary"], "assertions": summary["assertions"], "errors": summary["errors"],
         "usage": {"tokens": tokens, **({"cost": round(sum(costs), 6)} if costs else {})},
     }
