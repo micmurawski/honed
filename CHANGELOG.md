@@ -16,6 +16,9 @@ versions follow [Semantic Versioning](https://semver.org/).
 - Causal replay: `honed.verification.replay` (and `honed benchmark replay`) copies kept runs' projects, applies a fix
   (a shell command in the sandbox, or a function), grades them again, and compares the result with the originals,
   without running the agent.
+- Pi and OpenCode run tasks (`Runtime.task`), so the Verifier, benchmarks and the benchmark recipe's `HARNESS` can
+  test configurations on the models they reach. Each runs with the project's own setup, and Pi's sessions are kept
+  for reflection.
 - Agentic and procedural roles (`honed.roles`, `docs/guides/roles.md`). The reflector, curator, merger and grader
   each have a base class (`BaseReflector`, `BaseCurator`, `BaseMerger`, `BaseGrader`) and two kinds:
   - **agentic**: `Reflector`, `Curator` and `Merger` as before, and `AgenticGrader`;

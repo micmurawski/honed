@@ -131,14 +131,14 @@ benchmarks/evolve.py            the benchmark recipe, copied from honed/evolve/r
   interval of the mean gain. `decide(..., cases=)` records it, and the score's `significance` makes it a gate.
 - **Causal replay.** `honed.verification.replay` and `honed benchmark replay` grade kept runs again after a
   deterministic fix, which costs grading only, with no new runs.
+- **Other models under test.** Pi and OpenCode run tasks too (`Runtime.task`, `Verifier("pi")`,
+  `honed benchmark test --harness pi`), so an open model behind a router can be the model under test.
 
 ### Not built
 
 - **Mechanisms as code.** The curator can edit hooks and skill scripts, but its prompt leans towards instructions.
   The study's largest gains were deterministic checks, for example a Stop hook that refuses to finish until every
   deliverable is in `output/`. A curate prompt or tool that proposes hooks explicitly is worth trying.
-- **Other models under test.** Only Claude Code and Codex can run tasks (`Runtime.task`). The study tuned an open
-  model through Hugging Face's router, and Pi or OpenCode tasks would reach such models.
 - **Several candidates a round.** The study stacked mechanisms from earlier orphans. honed curates one candidate per
   round, though `Merger` could combine several.
 - **Report.** The Lineage view shows a benchmark as one "skill" row with its pass rate. Plotting the blended score,
