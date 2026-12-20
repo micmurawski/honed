@@ -85,6 +85,9 @@ input fails that run instead of holding the round, and a round goes on without a
 Reflectors and the curator run on your machine, with their harness's read-only (or edit-only) tools. Set `SANDBOX` in
 the recipe to run them in a container instead: see [sandboxes](../reference/runtimes.md#sandboxes).
 
+With `EVALS` set, the round ends by verifying the proposal: each skill with evals runs with the proposal and with the
+release, in `SANDBOX`, and is graded (see [verify skills](verification.md)).
+
 ## What the reflector sees
 
 Each session is redacted before a reflector reads it: known token shapes (cloud, Git hosting, model APIs, chat), private
@@ -126,6 +129,8 @@ MIN_SESSIONS = 3
 BUDGET: float | None = None  # In USD: stop before reflecting when the round is estimated to cost more.
 TIMEOUT = 900  # Seconds an agent's turn may take before it counts as stalled and fails.
 SANDBOX = None  # Or a container: Docker("honed-agent", env_file=...) from honed.sandbox.
+EVALS: Path | None = None  # A folder of <skill>/evals/evals.json: verify the proposal (see verification.md).
+RUNS = 1  # Runs of each eval in each configuration.
 SCHEMA = Lesson  # What a reflection answers: a pydantic model (the default is honed.evolve.SCHEMA).
 
 

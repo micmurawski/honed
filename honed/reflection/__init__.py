@@ -11,6 +11,7 @@ from .runtimes import (
     PiRuntime,
     ReflectionError,
     Runtime,
+    TaskRun,
     ToolEndpoint,
     Usage,
 )
@@ -30,6 +31,7 @@ __all__ = [
     "Reflector",
     "Runtime",
     "Submission",
+    "TaskRun",
     "ToolEndpoint",
     "Usage",
     "prompt_hash",

@@ -910,6 +910,43 @@ release becomes `main` or is installed is the pipeline's decision.
 | Merging | `curation.Merger(harness).merge(prompt, [candidate, …], into=…)` → `Merge` (`agent`, `branch`, `base`, `commits`, `entries`, `proposals`, `summary`) |
 | Versioning | `agent.release(version=None, part="patch", branch=None, include_scales=False, push=None)` → the agent at its new version; `resources.bump_version` |
 
+## Verification
+
+Checking that a candidate's skill does better than before, by running it
+([evaluating skills](https://agentskills.io/skill-creation/evaluating-skills); see `docs/guides/verification.md`).
+
+### Verifier
+
+The role that runs a skill's **evals** — test prompts, their input files, and
+**assertions** about the result — with the candidate (`with_skill`) and with a
+baseline (`old_skill`, or `without_skill`), several **runs** each. Each run
+installs one configuration into a fresh project and lets the agent work as its
+user would (`Runtime.task`: the project's settings, every tool), in a
+**sandbox**, since it runs commands. Unlike the reflector and the curator, it
+changes nothing: what it makes is a **benchmark**.
+
+### Grading
+
+A run's assertions are graded by **script** (a shell command that exits with 0)
+or by a **grader**: an agent that reads the run's project read-only and hands in
+every assertion, passed or failed, with its **evidence**, through
+`submit_grading`, which refuses a grading that is incomplete or unsupported.
+
+### Benchmark
+
+Per configuration, the mean and standard deviation of the pass rate, time and
+tokens, and the **delta** between them; plus the assertions to look at again:
+ones that pass in every run of both configurations (they do not tell the skill
+apart), fail in every run, or pass only sometimes (flaky).
+
+### In code
+
+| Concept | Python |
+| --- | --- |
+| Evals | `verification.Evals.load(path)` → `Evals` (`skill_name`, `evals`: `Eval` with `prompt`, `expected_output`, `files`, `assertions`) |
+| Verifying | `verification.Verifier(harness, sandbox=…).verify(candidate, evals, into=…, baseline=None, runs=1)` → `Benchmark` (`runs`, `summary(configuration)`, `delta`, `assertions()`) |
+| A run | `Runtime.task(project, prompt)` → `TaskRun` (`answer`, `usage`, `seconds`) |
+
 ## /evolve
 
 Evolving a project's configuration for one harness from that harness's sessions run in it (see
@@ -923,7 +960,8 @@ Evolving a project's configuration for one harness from that harness's sessions 
   `.honed/workspace` (`main`, `candidate/…`, `merge/…`, `release/…`, `proposal/…`), so each project commit pins the
   workspace commit its installed files came from. A project evolves one harness. (A workspace kept inside another
   repository instead uses a **branch prefix**, git config `honed.<agent>.prefix`, before every branch honed makes.)
-- **Runtime**: the harness that runs a round's reflections and curation.
+- **Runtime**: the harness that runs a round's reflections and curation, and its verification when the recipe has
+  `EVALS`.
 - **Round**: drift, then the recipe, then a **proposal**: a new version on `proposal/<version>`, not
   installed until it is **applied**. An **amendment** is a person's commit to an open proposal.
 - **Sourced reflection**: a reflection made already (in the session by `/reflect`, or by an earlier round, a stopped

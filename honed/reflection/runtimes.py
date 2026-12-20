@@ -24,6 +24,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import time
 import uuid
 from abc import ABC, abstractmethod
 from collections.abc import Iterator, Mapping
@@ -102,6 +103,16 @@ class Usage:
         return cls(**{key: value for key, value in (data or {}).items() if key in names})
 
 
+@dataclass(frozen=True)
+class TaskRun:
+    """One run of an agent on a task (``Runtime.task``): its final answer, what it used, and how long it took."""
+
+    answer: str
+    usage: Usage
+    seconds: float
+    session_id: str | None = None
+
+
 class Conversation(ABC):
     """One reflector session. ``id`` is the harness's own session (or thread / conversation) ID; ``usage`` what its
     turns have used so far."""
@@ -139,6 +150,27 @@ class Runtime(ABC):
         (never run commands — anything else goes through honed's tools). ``home`` is the home directory a sandboxed
         harness keeps its sessions in, where ``fork`` was installed; without one it gets an empty home of its own.
         """
+
+    def task(self, project: Path, prompt: str, *, home: Path | None = None, unsafe_host: bool = False) -> TaskRun:
+        """Run the agent installed in ``project`` on ``prompt``, as its user would: with the project's own settings,
+        skills and hooks, every tool, and no permission prompts. ``project`` is writable.
+
+        That is only safe in a sandbox, so on this machine it is refused unless ``unsafe_host``. The run gets an
+        empty home of its own, or ``home``.
+        """
+        raise ReflectionError("capability", f"{self.harness} cannot run a task yet; use claude or codex")
+
+    def _task(self, command: list[str], project: Path, prompt: str, home: Path | None,
+              unsafe_host: bool) -> tuple[str, float]:
+        if not self.sandbox.isolated and not unsafe_host:
+            raise ReflectionError("sandbox", "a task runs with every tool and no permission prompts: give the runtime "
+                                             "a sandbox, or pass unsafe_host=True to run it on this machine")
+        command += ["--model" if self.harness == "claude" else "-m", self.model] if self.model else []
+        with home_for(self.sandbox, home) as sandbox_home:
+            started = time.monotonic()
+            output = _exec(self.sandbox, command, room=Room(project, writable=True, home=sandbox_home),
+                           timeout=self.timeout, stdin=prompt)
+            return output, time.monotonic() - started
 
 
 # Set by a harness inside its own sessions. A runtime started from one (e.g. by /evolve) must not inherit them, or the
@@ -221,6 +253,14 @@ class CodexRuntime(Runtime):
         with home_for(self.sandbox, home) as sandbox_home:
             yield _CodexConversation(self, workspace, tool, fork, edit, sandbox_home)
 
+    def task(self, project: Path, prompt: str, *, home: Path | None = None, unsafe_host: bool = False) -> TaskRun:
+        command = ["codex", "exec", "-", "--json", "--skip-git-repo-check", "-c", 'approval_policy="never"',
+                   "-c", 'sandbox_mode="danger-full-access"']  # The sandbox is the container.
+        command += ["-c", f'model_reasoning_effort="{self.effort}"'] if self.effort else []
+        output, seconds = self._task(command, project, prompt, home, unsafe_host)
+        thread, answer, total = _codex_turn(output)
+        return TaskRun(answer, total or Usage(), seconds, thread)
+
 
 class _CodexConversation(Conversation):
     """``codex exec``: the first turn starts a thread (or forks the handed-off one), later turns resume it."""
@@ -254,27 +294,36 @@ class _CodexConversation(Conversation):
             command += ["-c", override]
         command += ["-m", self.runtime.model] if self.runtime.model else []
         output = _exec(self.runtime.sandbox, command, room=self.room, timeout=self.runtime.timeout, stdin=message)
-        answer, failure = None, None
-        for line in output.split("\n"):  # JSON Lines: a string may hold U+2028, which splitlines() cuts at.
-            try:
-                event = json.loads(line)
-            except ValueError:
-                continue
-            kind = event.get("type")
-            if kind == "thread.started":
-                self.id = event.get("thread_id") or self.id
-            elif kind == "item.completed" and (event.get("item") or {}).get("type") == "agent_message":
-                answer = event["item"].get("text")
-            elif kind == "turn.completed":
-                total = _codex_usage(event.get("usage") or {})
-                self.usage += Usage(*(getattr(total, name) - getattr(self._total, name)
-                                      for name in ("input", "output", "cache_read", "cache_write", "reasoning")))
-                self._total = total
-            elif kind == "turn.failed":
-                failure = str((event.get("error") or {}).get("message") or "failed")
-        if failure is not None or not answer:
-            raise ReflectionError("incomplete", f"Codex turn failed: {(failure or 'no answer')[:300]}")
-        return str(answer)
+        _, answer, total = _codex_turn(output, on_thread=lambda thread: setattr(self, "id", thread))
+        if total is not None:
+            self.usage += Usage(*(getattr(total, name) - getattr(self._total, name)
+                                  for name in ("input", "output", "cache_read", "cache_write", "reasoning")))
+            self._total = total
+        return answer
+
+
+def _codex_turn(output: str, on_thread: Any = None) -> tuple[str | None, str, Usage | None]:
+    """A Codex turn's thread, final answer and running token total, from its JSON events."""
+    thread, answer, failure, total = None, None, None, None
+    for line in output.split("\n"):  # JSON Lines: a string may hold U+2028, which splitlines() cuts at.
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        kind = event.get("type")
+        if kind == "thread.started":
+            thread = event.get("thread_id") or thread
+            if thread and on_thread is not None:
+                on_thread(thread)  # Known even when the turn fails.
+        elif kind == "item.completed" and (event.get("item") or {}).get("type") == "agent_message":
+            answer = event["item"].get("text")
+        elif kind == "turn.completed":
+            total = _codex_usage(event.get("usage") or {})
+        elif kind == "turn.failed":
+            failure = str((event.get("error") or {}).get("message") or "failed")
+    if failure is not None or not answer:
+        raise ReflectionError("incomplete", f"Codex turn failed: {(failure or 'no answer')[:300]}")
+    return thread, str(answer), total
 
 
 def _codex_usage(raw: dict[str, Any]) -> Usage:
@@ -324,6 +373,16 @@ class ClaudeRuntime(Runtime):
                 transcript.with_suffix(".jsonl").unlink(missing_ok=True)
                 shutil.rmtree(transcript, ignore_errors=True)  # Its tool results and subagents, if any.
 
+    def task(self, project: Path, prompt: str, *, home: Path | None = None, unsafe_host: bool = False) -> TaskRun:
+        # The project's settings only: its skills, hooks and MCP servers, as installed; none of the user's.
+        command = ["claude", "-p", "--output-format", "json", "--permission-mode", "bypassPermissions",
+                   "--setting-sources", "project"]
+        command += ["--effort", self.effort] if self.effort else []
+        output, seconds = self._task(command, project, prompt, home, unsafe_host)
+        used: list[Usage] = []
+        session, answer = _claude_result(output, used.append)
+        return TaskRun(answer, used[0], seconds, session)
+
 
 class _ClaudeConversation(Conversation):
     def __init__(
@@ -369,20 +428,29 @@ class _ClaudeConversation(Conversation):
         if not self.cwd.is_dir():
             raise ReflectionError("missing_workspace", f"The session's working directory does not exist: {self.cwd}")
         output = _exec(self.runtime.sandbox, command, room=self.room, timeout=self.runtime.timeout, stdin=message)
-        try:
-            result = json.loads(output)
-        except ValueError as exc:
-            raise ReflectionError("invalid_output", "Claude did not print a JSON result") from exc
-        usage, cost = result.get("usage") or {}, result.get("total_cost_usd")
-        self.usage += Usage(input=usage.get("input_tokens", 0), output=usage.get("output_tokens", 0),
-                            cache_read=usage.get("cache_read_input_tokens", 0),
-                            cache_write=usage.get("cache_creation_input_tokens", 0),
-                            reasoning=(usage.get("output_tokens_details") or {}).get("thinking_tokens", 0),
-                            cost=float(cost) if isinstance(cost, (int, float)) else None)
-        if result.get("is_error") or result.get("subtype") != "success":
-            raise ReflectionError("incomplete", f"Claude turn failed: {str(result.get('result'))[:300]}")
-        self.id = result.get("session_id") or self.id
-        return str(result.get("result") or "")
+        def counted(usage: Usage) -> None:
+            self.usage += usage
+
+        session, answer = _claude_result(output, counted)
+        self.id = session or self.id
+        return answer
+
+
+def _claude_result(output: str, on_usage: Any) -> tuple[str | None, str]:
+    """A Claude turn's session and answer, from its JSON result; what it used goes to ``on_usage`` even if it failed."""
+    try:
+        result = json.loads(output)
+    except ValueError as exc:
+        raise ReflectionError("invalid_output", "Claude did not print a JSON result") from exc
+    usage, cost = result.get("usage") or {}, result.get("total_cost_usd")
+    on_usage(Usage(input=usage.get("input_tokens", 0), output=usage.get("output_tokens", 0),
+                   cache_read=usage.get("cache_read_input_tokens", 0),
+                   cache_write=usage.get("cache_creation_input_tokens", 0),
+                   reasoning=(usage.get("output_tokens_details") or {}).get("thinking_tokens", 0),
+                   cost=float(cost) if isinstance(cost, (int, float)) else None))
+    if result.get("is_error") or result.get("subtype") != "success":
+        raise ReflectionError("incomplete", f"Claude turn failed: {str(result.get('result'))[:300]}")
+    return result.get("session_id"), str(result.get("result") or "")
 
 
 def _claude_cwd(installed: InstalledSession) -> str:

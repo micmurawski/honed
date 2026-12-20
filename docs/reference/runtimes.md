@@ -20,6 +20,9 @@ Notes:
 
 - Agents never run commands while curating or merging; every commit goes through
   `commit_change`.
+- A verifier's agent under test is the exception: `Runtime.task` (Claude Code and Codex) runs it with the project's
+  own settings, every tool, and no permission prompts, so it is refused outside a sandbox unless `unsafe_host=True`.
+  See [verify skills](../guides/verification.md).
 - Handed-off sessions are installed as copies in the harness's home (or `home=`), redacted (see
   [redaction](../guides/reflections.md#redaction)); the original transcript is never changed.
 - `timeout=` bounds each turn: the subprocess is killed for Claude Code and Pi, and for Codex the turn is abandoned

@@ -24,6 +24,7 @@ from honed.reflection import Prompt, ReflectionError, Reflector
 from honed.resources import AgentConfig
 from honed.sessions import Session, Thread
 from honed.sessions.analysis.aeg import focus, session_failures
+from honed.verification import Evals, Verifier
 
 PROMPTS = Path(__file__).parent / "prompts"
 REFLECT, CURATE = (Prompt.load(PROMPTS / f"{name}.md") for name in ("reflect", "curate"))
@@ -55,6 +56,29 @@ SELECT = "all"
 # included) are taken, not made again, when they ask the same question: the reflect prompt's text or its
 # name@version (bump its version to ask anew). A partly covered session is reflected on from where they stop.
 TAIL_MIN_EVENTS = 20  # A shorter tail is not worth a reflection: the session counts as covered.
+# Verify the proposal: a folder of skill evals, <skill>/evals/evals.json, in the format of
+# https://agentskills.io/skill-creation/evaluating-skills. Keep it out of the agent's files, so the curator cannot
+# change what judges it. Each eval runs RUNS times with the proposal and with the release, in SANDBOX (required: the
+# agent runs commands), and is graded; benchmark.json goes into the round's folder. None skips verification. A
+# relative path is taken from the project. A path that is not a folder of evals stops the round before it starts.
+EVALS: Path | None = None
+RUNS = 1
+
+
+def evals_files(evolution: Evolution) -> list[Path]:
+    """The evals.json files under EVALS (none when it is None). Raises ValueError when EVALS is set but is not a
+    folder, or holds no <skill>/evals/evals.json: a mistyped path would otherwise skip verification unnoticed."""
+    if EVALS is None:
+        return []
+    folder = Path(EVALS).expanduser()
+    if not folder.is_absolute():
+        folder = Path(evolution.project) / folder
+    if not folder.is_dir():
+        raise ValueError(f"EVALS: {folder} is not a folder")
+    found = sorted(folder.glob("*/evals/evals.json"))
+    if not found:
+        raise ValueError(f"EVALS: no <skill>/evals/evals.json in {folder}")
+    return found
 
 
 def history(session):
@@ -73,6 +97,7 @@ def history(session):
 @node(validate=False, metadata={"harness": HARNESS, "window": f"{WINDOW.days} days", "min": MIN_SESSIONS})
 def find_sessions(evolution: Evolution):
     """The harness's sessions run in this project in the last WINDOW; enough of them to learn from?"""
+    evals_files(evolution)  # A wrong EVALS stops the round now, not after reflection and curation are paid for.
     sessions = evolution.sessions(harness=HARNESS, since=WINDOW)  # Never one that ran /evolve.
     evolution.log.info(f"{len(sessions)} {HARNESS} session(s) in the last {WINDOW.days} days")
     for session in sessions:
@@ -178,12 +203,37 @@ def curate(evolution: Evolution, candidate: AgentConfig):
         modes = Counter(reflection.mode for reflection in reflections)
         evolution.log.info(f"curating with {RUNTIME} from {len(reflections)} reflection(s) "
                            f"({', '.join(f'{n} {mode}' for mode, n in sorted(modes.items()))})…")
-        curation = Curator(RUNTIME, timeout=TIMEOUT, sandbox=SANDBOX).curate(CURATE.text, reflections, candidate,
-                                                             scales=[USEFULNESS, FAILURE_MODES])
+        curation = Curator(RUNTIME, timeout=TIMEOUT, sandbox=SANDBOX).curate(
+            CURATE.text, reflections, candidate, scales=[USEFULNESS, FAILURE_MODES])
         for commit in curation.commits:
             evolution.log.info(f"  {commit.sha[:10]} {commit.message.splitlines()[0]}")
         evolution.log.info(f"curator: {curation.summary}")
     return {"proposal": candidate.reload()}
+
+
+@node(validate=False, metadata={"runtime": RUNTIME})
+def verify(evolution: Evolution, proposal: AgentConfig | None = None):
+    """Each skill with evals, run with the proposal and with the release, graded and compared."""
+    if proposal is None or EVALS is None:
+        return None
+    for path in evals_files(evolution):
+        evals = Evals.load(path)
+        if evals.skill_name not in proposal.skills:
+            continue
+        into = evolution.folder / "verify" / evals.skill_name
+        if (into / "benchmark.json").is_file():
+            continue  # Verified before the round stopped.
+        evolution.log.info(f"verifying {evals.skill_name}: {len(evals.evals)} eval(s) × {RUNS} run(s)…")
+        try:
+            benchmark = Verifier(RUNTIME, timeout=TIMEOUT, sandbox=SANDBOX).verify(
+                proposal, evals, baseline=evolution.release, runs=RUNS, into=into)
+        except ReflectionError as exc:
+            evolution.log.warning(f"{evals.skill_name} not verified: {exc}")
+            continue
+        delta = benchmark.delta
+        evolution.log.info(f"  {evals.skill_name}: pass rate {delta['pass_rate']:+.0%} against the release, "
+                           f"{delta['time_seconds']:+.0f}s, {delta['tokens']:+.0f} tokens ({into / 'benchmark.json'})")
+    return None
 
 
 def provenance(evolution, session):
@@ -205,7 +255,7 @@ def _tail_focus(tail):
 find_sessions - "too few" >> too_few
 find_sessions - "enough" >> partition
 partition - "stop" >> stop
-partition - "go" >> source >> reflect >> curate
+partition - "go" >> source >> reflect >> curate >> verify
 
 
 def propose(evolution: Evolution) -> AgentConfig | None:

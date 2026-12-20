@@ -1,7 +1,7 @@
 # Design: sandboxes and the Verifier
 
-Status: proposal. Part 1 (sandboxes) is implemented in this change; part 2 (the Verifier) is designed here and
-built on top of it.
+Status: both parts are implemented. Part 1 (sandboxes) is in `honed.sandbox`; part 2 (the Verifier) is in
+`honed.verification`, on top of it. What differs from the design below is marked *Built:*.
 
 honed's learning cycle ends with a candidate: the curator edits a worktree of the agent's configuration, and a
 person merges it or not. Nothing checks whether the candidate's skills still work, or work better than before. The
@@ -79,6 +79,9 @@ Kept with the workspace, not in the AgentConfig, so the curator cannot edit what
             "assertions": ["The output includes a bar chart image file", "…"]}]}
 ```
 
+*Built:* evals live wherever `Evals.load(path)` is pointed at (the recipe's `EVALS` folder), and `files` are copied
+to the same relative paths in each run's project.
+
 `honed.verification.Evals.load(path)` validates it (pydantic), and an assertion may also be a script check:
 `{"script": "test -f chart.png"}` — the guide's advice to grade mechanical checks with code.
 
@@ -118,6 +121,7 @@ Human notes go in `feedback.json`, as in the guide.
 ### In the learning cycle
 
 - `Verification` is recorded with the candidate like a curation, so the report shows it beside the change.
+  *Built:* not yet; the benchmark is written to the round's folder and summarised in the round's log.
 - The `/evolve` recipe gets an optional `verify` node after `curate` (off by default: it costs runs × evals × 2
   agent sessions plus grading), with `EVALS`, `RUNS` and `SANDBOX` settings. A candidate whose pass rate drops
   below the baseline's is marked, not discarded: merging stays a person's decision.
