@@ -14,7 +14,8 @@ call the real MCP tools. Live checks are the cookbook scripts.
 - [Concepts](../concepts.md) (`docs/concepts.md`) defines every concept — AgentConfig, journal, markers,
   reflection, curation, merging — and is updated together with the code.
 - Design notes: [sandboxes and the Verifier](sandbox-and-verifier.md) and
-  [benchmarks in the repository](benchmarks.md) say what was built, what was not, and why.
+  [benchmarks in the repository](benchmarks.md) say what was built, what was not, and why;
+  [proving adaptation from experience](adaptation-benchmark.md) is the next step, proposed.
 
 ## Layout
 
