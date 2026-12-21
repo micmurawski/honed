@@ -6,7 +6,7 @@ Status: proposed. Nothing here is built yet. It builds on the benchmark support 
 ## Goal
 
 Show, on Harvey's Legal Agent Benchmark (LAB), that honed makes an agent's configuration **adapt from its own
-experience**: episodes it ran, judged by itself after it learned how they were graded, turned into changes that
+experience**: episodes it ran, reflected on by the agent itself without seeing a score, turned into changes that
 help on tasks it has never seen. The result has to compare reliably with other experiments: our own variants, the
 harness-optimization study, and LAB's published numbers.
 
@@ -123,19 +123,29 @@ per area), none the release has run before.
 - *Accept:* `honed benchmark split` can draw them; the splits are disjoint; two runs with the same seed and round
   draw the same tasks.
 
-**R6. Reflection after grading, in the agent's own session.** After a train run is graded, the Verifier resumes that
-session (`claude -p --resume <session id>`) with one message: the task is over, how it was graded (criteria passed
-and failed, with the grader's evidence), and to run `/reflect`.
-- The `reflect` skill is installed in the run's project for that turn only, never as part of the configuration.
+**R6. The agent reflects on its own, inside the episode.** On a train run the agent has the `reflect` skill and uses
+it when its work is done, before anything is graded. It never sees a score, a criterion or the grader's evidence, as
+in real use, where there is no rubric.
+- The `reflect` skill is installed in the project of train runs only, beside the configuration and never as part of
+  it. Dev, monitor and test runs do not have it, so reflecting never changes a run that is compared.
 - `honed` is in the sandbox image, at the version of the host.
 - `HONED_INDEX` points into the run's folder, so the reflection outlives the container.
 - The reflection judges the configuration the run used, by its revision, and is imported into the candidate's
   journal.
-- Its tokens are counted apart from the run's: they never change the run's score.
-- Every train run is reflected on, passed or failed.
-- *Accept:* with a scripted harness, a graded run gets a second turn, the reflection lands in the candidate's journal
-  with the run's revision, and the run's grading and tokens are unchanged. A harness without resume is refused with
-  a clear error.
+- Every train run records whether the agent reflected, and whether that was after its last change to a deliverable.
+  A run without a reflection stays without one: no separate reflector fills the gap.
+- The skill's own description is the trigger. If the pilot shows it fires on fewer than 90% of train runs, the train
+  task gains one neutral line ("When you have finished, reflect on this session"), recorded in the task contract (R1).
+- Its tokens are part of the train run's. Train runs are never scored against each other, so no decision depends on
+  them; the cost report includes them.
+- **Reflection after grading** is a switch (R8), used by arm A2. The skill is left out of the episode; once the run
+  is graded, the Verifier installs it and resumes the session (`claude -p --resume <session id>`) with the criteria
+  passed and failed, the grader's evidence, and a request to run `/reflect`. Its tokens are counted apart, and the
+  run's grading does not change.
+- *Accept:* with a scripted harness, a train run that reflects leaves its reflection in the candidate's journal with
+  the run's revision, and one that does not is recorded as such. Nothing about grading is in the agent's project or
+  prompt. Dev, monitor and test runs have no `reflect` skill. With the switch on, a graded run gets a second turn,
+  and a harness without resume is refused with a clear error.
 
 **R7. An experience step instead of reflecting on dev.** The benchmark recipe's round becomes: run the release on the
 round's train tasks, reflect in session (R6), curate one change, guard against quoting test, monitor or dev, gate on
@@ -147,7 +157,7 @@ dev.
 
 **R8. Arms.** The design choices are switches of the recipe, and an arm is a named set of them, recorded with every
 run.
-- When to reflect: after grading (default) or at the end of the episode, without the score.
+- When to reflect: inside the episode, without the score (default), or after grading, with it.
 - What feeds the curator: the reflections (default), none, or shuffled ones (placebo).
 - What the curator may change: anything (default), instructions only, or mechanisms only.
 - Candidates per round, and the gate (margin, significance).
@@ -177,9 +187,10 @@ setting the project up again.
 
 - **Splits:** train (about 1,080 tasks, 24 drawn fresh each round), monitor (48), dev (24, the gate only), test
   (100, once per arm at the end). Dev and test are the harness-optimization study's, so its numbers stay comparable.
-- **Arms:** A0 the seed (bare and LAB-parity), A1 honed in full (two seeds), A2 reflection without the score,
+- **Arms:** A0 the seed (bare and LAB-parity), A1 honed in full (two seeds), A2 reflection after grading,
   A3 the placebo curator, A4 a static expert prompt at the same spend, A5 the seed run again (noise and judge
-  drift). Optionally today's recipe that reflects on dev, to show the overfitting.
+  drift). A1 against A0 is the claim; A2 against A1 is what knowing the score adds. Optionally today's recipe
+  that reflects on dev, to show the overfitting.
 - **Measures:** the pooled criterion pass rate is primary; all-pass is reported but too sparse to decide on (0 to 5%
   on 100 tasks is five tasks). Test-100 × 1 run detects a gain of about 3 points; use 2 runs if about 2 is
   expected. Rounds: 10 to 12.
@@ -191,16 +202,16 @@ setting the project up again.
 
 ## Out of scope
 
-- Harnesses other than Claude Code for R6 (resuming a session to reflect). Codex, Pi and OpenCode keep the separate
-  reflector until they can resume.
+- Harnesses other than Claude Code for R6. Codex, Pi and OpenCode keep the separate reflector for now.
 - Vals' HLAB leaderboard: it scores a private task set honed cannot run.
 - Publishing runs to a shared store, and running arms on several machines.
 - Running the full study: this change builds what it needs; the pilot is the only paid run.
 
 ## Decisions
 
-- Reflection happens after grading, in the agent's own session, and knows the score (R6). Reflecting at the end of
-  the episode without the score is arm A2.
+- The agent reflects on its own, inside the episode, and does not know the score (R6). That is how honed is used, and
+  it supports the stronger claim. The risk is a weak signal: on open-ended work the agent may not see that it did
+  badly. Reflecting after grading, with the score, is arm A2 and measures how much that costs.
 - The test split, the dev split and their ids stay the study's.
 - The pooled criterion pass rate is the primary measure.
 - The judge for comparable numbers is LAB's: `claude-sonnet-4-6` at temperature 0 with LAB's prompt.
@@ -210,4 +221,4 @@ setting the project up again.
 - Should `LabGrader` call LAB's own evaluation code (a pinned dependency on harvey-labs) or reimplement it (R2)?
   Reimplementing avoids the dependency; calling it removes any doubt about fidelity.
 - `TRAIN_PER_ROUND` and `MONITOR_EVERY` defaults: 24 and 2 are proposals to calibrate with the pilot.
-- Whether the reflection turn should also see the configuration's diff since the last release.
+- Whether the reflecting agent should also see the configuration's diff since the last release.
