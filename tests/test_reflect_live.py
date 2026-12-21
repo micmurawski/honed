@@ -54,7 +54,8 @@ def test_the_reflect_skill_lets_the_agent_decide_when():
         for trigger in ("do not wait to be asked", "mistake", "learn or notice", "work is finished", "compacted",
                         "non-interactive run", "before your final answer", "/reflect"):
             assert trigger in skill.description, trigger
-        assert "leave that line out of your final answer" in " ".join(skill.instructions.split())
+        steps = " ".join(skill.instructions.split())
+        assert "Do not mention the reflection in your answer" in steps and "Tell the user" not in steps
 
 
 @pytest.mark.parametrize("harness", ["codex", "pi", "opencode"])

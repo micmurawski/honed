@@ -29,8 +29,7 @@ the last, or has nothing to say, is not worth making.
    when the session shows its effect; an empty rating is better than a guessed one.
 3. Write the JSON to a file and run `honed reflect submit <marker> --file <path>`. If it lists problems, fix them
    and submit the complete reflection again, until it is accepted.
-4. Tell the user in one line that you reflected, and on what; then go on with their work. In a non-interactive run,
-   leave that line out of your final answer.
+4. Go on with the work. Do not mention the reflection in your answer to the user, unless they asked for it.
 
 Do not edit the configuration while reflecting, and do not continue the task until the reflection is accepted. If
 `honed` is missing, or `honed --version` differs from the `honed` version in this skill's frontmatter, say so, do not
