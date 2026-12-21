@@ -69,6 +69,12 @@ versions follow [Semantic Versioning](https://semver.org/).
   in parallel, retries harness failures, runs only the candidate when asked, and keeps each run's session for
   reflection (`keep_sessions`; `Evolution.run_sessions`). `Benchmark.load` reads a verification back.
 
+### Changed
+
+- The `/reflect` skill lets the agent decide when to reflect, without being asked: also when it learns something new,
+  and, in a non-interactive run, before its final answer, which stays the answer to the task. A missing or different
+  `honed` skips the reflection instead of stopping the work. Run `honed setup` again to update an installed skill.
+
 ### Fixed
 
 - `honed.benchmark.decide` compares the rounded margin: a candidate exactly `min_delta` ahead (0.03 against 0.02) was

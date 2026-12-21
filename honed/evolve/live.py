@@ -37,7 +37,8 @@ PENDING = CACHE / "reflect"  # One file per begun reflection, until it is accept
 FILES = CACHE / "files"  # The release's files, as reflections cite them: one folder per revision.
 PREFACE = """You are reflecting on this session, in it: on the work since it started, or since your last reflection
 in it. The configuration you are judging is the one this session loaded — the project's instructions and skills you
-have in context — at revision {revision}. Treat the transcript as evidence; do not continue the task."""
+have in context — at revision {revision}. Treat the transcript as evidence; do not continue the task
+until the reflection is accepted."""
 
 
 @dataclass(frozen=True)
