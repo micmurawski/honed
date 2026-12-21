@@ -140,7 +140,8 @@ criterion or the grader's evidence, as in real use, where there is no rubric.
   compacted, and, when no user is there to say the work is done, before its final answer. It does not reflect on a
   trivial session, or when nothing happened since its last reflection.
 - The skill's steps say to recover from a mistake first and reflect then, and to reflect before the final answer: a
-  headless run's last message is its result (the Verifier saves it as `.verifier/answer.md`), so it must stay the answer.
+  headless run's last message is its result (the Verifier saves it as `.verifier/answer.md`), so it must stay the
+  answer.
 - Neither the task nor a hook asks for a reflection. A forced one invites filler, which the curator would take as
   evidence. A `Stop` hook that reminds the agent once is a fallback: opt-in, and an arm of its own if it is tried.
 - Every train run records its reflections and what triggered each. A run without one stays without one: no separate
@@ -150,15 +151,10 @@ criterion or the grader's evidence, as in real use, where there is no rubric.
   misses mean rewording the skill first, and only then trying the hook.
 - Its tokens are part of the train run's. Train runs are never scored against each other, so no decision depends on
   them; the cost report includes them.
-- **Reflection after grading** is a switch (R8), used by arm A2. The skill is left out of the episode; once the run
-  is graded, the Verifier installs it and resumes the session (`claude -p --resume <session id>`) with the criteria
-  passed and failed, the grader's evidence, and a request to run `/reflect`. Its tokens are counted apart, and the
-  run's grading does not change.
 - *Accept:* with a scripted harness, a train run that reflects leaves its reflections in the candidate's journal with
   the run's revision and their triggers, and one that does not is recorded as such. The run's saved answer is the
   task's answer, not the reflection's. Nothing about grading is in the agent's project or prompt. Dev, monitor and
-  test runs have no `reflect` skill. With the switch on, a graded run gets a second turn, and a harness without
-  resume is refused with a clear error.
+  test runs have no `reflect` skill.
 
 **R7. An experience step instead of reflecting on dev.** The benchmark recipe's round becomes: run the release on the
 round's train tasks, reflect in session (R6), curate one change, guard against quoting test, monitor or dev, gate on
@@ -170,7 +166,6 @@ dev.
 
 **R8. Arms.** The design choices are switches of the recipe, and an arm is a named set of them, recorded with every
 run.
-- When to reflect: inside the episode, without the score (default), or after grading, with it.
 - What feeds the curator: the reflections (default), none, or shuffled ones (placebo).
 - What the curator may change: anything (default), instructions only, or mechanisms only.
 - Candidates per round, and the gate (margin, significance).
@@ -200,21 +195,23 @@ setting the project up again.
 
 - **Splits:** train (about 1,080 tasks, 24 drawn fresh each round), monitor (48), dev (24, the gate only), test
   (100, once per arm at the end). Dev and test are the harness-optimization study's, so its numbers stay comparable.
-- **Arms:** A0 the seed (bare and LAB-parity), A1 honed in full (two seeds), A2 reflection after grading,
-  A3 the placebo curator, A4 a static expert prompt at the same spend, A5 the seed run again (noise and judge
-  drift). A1 against A0 is the claim; A2 against A1 is what knowing the score adds. Optionally today's recipe
-  that reflects on dev, to show the overfitting.
+- **Arms:** A0 the seed (bare and LAB-parity), A1 honed in full (two seeds), A2 the placebo curator, A3 a static
+  expert prompt at the same spend, A4 the seed run again (noise and judge drift). A1 against A0 shows a gain; A1
+  against A2 shows that it comes from experience. Optionally today's recipe that reflects on dev, to show the
+  overfitting.
 - **Measures:** the pooled criterion pass rate is primary; all-pass is reported but too sparse to decide on (0 to 5%
   on 100 tasks is five tasks). Test-100 × 1 run detects a gain of about 3 points; use 2 runs if about 2 is
   expected. Rounds: 10 to 12.
 - **Exploring safely:** try any number of arms on monitor and dev. Fix the arms to report before anything runs on
   test, and run each of them on test once.
 - **Cost:** a pilot (3 rounds, 6 train tasks, a dev sample) to calibrate, roughly $150–400. A minimal credible study
-  (A0, A1, A3, A4, one curve, one seed) roughly $4–8k; the full study $12–25k. Calibrate with the pilot before
+  (A0 to A3, one curve, one seed) roughly $4–8k; the full study $12–25k. Calibrate with the pilot before
   committing.
 
 ## Out of scope
 
+- Reflecting after grading, with the score. Real sessions have no score, and the claims do not need it. It is a
+  possible later experiment if the pilot shows that the agent misses its own mistakes.
 - Harnesses other than Claude Code for R6. Codex, Pi and OpenCode keep the separate reflector for now.
 - Vals' HLAB leaderboard: it scores a private task set honed cannot run.
 - Publishing runs to a shared store, and running arms on several machines.
@@ -224,7 +221,7 @@ setting the project up again.
 
 - The agent decides when to reflect, inside the episode, and does not know the score (R6). That is how honed is used,
   and it supports the stronger claim. The risk is a weak signal: on open-ended work the agent may not see that it
-  did badly. Reflecting after grading, with the score, is arm A2 and measures how much that costs.
+  did badly. The pilot's misses (R6) show how often that happens.
 - The test split, the dev split and their ids stay the study's.
 - The pooled criterion pass rate is the primary measure.
 - The judge for comparable numbers is LAB's: `claude-sonnet-4-6` at temperature 0 with LAB's prompt.
