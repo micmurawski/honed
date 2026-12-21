@@ -67,9 +67,10 @@ Checked on the `benchmarks` branch (PR #13) and harvey-labs at commit `38936c4`.
    candidates on the same dev runs (`verify`). What is learned from 24 cases is judged on those 24 cases.
 7. **Reflection is not the agent's own.** A separate reflector, started by the recipe, reviews the worst runs. The
    agent that did the work never reflects on it. In-session `/reflect` cannot work in a run today: the skill is not
-   installed in the run's project, `honed` is not in the image, nothing asks the agent to reflect, and
-   `honed reflect submit` writes to `~/.honed/learning.sqlite` inside the container's temporary home, which is
-   deleted.
+   installed in the run's project, `honed` is not in the image, the run's project is not a git repository (which
+   `honed reflect` requires), and `honed reflect submit` writes to `~/.honed/learning.sqlite` inside the container's
+   temporary home, which is deleted. The skill also waits for a user to say the work is done, and a headless run has
+   no user.
 8. **A round that is not promoted repeats itself.** The next round reflects on the same release runs again, and the
    curator does not see the change that lost.
 9. **1,127 of LAB's 1,251 tasks are unused.** They are in neither dev (24) nor test (100), across all 24 practice
@@ -123,29 +124,41 @@ per area), none the release has run before.
 - *Accept:* `honed benchmark split` can draw them; the splits are disjoint; two runs with the same seed and round
   draw the same tasks.
 
-**R6. The agent reflects on its own, inside the episode.** On a train run the agent has the `reflect` skill and uses
-it when its work is done, before anything is graded. It never sees a score, a criterion or the grader's evidence, as
-in real use, where there is no rubric.
+**R6. The agent reflects on its own, inside the episode.** On a train run the agent has the `reflect` skill from the
+start and decides itself when to use it, before anything is graded. It never sees a score, a
+criterion or the grader's evidence, as in real use, where there is no rubric.
 - The `reflect` skill is installed in the project of train runs only, beside the configuration and never as part of
   it. Dev, monitor and test runs do not have it, so reflecting never changes a run that is compared.
 - `honed` is in the sandbox image, at the version of the host.
-- `HONED_INDEX` points into the run's folder, so the reflection outlives the container.
-- The reflection judges the configuration the run used, by its revision, and is imported into the candidate's
-  journal.
-- Every train run records whether the agent reflected, and whether that was after its last change to a deliverable.
-  A run without a reflection stays without one: no separate reflector fills the gap.
-- The skill's own description is the trigger. If the pilot shows it fires on fewer than 90% of train runs, the train
-  task gains one neutral line ("When you have finished, reflect on this session"), recorded in the task contract (R1).
+- The run's project is made a git repository (`git init`) before the session starts.
+- `HONED_INDEX` points into the run's folder, so the reflections outlive the container.
+- A reflection judges the configuration the run used, by its revision, and is imported into the candidate's journal.
+  A run may leave several, each on the work since the last.
+- **The skill's description is the only trigger**, and it changes for every user of honed, not only here. The agent
+  does not wait to be asked. It reflects after recovering from a mistake or a wrong turn, when it learns or notices
+  something that would help future work, when a substantial piece of work is finished, before the context is
+  compacted, and, when no user is there to say the work is done, before its final answer. It does not reflect on a
+  trivial session, or when nothing happened since its last reflection.
+- The skill's steps say to recover from a mistake first and reflect then, and to reflect before the final answer: a
+  headless run's last message is its result (the Verifier saves it as `.verifier/answer.md`), so it must stay the answer.
+- Neither the task nor a hook asks for a reflection. A forced one invites filler, which the curator would take as
+  evidence. A `Stop` hook that reminds the agent once is a fallback: opt-in, and an arm of its own if it is tried.
+- Every train run records its reflections and what triggered each. A run without one stays without one: no separate
+  reflector fills the gap.
+- The pilot reports **misses** (runs that graded badly and have no reflection) and **usefulness** (whether the
+  reflections are specific enough to curate from). Grades serve this analysis only; the agent never sees them. Many
+  misses mean rewording the skill first, and only then trying the hook.
 - Its tokens are part of the train run's. Train runs are never scored against each other, so no decision depends on
   them; the cost report includes them.
 - **Reflection after grading** is a switch (R8), used by arm A2. The skill is left out of the episode; once the run
   is graded, the Verifier installs it and resumes the session (`claude -p --resume <session id>`) with the criteria
   passed and failed, the grader's evidence, and a request to run `/reflect`. Its tokens are counted apart, and the
   run's grading does not change.
-- *Accept:* with a scripted harness, a train run that reflects leaves its reflection in the candidate's journal with
-  the run's revision, and one that does not is recorded as such. Nothing about grading is in the agent's project or
-  prompt. Dev, monitor and test runs have no `reflect` skill. With the switch on, a graded run gets a second turn,
-  and a harness without resume is refused with a clear error.
+- *Accept:* with a scripted harness, a train run that reflects leaves its reflections in the candidate's journal with
+  the run's revision and their triggers, and one that does not is recorded as such. The run's saved answer is the
+  task's answer, not the reflection's. Nothing about grading is in the agent's project or prompt. Dev, monitor and
+  test runs have no `reflect` skill. With the switch on, a graded run gets a second turn, and a harness without
+  resume is refused with a clear error.
 
 **R7. An experience step instead of reflecting on dev.** The benchmark recipe's round becomes: run the release on the
 round's train tasks, reflect in session (R6), curate one change, guard against quoting test, monitor or dev, gate on
@@ -209,9 +222,9 @@ setting the project up again.
 
 ## Decisions
 
-- The agent reflects on its own, inside the episode, and does not know the score (R6). That is how honed is used, and
-  it supports the stronger claim. The risk is a weak signal: on open-ended work the agent may not see that it did
-  badly. Reflecting after grading, with the score, is arm A2 and measures how much that costs.
+- The agent decides when to reflect, inside the episode, and does not know the score (R6). That is how honed is used,
+  and it supports the stronger claim. The risk is a weak signal: on open-ended work the agent may not see that it
+  did badly. Reflecting after grading, with the score, is arm A2 and measures how much that costs.
 - The test split, the dev split and their ids stay the study's.
 - The pooled criterion pass rate is the primary measure.
 - The judge for comparable numbers is LAB's: `claude-sonnet-4-6` at temperature 0 with LAB's prompt.
