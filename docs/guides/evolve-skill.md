@@ -71,6 +71,17 @@ reuses them instead of reflecting again. It does this when the session is unchan
 configuration is the same revision, and the reflection prompt and schema are the same. Edit `prompts/reflect.md` and
 the sessions are reflected on afresh.
 
+## Reflecting during a session
+
+Setup also installs the `/reflect` skill, with which the session's own agent reflects while it has the whole session
+in context. The agent decides when, without being asked: after recovering from a mistake, when it learns something
+that would help future work, when a substantial piece of work is finished, and before the context is compacted. In a
+non-interactive run (`claude -p`) no user says the work is done, so it reflects before its final answer. You can also
+type `/reflect`. `/evolve` uses these reflections instead of reflecting on the same work again.
+
+The skill's description is a request, not a guarantee: an agent may still finish without reflecting. `/evolve` then
+reflects on that session itself.
+
 ## What a round costs
 
 Before it reflects, the recipe estimates the round (`evolution.estimate(sessions, RUNTIME)`) and logs it: how many
