@@ -10,7 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import cached_property
 from itertools import groupby
@@ -174,7 +174,7 @@ class EventSequence:
     """Selected events with common rendering, export, search, and matching behavior."""
 
     @property
-    def selected_events(self) -> tuple[Record, ...]:
+    def selected_events(self) -> tuple[Any, ...]:  # Records of a session or trajectory, Events of a thread.
         raise NotImplementedError
 
     def to_markdown(self) -> str:
@@ -448,6 +448,7 @@ class Session(EventSequence):
             for run_id, events in events_by_run.items()
         }
         children_by_run: dict[str, list[str]] = {}
+        all_parent_links: Iterable[tuple[str, str | None]]
         if self._archive is not None:
             index = read_only_index(self._archive)
             try:

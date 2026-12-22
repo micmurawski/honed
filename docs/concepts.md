@@ -945,6 +945,30 @@ committed to the candidate's `verifications.jsonl`, a **verification record**
 that names the revision verified and the sandbox it ran in; the report's
 **Lineage** places every candidate by it.
 
+### Setup record
+
+What a run was made with. Every learning and test run of an experiment records one. Its **key** is a hash of the
+fields that make another setup:
+
+- the configuration's content, without the version label;
+- the harness and its version, the model, the reasoning effort and the time limit;
+- the text around the task's instructions, the benchmark's source, the split's fingerprint and the runs per task;
+- the image and the [run protocol](#run-protocol).
+
+honed's version and the experiment's name are recorded too, but are not part of the key.
+
+Two values stand for a missing one. `null` says that the field does not apply, or is left to a default that another
+field pins; it equals only `null`. `"unknown"` says that the field applies, but honed cannot tell its value.
+
+**Comparing** two records gives the fields that differ, apart from those allowed to (by default the configuration);
+none means that the runs are comparable. A field that is `"unknown"` in either record equals nothing, so it is named
+as unknown. A run without a record is not comparable: "no setup recorded".
+
+### Run protocol
+
+The number that says how honed prepares and runs a task. It is raised by hand when honed changes that, so runs made
+before and after the change have different setups.
+
 ### In code
 
 | Concept | Python |
@@ -954,6 +978,8 @@ that names the revision verified and the sandbox it ran in; the report's
 | A run | `Runtime.task(project, prompt)` → `TaskRun` (`answer`, `usage`, `seconds`) |
 | Replay | `verification.replay(benchmark, evals, fix, grader, into=…)` → `Benchmark` of the runs after `fix` against the originals, graded again without running the agent |
 | Recording | `verification.record_verification(agent, verification_record(benchmark, …))` → a line of the workspace's `verifications.jsonl`, committed; `Verifier.verify` does it for a workspace's candidate |
+| Setup record | `verification.SetupRecord` (`key`, `to_dict()`, `from_dict(data)`); `verification.compare_setups(first, second, allow=("configuration",))` → the fields that differ |
+| Run protocol | `verification.RUN_PROTOCOL` |
 
 ### Benchmark suite
 

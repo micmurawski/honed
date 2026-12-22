@@ -33,7 +33,7 @@ from .session import Results, SearchHit, Session, query_events, read_only_index,
 if TYPE_CHECKING:
     from .query import QueryMatch
     from .reflections import Partition
-    from .threads import Thread
+    from .threads import Thread, ThreadFamily
 
 DEFAULT_INDEX = Path("~/.honed/learning.sqlite")
 INDEX_VARIABLE = "HONED_INDEX"
@@ -345,7 +345,7 @@ class Sessions:
             child_ids=tuple(row["id"] for row in children),
         )
 
-    def family(self, reference: str, *, exclude_root: bool = False):
+    def family(self, reference: str, *, exclude_root: bool = False) -> ThreadFamily:
         """Resolve a run/session reference to its linked thread family.
 
         The root thread is included by default. Child threads are included only
