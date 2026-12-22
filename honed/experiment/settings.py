@@ -6,9 +6,11 @@ its stored value, and one given with another value is refused. ``steps.jsonl`` l
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import random
+import tomllib
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
@@ -23,8 +25,10 @@ from honed.sessions.sessions import INDEX_VARIABLE
 
 SETTINGS = "experiment.json"
 STEPS = "steps.jsonl"
+LOCK = ".lock"
 BENCHMARK = Path("project/benchmarks/lab")  # In the example's folder.
 LEARNING_SPLIT = "dev"
+HARNESS = "claude"  # The only one the example, its image and its in-session reflection are made for.
 # What an option left out at the first start means. ``tasks``: the size of the split.
 DEFAULTS: dict[str, Any] = {"tasks": None, "evolve_every": 1, "seed": 0, "seed_config": "lab-parity", "timeout": 3600}
 
@@ -102,6 +106,8 @@ def _write(path: Path, text: str) -> None:
 
 def _of_runtime(runtime: Runtime) -> dict[str, str]:
     """The settings the runtime decides, each asked once: with Docker, the version takes a container."""
+    if runtime.harness != HARNESS:
+        raise ExperimentError(f"harness: {runtime.harness} given; an experiment runs only with Claude Code")
     image, version = runtime.sandbox.image_id(), runtime.version()
     if image is None:
         raise ExperimentError("image: the runtime has none; an experiment runs its tasks in a sandbox with an image")
@@ -113,7 +119,8 @@ def _of_runtime(runtime: Runtime) -> dict[str, str]:
 
 
 def check_runtime(runtime: Runtime) -> None:
-    """Refuse a runtime whose image or harness version is not known: its runs could not be compared."""
+    """Refuse a harness other than Claude Code, and an image or harness version that is not known: such runs could not
+    be compared."""
     _of_runtime(runtime)
 
 
@@ -163,6 +170,33 @@ def _check_same(settings: Settings, options: Mapping[str, Any], found: Mapping[s
                               f"{settings.honed} and keeps the settings of its first start")
 
 
+def _check_outside_honed(folder: Path) -> None:
+    """Refuse a folder inside a git checkout of honed, where the benchmark's texts could be committed by accident."""
+    for parent in (folder, *folder.parents):
+        project = parent / "pyproject.toml"
+        # In a worktree ``.git`` is a file.
+        if not ((parent / ".git").exists() and (parent / "honed").is_dir() and project.is_file()):
+            continue
+        if tomllib.loads(project.read_text(encoding="utf-8")).get("project", {}).get("name") == "honed":
+            raise ExperimentError(f"{folder} is inside honed's own repository ({parent}), where the benchmark's texts "
+                                  "could be committed by accident: choose a folder outside it")
+
+
+@contextmanager
+def _locked(folder: Path) -> Iterator[None]:
+    """Hold the folder's lock, or refuse when another command holds it. A command that ends in any way frees it."""
+    folder.mkdir(parents=True, exist_ok=True)
+    with (folder / LOCK).open("w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ExperimentError(f"another command is working on {folder}") from None
+        try:
+            yield
+        finally:
+            fcntl.flock(lock, fcntl.LOCK_UN)
+
+
 @contextmanager
 def _using_index(index: Path) -> Iterator[None]:
     """Make ``index`` this process's session index, so the user's own is never opened."""
@@ -185,9 +219,11 @@ def open_experiment(folder: Path, *, example: Path, runtime: Runtime, given: Map
     ``given`` holds the options of the command: ``model``, ``arm`` (the experiment's name, by default the folder's)
     and those in ``DEFAULTS``; one that is missing or ``None`` was left out. With ``create``, a folder without an
     experiment gets one, whose settings are written once everything is checked. While the experiment is open, its
-    session index is this process's.
+    session index is this process's, and no other command can open it. A folder inside honed's own repository is
+    refused.
     """
     folder = Path(folder).resolve()
+    _check_outside_honed(folder)
     path = folder / SETTINGS
     if not create and not path.is_file():
         raise ExperimentError(f"no experiment in {folder}")
@@ -196,13 +232,15 @@ def open_experiment(folder: Path, *, example: Path, runtime: Runtime, given: Map
         raise ExperimentError(f"no such setting: {', '.join(unknown)}")
     suite = Suite.load(Path(example) / BENCHMARK)
     found = {**_of_runtime(runtime), **_of_suite(suite)}
-    if path.is_file():
-        settings = Settings(**json.loads(path.read_text(encoding="utf-8")))
-        _check_same(settings, options, found)
-    else:
-        settings = _first_settings(folder, suite, options, found)
-        folder.mkdir(parents=True, exist_ok=True)
-        _write(path, json.dumps(asdict(settings), indent=2) + "\n")
-    experiment = Experiment(folder, settings, suite)
-    with _using_index(experiment.index):
-        yield experiment
+    if not path.is_file():
+        _first_settings(folder, suite, options, found)  # Refuses what cannot start before the folder is made.
+    with _locked(folder):
+        if path.is_file():  # Looked up again: another command may have started the experiment meanwhile.
+            settings = Settings(**json.loads(path.read_text(encoding="utf-8")))
+            _check_same(settings, options, found)
+        else:
+            settings = _first_settings(folder, suite, options, found)
+            _write(path, json.dumps(asdict(settings), indent=2) + "\n")
+        experiment = Experiment(folder, settings, suite)
+        with _using_index(experiment.index):
+            yield experiment

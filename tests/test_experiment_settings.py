@@ -5,6 +5,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 from importlib import metadata
 from pathlib import Path
 
@@ -147,11 +148,65 @@ def test_a_runtime_honed_can_tell_is_accepted():
         check_runtime(Agent("unknown"))
 
 
+def test_a_harness_other_than_claude_code_is_refused_by_name(tmp_path):
+    codex = Agent("unknown")
+    codex.harness = "codex"
+    with pytest.raises(ExperimentError, match=r"\bcodex\b.*Claude Code"):
+        check_runtime(codex)
+    with pytest.raises(ExperimentError, match=r"\bcodex\b.*Claude Code"):
+        start(tmp_path / "trial", codex, model=MODEL)
+    assert not (tmp_path / "trial").exists()
+
+
 def test_a_folder_without_an_experiment_is_refused_unless_it_may_be_created(tmp_path):
     with (pytest.raises(ExperimentError, match="no experiment"),
           open_experiment(tmp_path / "trial", example=EXAMPLE, runtime=Agent())):
         pass
     assert not (tmp_path / "trial").exists()
+
+
+def test_a_second_command_on_the_folder_is_refused_while_one_works_on_it(tmp_path):
+    trial = tmp_path / "trial"
+    with open_experiment(trial, example=EXAMPLE, runtime=Agent(), given={"model": MODEL}, create=True) as experiment:
+        assert (trial / ".lock").is_file()
+        with pytest.raises(ExperimentError, match="another command is working on"):
+            start(trial)
+        with pytest.raises(ExperimentError, match="another command is working on"):  # Still held after a refusal.
+            start(trial, seed=9)
+        assert start(tmp_path / "other", model=MODEL).name == "other"
+        assert default_index() == experiment.index
+    assert start(trial) == experiment.settings
+    with pytest.raises(KeyError), open_experiment(trial, example=EXAMPLE, runtime=Agent()):
+        raise KeyError("stopped")
+    assert start(trial) == experiment.settings
+
+
+def checkout(folder, name="honed"):
+    """A git checkout of a project with a ``honed`` folder."""
+    (folder / "honed").mkdir(parents=True)
+    (folder / "pyproject.toml").write_text(f'[project]\nname = "{name}"\n')
+    subprocess.run(["git", "init", "-q", str(folder)], check=True)
+    return folder
+
+
+def test_a_folder_inside_honeds_repository_is_refused_before_anything_is_written(tmp_path):
+    repository = checkout(tmp_path / "source")
+    (tmp_path / "link").symlink_to(repository)
+    for folder in (repository, repository / "examples" / "trial", tmp_path / "link" / "trial"):
+        with pytest.raises(ExperimentError, match="honed's own repository"):
+            start(folder, model=MODEL)
+    assert sorted(path.name for path in repository.iterdir()) == [".git", "honed", "pyproject.toml"]
+
+
+@pytest.mark.skipif(not (EXAMPLE.parents[1] / ".git").exists(), reason="the tests run outside a git checkout")
+def test_a_folder_inside_this_checkout_is_refused():
+    with pytest.raises(ExperimentError, match="honed's own repository"):
+        start(EXAMPLE / "trial", model=MODEL)
+    assert not (EXAMPLE / "trial").exists()
+
+
+def test_a_folder_in_another_projects_repository_is_accepted(tmp_path):
+    assert start(checkout(tmp_path / "other", name="other") / "trial", model=MODEL).name == "trial"
 
 
 @pytest.mark.parametrize("own", [True, False])

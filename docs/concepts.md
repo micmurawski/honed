@@ -1038,7 +1038,12 @@ change afterwards. An option left out later keeps its stored value. One given wi
 named, and so is another image, harness version or benchmark. honed's version is only recorded.
 
 An experiment runs its tasks in a sandbox with an image. A runtime whose image or harness version is `"unknown"` is
-refused, because its runs could not be compared.
+refused, because its runs could not be compared. So is a harness other than Claude Code, for which the example, its
+image and its in-session reflection are made.
+
+One command at a time works on an experiment folder: it holds the folder's lock (`.lock`), and a second one is
+refused. A folder inside honed's own repository is refused too, so the benchmark's texts cannot be committed there by
+accident.
 
 The folder also holds the project, the runs, the finished steps (`steps.jsonl`), and a session index of its own.
 honed uses that index while it works on the experiment, never the user's.
