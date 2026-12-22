@@ -1111,6 +1111,12 @@ run is **set aside** (its folder `episode-NN` is renamed `episode-NN.aside-K`), 
 the beginning with the same version. A run that was set aside is kept but never counted, and its reflections are not
 imported.
 
+An evolution that failed or reached a usage limit stops learning too, and names the group. The same command runs it
+again from the reflections already kept, without a new session. If it stopped with its proposal open or its release
+unfinished, learning first asks you to finish or drop it by hand, with `honed evolve apply` or `honed evolve discard`
+in the experiment's project. The next call then records the version you applied, or that the proposal was discarded,
+and does not curate the group again. An evolution that is recorded never runs again.
+
 No score is involved: learning grades nothing and needs no judges' keys. After the last episode the configuration is
 **frozen**: learning again says that it is finished, gives the counts, and changes nothing.
 
