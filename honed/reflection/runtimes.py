@@ -215,8 +215,9 @@ def _exec(sandbox: Sandbox, command: list[str], *, room: Room, timeout: float, s
         raise ReflectionError("sandbox", str(exc)) from exc
     name = run_name()
     wrapped = sandbox.wrap(command, room, env=env_overrides or {}, name=name)
+    client = {"env_overrides": dict(sandbox.client_env())} if sandbox.client_env() else {}
     try:
-        return _run(wrapped, cwd=room.workspace, timeout=timeout, stdin=stdin)
+        return _run(wrapped, cwd=room.workspace, timeout=timeout, stdin=stdin, **client)
     except ReflectionError as exc:
         if exc.code == "timeout":
             sandbox.stop(name)  # Killing the docker client leaves its container running.

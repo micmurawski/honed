@@ -65,6 +65,11 @@ class Sandbox(ABC):
     def prepare_home(self, home: Path) -> None:
         """Fill a new home directory (credentials, harness settings) before its first run."""
 
+    def client_env(self) -> Mapping[str, str]:
+        """Variables the wrapping command runs with: values ``wrap`` names but keeps off the command line, where any
+        user of this machine could read them."""
+        return {}
+
     @abstractmethod
     def wrap(self, command: Sequence[str], room: Room, *, env: Mapping[str, str], name: str) -> list[str]:
         """The command that runs ``command`` in ``room`` with the variables ``env``, under ``name``."""
@@ -126,11 +131,11 @@ class Docker(Sandbox):
         return f"docker:{self.image}" + ("" if self.network == "bridge" else f" network={self.network}")
 
     def check(self) -> None:
-        if self.image in _CHECKED:
-            return
         for path in (self.env_file, self.home, *self.read_only):
             if path is not None and not Path(path).expanduser().exists():
                 raise SandboxError(f"Docker: {path} does not exist")
+        if self.image in _CHECKED:
+            return
         if shutil.which("docker") is None:
             raise SandboxError("Docker: the docker command is not on PATH")
         # Start it: `docker image inspect` can miss images that `docker run` finds. 125 means Docker itself failed.
@@ -161,6 +166,8 @@ class Docker(Sandbox):
             args.append(f"--cpus={self.cpus}")
         workspace = room.workspace.resolve()
         args.append(_mount(workspace, read_only=not room.writable))
+        if room.writable and (workspace / ".git").exists():  # honed commits there afterwards, on this machine.
+            args.append(_mount(workspace / ".git", read_only=True))
         if room.home is not None:
             args.append(_mount(room.home.resolve(), read_only=False))
         shown = {workspace, *([room.home.resolve()] if room.home is not None else [])}
@@ -170,11 +177,16 @@ class Docker(Sandbox):
                 args.append(_mount(path, read_only=True))
         home = {"HOME": str(room.home.resolve())} if room.home is not None else {}
         variables = {**home, "TERM": "dumb", **self.env, **env}
-        args += [f"--env={key}={value}" for key, value in variables.items()]
+        # The values of ``env=`` (credentials) come from the docker client's environment: see ``client_env``.
+        args += [f"--env={key}" if key in self.env and key not in env else f"--env={key}={value}"
+                 for key, value in variables.items()]
         if self.env_file is not None:
             args.append(f"--env-file={Path(self.env_file).expanduser().resolve()}")
         cwd = (room.cwd or workspace).resolve()
         return [*args, f"--workdir={cwd}", *self.extra_args, self.image, *command]
+
+    def client_env(self) -> Mapping[str, str]:
+        return dict(self.env)
 
     def stop(self, name: str) -> None:
         subprocess.run(["docker", "rm", "--force", name], capture_output=True, timeout=60, check=False)

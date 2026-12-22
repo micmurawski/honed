@@ -17,6 +17,7 @@ from honed.reflection.mcp import ToolSpec, serve
 from honed.reflection.runtimes import ClaudeRuntime, CodexRuntime, ToolEndpoint
 from honed.sandbox import Docker, Host, Room, SandboxError, home_for
 from honed.sessions import InstalledSession
+from honed.verification.grading import run_in_sandbox
 
 from .sessions.test_round_trip import SESSION
 from .test_reflection import GOOD, SCHEMA, Scripted, answer
@@ -27,7 +28,9 @@ def mounts(command):
 
 
 def variables(command):
-    return dict(part.removeprefix("--env=").split("=", 1) for part in command if part.startswith("--env="))
+    """The container's variables; ``None`` for one only named, whose value comes from the docker client."""
+    parts = [part.removeprefix("--env=").partition("=") for part in command if part.startswith("--env=")]
+    return {name: value if equals else None for name, equals, value in parts}
 
 
 @pytest.fixture
@@ -61,7 +64,7 @@ def test_docker_shows_the_workspace_read_only_unless_it_edits_and_keeps_the_home
     assert mounts(command) == [f"type=bind,src={workspace},dst={workspace},readonly",
                                f"type=bind,src={home},dst={home}",
                                f"type=bind,src={notes},dst={notes},readonly"]  # Nothing shown twice.
-    assert variables(command) == {"HOME": str(home), "TERM": "dumb", "LANG": "C.UTF-8", "OPENCODE_CONFIG": "/x.json"}
+    assert variables(command) == {"HOME": str(home), "TERM": "dumb", "LANG": None, "OPENCODE_CONFIG": "/x.json"}
     assert "PATH" not in variables(command)  # This machine's environment stays out.
     assert f"--workdir={workspace}" in command and "--name=honed-1" in command and "--cap-drop=ALL" in command
     assert "--add-host=host.docker.internal:host-gateway" in command and docker.tool_host == "host.docker.internal"
@@ -83,6 +86,44 @@ def test_docker_options(tmp_path):
         Docker("img", env_file=tmp_path / "missing.env").check()
 
 
+def test_a_sandboxed_workspace_keeps_its_git_folder_read_only(docker, tmp_path):
+    (tmp_path / ".git").mkdir()  # honed commits there on this machine afterwards: its hooks and config must not change.
+    command = docker.wrap(["x"], Room(tmp_path, writable=True), env={}, name="n")
+    assert mounts(command) == [f"type=bind,src={tmp_path},dst={tmp_path}",
+                               f"type=bind,src={tmp_path / '.git'},dst={tmp_path / '.git'},readonly"]
+
+
+def test_credentials_given_as_variables_stay_off_the_command_line(docker, calls, tmp_path):
+    sandbox = Docker("honed-agent", env={"ANTHROPIC_API_KEY": "secret"})
+    command = sandbox.wrap(["claude"], Room(tmp_path), env={}, name="n")
+    assert "--env=ANTHROPIC_API_KEY" in command and not any("secret" in part for part in command)
+    with CodexRuntime(sandbox=sandbox).conversation(tmp_path, ToolEndpoint("http://127.0.0.1:1/m")) as talk:
+        talk.send("Review")
+    assert calls[0]["env"] == {"ANTHROPIC_API_KEY": "secret"}  # The docker client passes the value on.
+
+
+def test_a_grading_script_gets_the_variables_too(monkeypatch, tmp_path):
+    seen = []
+    monkeypatch.setattr(Docker, "check", lambda self: None)
+    monkeypatch.setattr("honed.verification.grading.subprocess.run", lambda command, **kwargs: seen.append(
+        (command, kwargs)) or subprocess.CompletedProcess(command, 0, "", ""))
+    run_in_sandbox(["true"], tmp_path, Docker("img", env={"TOKEN": "secret"}))
+    command, kwargs = seen[0]
+    assert "--env=TOKEN" in command and kwargs["env"]["TOKEN"] == "secret"
+
+
+def test_every_docker_sandbox_checks_its_own_files(monkeypatch, tmp_path):
+    runs = []
+    monkeypatch.setattr("honed.sandbox.shutil.which", lambda name: "/usr/bin/docker")
+    monkeypatch.setattr("honed.sandbox.subprocess.run",
+                        lambda command, **kwargs: runs.append(command) or subprocess.CompletedProcess(command, 0))
+    Docker("cached-img").check()
+    with pytest.raises(SandboxError, match="does not exist"):
+        Docker("cached-img", env_file=tmp_path / "missing.env").check()
+    Docker("cached-img").check()
+    assert len(runs) == 1  # Only starting the image is done once.
+
+
 def test_a_home_is_made_for_a_sandboxed_conversation_and_filled_from_the_template(docker, tmp_path):
     template = tmp_path / "template"
     (template / ".codex").mkdir(parents=True)
@@ -102,7 +143,7 @@ def test_a_sandboxed_codex_turn_runs_in_docker_and_reaches_the_tool_server_by_it
     assert command[0] == "docker" and command[command.index("honed-agent") + 1:][:4] == ["codex", "exec", "-", "--json"]
     assert 'mcp_servers.honed.url="http://host.docker.internal:4000/s/mcp"' in command
     assert f"type=bind,src={tmp_path},dst={tmp_path},readonly" in mounts(command)
-    assert calls[0]["env"] is None  # Variables go into the container, not to the docker client.
+    assert calls[0]["env"] == {"LANG": "C.UTF-8"}  # Only the values of env=; the rest go into the container.
     home = Path(variables(command)["HOME"])
     assert not home.exists()  # The conversation's own home is gone with it.
     with CodexRuntime(sandbox=docker).conversation(tmp_path, ToolEndpoint("http://127.0.0.1:1/m"), edit=True) as talk:
@@ -165,27 +206,29 @@ def test_claude_continues_a_handed_off_session_in_its_recorded_folder_shown_read
 class Sandboxed(Scripted):
     """A scripted runtime that says it is sandboxed, and records the home it is given."""
 
-    def __init__(self, *turns):
-        super().__init__(*turns)
+    def __init__(self, *turns, harness="codex"):
+        super().__init__(*turns, harness=harness)
         self.sandbox = Docker("img")
         self.home = None
-        self.installed_in_home = None
+        self.installed_at = None
 
     @contextmanager
     def conversation(self, workspace, tool, *, fork=None, home=None):
         self.home = home
-        # Where the harness, with ``home`` as its HOME, looks for it: its own folder there.
-        self.installed_in_home = fork is not None and home is not None and Path(fork.path).is_relative_to(
-            Path(home) / {"claude": ".claude", "codex": ".codex"}[self.harness])
+        self.installed_at = Path(fork.path).relative_to(home).parts[:2] if fork is not None and home else None
         with super().conversation(workspace, tool, fork=fork) as talk:
             yield talk
 
 
-def test_a_sandboxed_handoff_installs_the_session_in_the_sandboxes_own_home(agent):
-    runtime = Sandboxed(answer(GOOD))
-    reflection = Reflector(runtime=runtime).handoff("Review.", SESSION.trajectories[0], agent, SCHEMA)
+@pytest.mark.parametrize(("harness", "store"), [("codex", (".codex", "sessions")), ("claude", (".claude", "projects"))])
+def test_a_sandboxed_handoff_installs_the_session_where_the_harness_looks_in_its_own_home(agent, tmp_path, harness,
+                                                                                          store):
+    runtime = Sandboxed(answer(GOOD), harness=harness)
+    user_store = tmp_path / "store"  # ``home`` names the harness's store on this machine, never the sandbox's home.
+    reflection = Reflector(runtime=runtime, home=user_store).handoff("Review.", SESSION.trajectories[0], agent, SCHEMA)
     assert reflection.evidence["handoff"] == runtime.fork.session_id
-    assert runtime.installed_in_home and not runtime.home.exists()  # A home of its own, removed afterwards.
+    assert runtime.installed_at == store and not runtime.home.exists()  # A home of its own, removed afterwards.
+    assert not user_store.exists()
 
 
 def test_the_sandbox_is_given_to_the_runtime_once():

@@ -6,6 +6,7 @@ evidence; the grader fixes it and submits again, in the same turn — the valida
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 from abc import abstractmethod
@@ -148,7 +149,7 @@ def run_in_sandbox(command: list[str], project: Path, sandbox: Sandbox, *, timeo
             wrapped = sandbox.wrap(command, Room(project, writable=writable, home=home), env={}, name=name)
             try:
                 return subprocess.run(wrapped, cwd=project, capture_output=True, text=True, timeout=timeout,
-                                      check=False)
+                                      check=False, env={**os.environ, **sandbox.client_env()})
             except subprocess.TimeoutExpired:
                 sandbox.stop(name)
                 return None

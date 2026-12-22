@@ -28,7 +28,7 @@ from honed.resources.reflection import ReflectionItem, ReflectionSchema
 from honed.roles import Role
 from honed.sandbox import Sandbox
 from honed.sessions.events import records
-from honed.sessions.install import InstalledSession, store_home
+from honed.sessions.install import InstalledSession, home_in
 from honed.sessions.redact import Redaction, summary
 from honed.sessions.session import EventSequence, Session
 from honed.sessions.threads import Thread
@@ -276,8 +276,9 @@ class Reflector(BaseReflector):
     ):
         """``timeout`` bounds each of the reflector's turns, in seconds. ``redaction`` is what is taken out of the
         evidence before the reflector reads it (default: ``Redaction()``; ``Redaction.off()`` keeps everything).
-        ``sandbox`` is where the harness runs (default: on this machine; see ``honed.sandbox``); with ``home``, a
-        sandboxed harness keeps its sessions there."""
+        ``sandbox`` is where the harness runs (default: on this machine; see ``honed.sandbox``). ``home`` is the
+        harness's home on this machine, where a handed-off session is installed; a sandboxed harness gets a home of its
+        own instead."""
         if runtime is None:
             if harness not in RUNTIMES:
                 raise ValueError(f"no reflector runtime for {harness!r}; available: {', '.join(RUNTIMES)}")
@@ -363,12 +364,11 @@ class Reflector(BaseReflector):
             raise ReflectionError("capability", f"{self.harness} cannot continue a session; use reflect()")
         sandbox = getattr(self.runtime, "sandbox", None)
         isolated = sandbox is not None and sandbox.isolated
-        # A sandboxed harness sees only its own home, so the copy goes there: a new one, unless ``home`` names it.
-        own_home = tempfile.TemporaryDirectory(prefix="honed-home-") if isolated and self.home is None else None
+        # A sandboxed harness sees only a new home of its own, so the copy goes where the harness looks in it.
+        own_home = tempfile.TemporaryDirectory(prefix="honed-home-") if isolated else None
         with own_home or nullcontext():
-            home = Path(own_home.name) if own_home else Path(self.home) if self.home is not None else None
-            # ``home`` is the sandboxed harness's HOME; it looks for its sessions in its own folder there.
-            store = store_home(self.harness, home) if isolated and home is not None else home
+            home = Path(own_home.name) if own_home else None
+            store = home_in(home, self.harness) if home is not None else self.home
             installed = history.install(self.harness, home=store, overwrite=True, strict=False)
             try:
                 counts = self.redaction.file(installed.path)
