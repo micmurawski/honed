@@ -15,7 +15,7 @@ from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from honed.benchmark import Suite
 from honed.evolve.setup import WORKSPACE, honed_version
@@ -25,6 +25,9 @@ from honed.resources import AgentConfig
 from honed.resources.git import _git, agent_at
 from honed.sandbox import UNKNOWN
 from honed.sessions.sessions import INDEX_VARIABLE
+
+if TYPE_CHECKING:
+    from .learn import Episode
 
 SETTINGS = "experiment.json"
 STEPS = "steps.jsonl"
@@ -109,6 +112,12 @@ class Experiment:
             return []
         return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
 
+    def episodes(self) -> list[Episode]:
+        """The episodes whose session is finished, in order."""
+        from .learn import read_episodes
+
+        return read_episodes(self)
+
     def finish_step(self, step: dict[str, Any]) -> None:
         """Record ``step`` as finished: call it only when the step's results are on disk."""
         path = self.folder / STEPS
@@ -121,6 +130,12 @@ def _write(path: Path, text: str) -> None:
     partial = path.with_name(path.name + ".partial")
     partial.write_text(text, encoding="utf-8")
     partial.replace(path)
+
+
+def stored_settings(folder: Path) -> Settings | None:
+    """The settings of the experiment in ``folder``, or None when it has none yet."""
+    path = Path(folder) / SETTINGS
+    return Settings(**json.loads(path.read_text(encoding="utf-8"))) if path.is_file() else None
 
 
 def _of_runtime(runtime: Runtime) -> dict[str, str]:
@@ -262,8 +277,8 @@ def open_experiment(folder: Path, *, example: Path, runtime: Runtime, given: Map
                                   "another folder")
         first = first_version(chosen.seed_config, suite, example)
     with _locked(folder):
-        if path.is_file():  # Looked up again: another command may have started the experiment meanwhile.
-            settings = Settings(**json.loads(path.read_text(encoding="utf-8")))
+        settings = stored_settings(folder)  # Another command may have started the experiment meanwhile.
+        if settings is not None:
             _check_same(settings, options, found)
             first = None  # That command's starting configuration may be another.
         else:

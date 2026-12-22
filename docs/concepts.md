@@ -1075,11 +1075,31 @@ text of the test split, then released and installed at once. The group's **outco
 | Learning run | `experiment.session.run_session(experiment, episode, task, runtime)` → `Session` (`run`, `folder`, `failed`: the markers of failed reflections) |
 | Import into the experiment's index | `experiment.session.import_session(experiment, session, used)` → `EpisodeReflection`s (`id`, `trigger`, `revision`, `judged`: `"this"` version or `"other"` content); `experiment.session.curatable(experiment, ids)` → the `Reflection`s among them that judged the installed version |
 | A group's evolution | `experiment.evolution.evolve_group(experiment, group, reflections, curator)` → `Outcome` (`kind`, `version`, `reason`, `leaks`); `experiment.evolution.read_outcome(experiment, group)` → the recorded one, or `None` |
-| Experiment | `experiment.settings.open_experiment(folder, example=…, runtime=…, given={}, create=False)` → a context manager giving an `Experiment` (`settings`, `suite`, `project`, `index`, `learning`, `tests`, `steps()`, `finish_step(step)`) |
+| Experiment | `experiment.settings.open_experiment(folder, example=…, runtime=…, given={}, create=False)` → a context manager giving an `Experiment` (`settings`, `suite`, `project`, `index`, `learning`, `tests`, `steps()`, `finish_step(step)`, `episodes()`) |
 | Starting configuration | `experiment.project.starting_configuration(name, suite, example)` → `AgentConfig` |
 | First version, installed version | `Experiment.first()`, `Experiment.release()` → `AgentConfig`; after learning, the installed version is the last one |
 | Runtime check | `experiment.settings.check_runtime(runtime)`, which raises `ExperimentError` |
 | Order of tasks | `experiment.settings.drawn_order(suite, split, seed)` → ids |
+
+### Episode
+
+One task of an [experiment](#experiment)'s learning: a new session that works on it with the installed version, its
+import into the experiment's index, and, when its group is complete, the group's evolution. A group is complete after
+`evolve_every` episodes (by default 1), or after the last one. The next episode uses the version the evolution
+released.
+
+An episode records its task, the version it used, how its session ended, its reflections with their triggers, and the
+version made, or why there is none: no reflection, the curator's reason, what a change that was thrown away quotes, or
+that its group evolves after a later episode. A session that failed, or left a failed reflection, is not an episode:
+learning stops there.
+
+No score is involved: learning grades nothing and needs no judges' keys. After the last episode the configuration is
+**frozen**: learning again says that it is finished, gives the counts, and changes nothing.
+
+| Concept | Python |
+| --- | --- |
+| Learning | `experiment.learn.learn(folder, example=…, model=…)` → `Learned` (`finished`, `episodes`, `versions`: those made, without the first version) |
+| Episode | `Experiment.episodes()` → `Episode`s (`number`, `task`, `used`, `result`, `reflections`, `made`, `reason`) |
 
 ### Starting configuration
 
@@ -1134,7 +1154,8 @@ Evolving a project's configuration for one harness from that harness's sessions 
 - **Runtime**: the harness that runs a round's reflections and curation, and its verification when the recipe has
   `EVALS`.
 - **Round**: drift, then the recipe, then a **proposal**: a new version on `proposal/<version>`, not
-  installed until it is **applied**. An **amendment** is a person's commit to an open proposal.
+  installed until it is **applied**. An **amendment** is a person's commit to an open proposal. An
+  [experiment](#experiment) applies its round's proposal at once, without a person.
 - **Sourced reflection**: a reflection made already (in the session by `/reflect`, or by an earlier round, a stopped
   or discarded one included) that a round takes instead of paying again: same revision, and the same question (the
   same prompt text and schema, `evidence["asked"]`, or the same prompt `name@version` and schema). The session index

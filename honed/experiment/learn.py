@@ -1,0 +1,149 @@
+"""Learning: one episode per task, in the drawn order, and an evolution after every ``evolve_every`` of them. No score
+is involved: nothing here grades a run."""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Callable
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+from honed.curation import BaseCurator, Curator
+from honed.reflection.runtimes import ClaudeRuntime, Runtime
+from honed.sandbox import Docker
+
+from .evolution import evolve_group
+from .session import EpisodeReflection, import_session, run_session
+from .settings import (
+    DEFAULTS,
+    HARNESS,
+    LEARNING_SPLIT,
+    Experiment,
+    ExperimentError,
+    drawn_order,
+    open_experiment,
+    stored_settings,
+)
+
+FINISHED = "finished"  # A session's result.
+
+
+@dataclass(frozen=True)
+class Episode:
+    """A task, the session that worked on it, and the evolution that followed."""
+
+    number: int  # From 1.
+    task: str
+    used: str  # The version installed in the session's project.
+    result: str  # How the session ended.
+    reflections: tuple[EpisodeReflection, ...]
+    made: str | None  # The version its group's evolution released, on the group's last episode.
+    reason: str | None  # Why it made none. None too while the evolution is still to come.
+
+
+@dataclass(frozen=True)
+class Learned:
+    """What learning came to."""
+
+    finished: bool
+    episodes: list[Episode]
+    versions: list[str]  # The versions made, oldest first, without the starting one.
+
+
+def _group(experiment: Experiment, episode: int) -> tuple[int, int]:
+    """The group ``episode`` is in, and that group's last episode."""
+    every = experiment.settings.evolve_every
+    group = (episode - 1) // every + 1
+    return group, min(group * every, experiment.settings.tasks)
+
+
+def read_episodes(experiment: Experiment) -> list[Episode]:
+    """The episodes whose session is finished, from the experiment's steps."""
+    steps = experiment.steps()
+    evolutions = {step["group"]: step for step in steps if step["step"] == "evolution"}
+    episodes = []
+    for step in steps:
+        if step["step"] != "session":
+            continue
+        number = step["episode"]
+        group, last = _group(experiment, number)
+        if number == last:
+            evolution = evolutions.get(group, {})
+            made, reason = evolution.get("made"), evolution.get("reason")
+        else:
+            made, reason = None, f"its group evolves after episode {last}"
+        reflections = tuple(EpisodeReflection(**found) for found in step["reflections"])
+        episodes.append(Episode(number, step["task"], step["used"], step["result"], reflections, made, reason))
+    return episodes
+
+
+def learned(experiment: Experiment) -> Learned:
+    """What learning has come to so far. It is finished once the last group's evolution is."""
+    evolutions = [step for step in experiment.steps() if step["step"] == "evolution"]
+    last, _ = _group(experiment, experiment.settings.tasks)
+    return Learned(any(step["group"] == last for step in evolutions), experiment.episodes(),
+                   [step["made"] for step in evolutions if step["made"] is not None])
+
+
+def _session(experiment: Experiment, number: int, task: str, runtime: Runtime, echo: Callable[[str], None]) -> None:
+    used = experiment.release()
+    echo(f"episode {number}/{experiment.settings.tasks}: {task}, with version {used.version}")
+    session = run_session(experiment, number, task, runtime)
+    if session.run.error is not None or session.failed:  # Never counted as an episode.
+        why = session.run.error or f"reflection begun and never accepted: {', '.join(session.failed)}"
+        raise ExperimentError(f"session of episode {number} ({task}): {why}")
+    reflections = import_session(experiment, session, used)
+    echo(f"  {len(reflections) or 'no'} reflection{'' if len(reflections) == 1 else 's'}")
+    experiment.finish_step({"step": "session", "episode": number, "task": task, "used": used.version,
+                            "result": FINISHED, "reflections": [asdict(found) for found in reflections]})
+
+
+def _evolution(experiment: Experiment, group: int, curator: BaseCurator, echo: Callable[[str], None]) -> None:
+    ids = [found.id for episode in experiment.episodes() if _group(experiment, episode.number)[0] == group
+           for found in episode.reflections]
+    outcome = evolve_group(experiment, group, ids, curator)
+    echo(f"  released version {outcome.version}" if outcome.version else f"  no new version: {outcome.reason}")
+    experiment.finish_step({"step": "evolution", "group": group, "made": outcome.version, "reason": outcome.reason})
+
+
+def _sandbox() -> Docker:
+    return Docker(os.environ.get("HONED_BENCHMARK_IMAGE", "honed-legal"),
+                  env_file=os.environ.get("HONED_BENCHMARK_ENV", "~/.config/honed/claude.env"))
+
+
+def learn(folder: Path, *, example: Path, model: str | None = None, tasks: int | None = None,
+          evolve_every: int | None = None, seed: int | None = None, seed_config: str | None = None,
+          timeout: float | None = None, arm: str | None = None, runtime: Runtime | None = None,
+          curator: BaseCurator | None = None, echo: Callable[[str], None] = print) -> Learned:
+    """Learn in the experiment in ``folder``, made if there is none, on the benchmark in ``example``: a new session for
+    each task, with the installed version, and after each group of episodes an evolution, whose version the next
+    session uses. After the last episode the configuration is frozen: called again, it changes nothing.
+
+    An option left out has its stored value, or at the first start its default (``settings.DEFAULTS``). By default
+    Claude Code works on the tasks and curates, with ``model``, in the image ``HONED_BENCHMARK_IMAGE`` with the
+    credentials in ``HONED_BENCHMARK_ENV``. ``echo`` is given the progress, line by line."""
+    sandbox = _sandbox()
+    if runtime is None:
+        stored = stored_settings(folder)
+        runtime = ClaudeRuntime(model=model or (stored.model if stored else None), sandbox=sandbox,
+                                timeout=timeout or (stored.timeout if stored else DEFAULTS["timeout"]))
+    given = {"model": model, "tasks": tasks, "evolve_every": evolve_every, "seed": seed, "seed_config": seed_config,
+             "timeout": timeout, "arm": arm}
+    with open_experiment(folder, example=example, runtime=runtime, given=given, create=True) as experiment:
+        settings = experiment.settings
+        curator = curator or Curator(HARNESS, model=settings.model, sandbox=sandbox)
+        order = drawn_order(experiment.suite, LEARNING_SPLIT, settings.seed)[:settings.tasks]
+        steps = experiment.steps()
+        sessions = {step["episode"] for step in steps if step["step"] == "session"}
+        evolutions = {step["group"] for step in steps if step["step"] == "evolution"}
+        for number, task in enumerate(order, 1):
+            if number not in sessions:
+                _session(experiment, number, task, runtime, echo)
+            group, last = _group(experiment, number)
+            if number == last and group not in evolutions:
+                _evolution(experiment, group, curator, echo)
+        result = learned(experiment)
+        reflected = sum(bool(episode.reflections) for episode in result.episodes)
+        echo(f"learning is finished. Episodes: {len(result.episodes)}, with a reflection: {reflected}, "
+             f"new versions: {len(result.versions)}. Last version: {experiment.release().version}")
+        return result

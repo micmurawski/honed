@@ -24,15 +24,17 @@ ANSWER = "the memo is in output/"
 
 class Learner(Agent):
     """Works on a task in its project: adds ``edit`` to its CLAUDE.md, begins ``begins`` reflections, submits the first
-    ``submits`` of them, and records its session as Claude Code does."""
+    ``submits`` of them, and records its session as Claude Code does. Each task is a new session: s1, s2 and so on."""
 
     def __init__(self, begins=0, submits=0, edit=""):
         super().__init__()
         self.begins, self.submits, self.edit = begins, submits, edit
-        self.markers = []
+        self.markers, self.sessions = [], 0
 
     def task(self, project, prompt, *, home=None, unsafe_host=False, env=None):
         self.prompt, self.env = prompt, env
+        self.sessions += 1
+        session = f"s{self.sessions}"
         store = home / ".claude" / "projects" / claude_project_folder(project)
         store.mkdir(parents=True)
         with pytest.MonkeyPatch.context() as process:  # The agent's process has the run's home and variables.
@@ -48,15 +50,15 @@ class Learner(Agent):
                 said += [("assistant", [{"type": "tool_use", "id": f"b{number}", "name": "Bash",
                                          "input": {"command": "honed reflect begin --trigger mistake"}}]),
                          ("user", [{"type": "tool_result", "tool_use_id": f"b{number}", "content": str(item)}])]
-            (store / "s1.jsonl").write_text("".join(json.dumps(
-                {"type": role, "message": {"role": role, "content": text}, "sessionId": "s1", "cwd": str(project),
+            (store / f"{session}.jsonl").write_text("".join(json.dumps(
+                {"type": role, "message": {"role": role, "content": text}, "sessionId": session, "cwd": str(project),
                  "timestamp": f"2099-01-01T11:00:0{number}Z", "uuid": f"u{number}"}) + "\n"
                 for number, (role, text) in enumerate(said)))
             line = (project / "CLAUDE.md").read_text().splitlines().index(RULE) + 1
             for marker in self.markers[:self.submits]:
                 live.submit(project, marker, {**LESSON, "ratings": [
                     {"ref": f"CLAUDE.md#L{line}", "usefulness": "helpful"}]})
-        return TaskRun(ANSWER, Usage(input=100, output=10), 2.0, "s1")
+        return TaskRun(ANSWER, Usage(input=100, output=10), 2.0, session)
 
 
 @pytest.fixture
