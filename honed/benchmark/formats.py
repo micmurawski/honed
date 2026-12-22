@@ -83,6 +83,11 @@ def load(format_name: str, root: Path, name: str) -> Evals:
     return FORMATS[format_name](root, name)
 
 
+def task_text(format_name: str) -> str | None:
+    """The text a format puts around every task's instructions; None for a format without any."""
+    return LAB_CONTRACT.format(output=OUTPUT) if format_name == "lab" else None
+
+
 def describe(case: Eval) -> dict[str, Any]:
     """A case's metadata, with its id: what splits are drawn by."""
     return {"id": str(case.id), **case.metadata}

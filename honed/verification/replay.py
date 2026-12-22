@@ -27,7 +27,8 @@ from honed.sandbox import Sandbox
 
 from .evals import Evals
 from .grading import AssertionResult, BaseGrader, Grading, run_in_sandbox
-from .verifier import ANSWER, PROJECT, WITH_SKILL, Benchmark, Run
+from .task import ANSWER, PROJECT, WITH_SKILL, Run
+from .verifier import Benchmark
 
 REPLAYED = "replayed"
 Fix = str | Callable[[Path], None]
@@ -51,7 +52,7 @@ def replay(source: Benchmark, evals: Evals, fix: Fix, grader: BaseGrader, *, int
             raise ValueError(f"{run.eval_id} is not among the evals given")
         folder = into / f"eval-{run.eval_id}" / REPLAYED / f"run-{run.index}"
         copy = Run(run.eval_id, configuration, run.index, run.folder, run.grading, run.usage, run.seconds, run.error,
-                   run.session_id, run.store, run.attempts)
+                   run.session_id, run.store, run.attempts, run.setup)
         original.append(copy)
         again = Run(run.eval_id, REPLAYED, run.index, folder, run.grading, run.usage, run.seconds, run.error,
                     run.session_id, None, run.attempts)

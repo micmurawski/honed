@@ -57,8 +57,8 @@ class Lesson(BaseModel):
     )
     root_cause_analysis: str = Field(
         min_length=1,
-        description="Evidence-supported cause, or state that it is unclear; distinguish agent lapse from configuration "
-        "gap.",
+        description="Evidence-supported cause, or state that it is unclear; distinguish agent lapse from "
+        "configuration gap.",
     )
     correct_approach: str = Field(
         min_length=1,

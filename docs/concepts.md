@@ -925,6 +925,12 @@ user would (`Runtime.task`: the project's settings, every tool), in a
 **sandbox**, since it runs commands. Unlike the reflector and the curator, it
 changes nothing: what it makes is a **benchmark**.
 
+Its runs are **task runs**: one case, one configuration, the agent once, and what
+it left (the project, the final answer, the usage, the time, and the setup record
+when given). The Verifier grades each one. A task run can also be made without
+grading. An ungraded run is not a failed one: it has no pass rate, and what needs
+a grading, such as a benchmark's summary, refuses it.
+
 ### Grading
 
 Code checks a run's assertions first. An assertion whose deliverable is missing fails. A **script** passes when the
@@ -945,15 +951,52 @@ committed to the candidate's `verifications.jsonl`, a **verification record**
 that names the revision verified and the sandbox it ran in; the report's
 **Lineage** places every candidate by it.
 
+### Setup record
+
+What a run was made with. Every learning and test run of an experiment records one. Its **key** is a hash of the
+fields that make another setup:
+
+- the configuration's content, without the version label;
+- the harness and its version, the model, the reasoning effort and the time limit;
+- the text around the task's instructions, the benchmark's source, the split's fingerprint and the runs per task;
+- the image and the [run protocol](#run-protocol).
+
+honed's version and the experiment's name are recorded too, but are not part of the key.
+
+Two values stand for a missing one. `null` says that the field does not apply, or is left to a default that another
+field pins; it equals only `null`. `"unknown"` says that the field applies, but honed cannot tell its value.
+
+The harness's version is the one it reports inside the sandbox; a scripted or custom runtime's is `"unknown"` unless it
+reports one. The image is its local ID: `null` on this machine, `"unknown"` for a sandbox that cannot tell. Without a
+model the model is `"unknown"`, and without an effort the effort is `null`.
+
+The task text, the source and the split come from the evals' **provenance**. A [suite](#benchmark-suite) sets it: the
+source is `<git>@<commit>`, or a hash of the whole benchmark for one committed with the project, and the fingerprint is
+always the whole split's, also when only some of its cases are selected. Other evals, such as a skill's, are known by a
+hash of their cases and files, and have no task text and no split.
+
+**Comparing** two records gives the fields that differ, apart from those allowed to (by default the configuration);
+none means that the runs are comparable. A field that is `"unknown"` in either record equals nothing, so it is named
+as unknown. A run without a record is not comparable: "no setup recorded".
+
+### Run protocol
+
+The number that says how honed prepares and runs a task. It is raised by hand when honed changes that, so runs made
+before and after the change have different setups.
+
 ### In code
 
 | Concept | Python |
 | --- | --- |
-| Evals | `verification.Evals.load(path)` → `Evals` (`skill_name`, `evals`: `Eval` with `prompt`, `expected_output`, `files`, `assertions`) |
+| Evals | `verification.Evals.load(path)` → `Evals` (`skill_name`, `evals`: `Eval` with `prompt`, `expected_output`, `files`, `assertions`, `folders`, `variables`) |
 | Verifying | `verification.Verifier(harness, sandbox=…).verify(candidate, evals, into=…, baseline=None, runs=1)` → `Benchmark` (`runs`, `summary(configuration)`, `delta`, `assertions()`) |
-| A run | `Runtime.task(project, prompt)` → `TaskRun` (`answer`, `usage`, `seconds`) |
+| A run | `Runtime.task(project, prompt, env=None)` → `TaskRun` (`answer`, `usage`, `seconds`) |
+| Task run | `verification.run_task(evals, case, agent, runtime, into, setup=None)` → `Run` without a grading (`graded`, `setup`, `error`); reading its `grading` raises `Ungraded`, and a usage limit raises `LimitReached` |
 | Replay | `verification.replay(benchmark, evals, fix, grader, into=…)` → `Benchmark` of the runs after `fix` against the originals, graded again without running the agent |
 | Recording | `verification.record_verification(agent, verification_record(benchmark, …))` → a line of the workspace's `verifications.jsonl`, committed; `Verifier.verify` does it for a workspace's candidate |
+| Provenance | `Evals.provenance` → `verification.Provenance` (`task_text`, `source`, `split`); `Evals.with_provenance(provenance)` → the same evals with another |
+| Setup record | `verification.setup_record(agent, evals, runtime, runs=…, experiment=None)` → `verification.SetupRecord` (`key`, `to_dict()`, `from_dict(data)`), from `Runtime.version()`, `Sandbox.image_id()` and the evals' provenance; `verification.compare_setups(first, second, allow=("configuration",))` → the fields that differ |
+| Run protocol | `verification.RUN_PROTOCOL` |
 
 ### Benchmark suite
 

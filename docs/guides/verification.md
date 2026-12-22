@@ -59,6 +59,9 @@ guide does not have:
   files.
 - `id` on an assertion (a rubric's criterion id), `metadata` on an eval (what splits are drawn by), and `files_root`:
   the folder of the source an eval's `files` are relative to, and keep their path under in the project.
+- `folders` on an eval: folders, relative to the project, created empty before the run.
+- `variables` on an eval: environment variables for the agent's process, name to value. `{project}` in a value is
+  replaced by the project's absolute path, as in `{"OUTPUT_DIR": "{project}/output"}`.
 
 ## What runs
 

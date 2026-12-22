@@ -193,6 +193,29 @@ def test_the_agent_under_test_runs_only_in_a_sandbox_unless_allowed(agent, tmp_p
     assert isinstance(Verifier("codex").grader.runtime, CodexRuntime) and isinstance(Verifier().runtime.sandbox, Host)
 
 
+def test_a_case_gets_its_folders_and_variables_before_the_agent_starts(agent, tmp_path):
+    seen = []
+
+    class Filer(Agent):
+        def task(self, project, prompt, *, home=None, unsafe_host=False, env=None):
+            seen.append((project, list((project / "output").iterdir()), env))
+            return super().task(project, prompt, home=home, unsafe_host=unsafe_host)
+
+    case = {**CASES[0], "folders": ["output"], "variables": {"OUTPUT_DIR": "{project}/output", "STYLE": "{plain}"}}
+    evals = Evals.load(write_evals(tmp_path / "skill", [case]))
+    benchmark = Verifier(runtime=Filer(), grader=Grader(), unsafe_host=True).verify(agent, evals, into=tmp_path / "out")
+    assert len(seen) == 2 and not any(run.error for run in benchmark.runs)
+    for project, found, env in seen:
+        assert project.is_absolute() and found == []
+        assert env == {"OUTPUT_DIR": f"{project}/output", "STYLE": "{plain}"}
+
+
+@pytest.mark.parametrize("folder", ["../output", "/tmp/output"])
+def test_a_cases_folders_stay_inside_its_project(folder):
+    with pytest.raises(ValueError, match="outside the project"):
+        Eval(id=1, prompt="p", folders=[folder])
+
+
 def test_script_assertions_pass_on_a_zero_exit(tmp_path):
     (tmp_path / "out.json").write_text("{}")
     assert run_script("test -f out.json", tmp_path, Host()).passed
@@ -269,6 +292,18 @@ def test_pi_and_opencode_run_a_task_with_the_projects_own_setup(commands, tmp_pa
     with pytest.raises(ReflectionError, match="sandbox"):
         PiRuntime().task(tmp_path, "Chart it")
     assert Verifier("pi").runtime.harness == "pi" and Verifier("opencode").runtime.harness == "opencode"
+
+
+@pytest.mark.parametrize("harness", ["claude", "codex", "pi", "opencode"])
+def test_a_tasks_variables_reach_the_agents_process_in_docker_and_on_the_host(commands, tmp_path, harness):
+    variables = {"OUTPUT_DIR": "/p/output"}
+    runtimes.RUNTIMES[harness](sandbox=Docker("img")).task(tmp_path, "Chart it", env=variables)
+    runtimes.RUNTIMES[harness]().task(tmp_path, "Chart it", unsafe_host=True, env=variables)
+    (docker, _, _), (host, _, environment) = commands
+    assert "--env=OUTPUT_DIR=/p/output" in docker[:docker.index("img")]
+    assert host[0] == harness and environment["OUTPUT_DIR"] == "/p/output"
+    if harness == "opencode":  # Its own variables stay.
+        assert '--env=OPENCODE_PERMISSION={"*": "allow"}' in docker and "OPENCODE_PERMISSION" in environment
 
 
 def test_a_verification_is_committed_with_the_workspace_and_leaves_its_revision(agent, tmp_path):

@@ -33,7 +33,7 @@ from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 from typing import Any
 
-from honed.sandbox import Host, Room, Sandbox, SandboxError, home_for, run_name
+from honed.sandbox import UNKNOWN, Host, Room, Sandbox, SandboxError, home_for, run_name
 from honed.sessions import InstalledSession
 
 
@@ -151,14 +151,30 @@ class Runtime(ABC):
         harness keeps its sessions in, where ``fork`` was installed; without one it gets an empty home of its own.
         """
 
-    def task(self, project: Path, prompt: str, *, home: Path | None = None, unsafe_host: bool = False) -> TaskRun:
+    def task(self, project: Path, prompt: str, *, home: Path | None = None, unsafe_host: bool = False,
+             env: Mapping[str, str] | None = None) -> TaskRun:
         """Run the agent installed in ``project`` on ``prompt``, as its user would: with the project's own settings,
         skills and hooks, every tool, and no permission prompts. ``project`` is writable.
 
         That is only safe in a sandbox, so on this machine it is refused unless ``unsafe_host``. The run gets an
-        empty home of its own, or ``home``.
+        empty home of its own, or ``home``. ``env`` adds variables to the agent's process.
         """
         raise ReflectionError("capability", f"{self.harness} cannot run a task yet; use claude, codex, pi or opencode")
+
+    def version(self) -> str:
+        """The harness's own version, as it reports it where it runs; ``"unknown"`` unless the runtime can tell."""
+        return UNKNOWN
+
+    def version_of(self, program: str) -> str:
+        """The first line ``program --version`` prints in the runtime's sandbox, or ``"unknown"`` when it cannot."""
+        try:
+            with (tempfile.TemporaryDirectory(prefix="honed-version-") as directory,
+                  home_for(self.sandbox) as home):
+                output = _exec(self.sandbox, [program, "--version"], room=Room(Path(directory), home=home),
+                               timeout=min(self.timeout, 60), strict=True)
+        except (ReflectionError, SandboxError, OSError):
+            return UNKNOWN
+        return output.strip().partition("\n")[0].strip() or UNKNOWN
 
     def _task(self, command: list[str], project: Path, prompt: str | None, home: Path | None,
               unsafe_host: bool, *, model_flag: str | None = None, read_only: tuple[Path, ...] = (),
@@ -181,7 +197,8 @@ NESTING = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SSE_PORT")
 
 
 def _run(command: list[str], *, cwd: Path, timeout: float, stdin: str | None = None,
-        env_overrides: dict[str, str] | None = None) -> str:
+        env_overrides: dict[str, str] | None = None, strict: bool = False) -> str:
+    """The command's output. One that failed but printed some is still read, unless ``strict``."""
     executable = shutil.which(command[0])
     if executable is None:
         raise ReflectionError("missing_runtime", f"{command[0]} is not installed or not on PATH")
@@ -198,16 +215,17 @@ def _run(command: list[str], *, cwd: Path, timeout: float, stdin: str | None = N
         )
     except subprocess.TimeoutExpired as exc:
         raise ReflectionError("timeout", f"{command[0]} did not finish within {timeout:.0f}s") from exc
-    if result.returncode != 0 and not result.stdout.strip():
+    if result.returncode != 0 and (strict or not result.stdout.strip()):
         raise ReflectionError("runtime_failed", f"{command[0]} failed: {result.stderr.strip()[-500:]}")
     return result.stdout
 
 
 def _exec(sandbox: Sandbox, command: list[str], *, room: Room, timeout: float, stdin: str | None = None,
-          env_overrides: Mapping[str, str] | None = None) -> str:
+          env_overrides: Mapping[str, str] | None = None, strict: bool = False) -> str:
     """Run a harness command in ``sandbox``; on this machine exactly as ``_run`` does."""
+    extra: dict[str, Any] = {"strict": True} if strict else {}
     if not sandbox.isolated:
-        extra = {"env_overrides": dict(env_overrides)} if env_overrides else {}
+        extra |= {"env_overrides": dict(env_overrides)} if env_overrides else {}
         return _run(command, cwd=room.cwd or room.workspace, timeout=timeout, stdin=stdin, **extra)
     try:
         sandbox.check()
@@ -216,7 +234,7 @@ def _exec(sandbox: Sandbox, command: list[str], *, room: Room, timeout: float, s
     name = run_name()
     wrapped = sandbox.wrap(command, room, env=env_overrides or {}, name=name)
     try:
-        return _run(wrapped, cwd=room.workspace, timeout=timeout, stdin=stdin)
+        return _run(wrapped, cwd=room.workspace, timeout=timeout, stdin=stdin, **extra)
     except ReflectionError as exc:
         if exc.code == "timeout":
             sandbox.stop(name)  # Killing the docker client leaves its container running.
@@ -244,6 +262,9 @@ _CODEX_OVERRIDES = (
 class CodexRuntime(Runtime):
     harness = "codex"
 
+    def version(self) -> str:
+        return self.version_of("codex")
+
     @contextmanager
     def conversation(
         self, workspace: Path, tool: ToolEndpoint, *, fork: InstalledSession | None = None, edit: bool = False,
@@ -254,11 +275,12 @@ class CodexRuntime(Runtime):
         with home_for(self.sandbox, home) as sandbox_home:
             yield _CodexConversation(self, workspace, tool, fork, edit, sandbox_home)
 
-    def task(self, project: Path, prompt: str, *, home: Path | None = None, unsafe_host: bool = False) -> TaskRun:
+    def task(self, project: Path, prompt: str, *, home: Path | None = None, unsafe_host: bool = False,
+             env: Mapping[str, str] | None = None) -> TaskRun:
         command = ["codex", "exec", "-", "--json", "--skip-git-repo-check", "-c", 'approval_policy="never"',
                    "-c", 'sandbox_mode="danger-full-access"']  # The sandbox is the container.
         command += ["-c", f'model_reasoning_effort="{self.effort}"'] if self.effort else []
-        output, seconds = self._task(command, project, prompt, home, unsafe_host)
+        output, seconds = self._task(command, project, prompt, home, unsafe_host, env=env)
         thread, answer, total = _codex_turn(output)
         return TaskRun(answer, total or Usage(), seconds, thread)
 
@@ -354,6 +376,9 @@ def _codex_thread_total(rollout: Path) -> Usage:
 class ClaudeRuntime(Runtime):
     harness = "claude"
 
+    def version(self) -> str:
+        return self.version_of("claude")
+
     @contextmanager
     def conversation(
         self, workspace: Path, tool: ToolEndpoint, *, fork: InstalledSession | None = None, edit: bool = False,
@@ -374,12 +399,13 @@ class ClaudeRuntime(Runtime):
                 transcript.with_suffix(".jsonl").unlink(missing_ok=True)
                 shutil.rmtree(transcript, ignore_errors=True)  # Its tool results and subagents, if any.
 
-    def task(self, project: Path, prompt: str, *, home: Path | None = None, unsafe_host: bool = False) -> TaskRun:
+    def task(self, project: Path, prompt: str, *, home: Path | None = None, unsafe_host: bool = False,
+             env: Mapping[str, str] | None = None) -> TaskRun:
         # The project's settings only: its skills, hooks and MCP servers, as installed; none of the user's.
         command = ["claude", "-p", "--output-format", "json", "--permission-mode", "bypassPermissions",
                    "--setting-sources", "project"]
         command += ["--effort", self.effort] if self.effort else []
-        output, seconds = self._task(command, project, prompt, home, unsafe_host)
+        output, seconds = self._task(command, project, prompt, home, unsafe_host, env=env)
         used: list[Usage] = []
         session, answer = _claude_result(output, used.append)
         return TaskRun(answer, used[0], seconds, session)
@@ -471,6 +497,9 @@ def _claude_cwd(installed: InstalledSession) -> str:
 class PiRuntime(Runtime):
     harness = "pi"
 
+    def version(self) -> str:
+        return self.version_of("pi")
+
     @contextmanager
     def conversation(
         self, workspace: Path, tool: ToolEndpoint, *, fork: InstalledSession | None = None, edit: bool = False,
@@ -486,7 +515,8 @@ class PiRuntime(Runtime):
             )
             yield _PiConversation(self, workspace, tool, extension, fork, Path(directory), edit, sandbox_home)
 
-    def task(self, project: Path, prompt: str, *, home: Path | None = None, unsafe_host: bool = False) -> TaskRun:
+    def task(self, project: Path, prompt: str, *, home: Path | None = None, unsafe_host: bool = False,
+             env: Mapping[str, str] | None = None) -> TaskRun:
         # Pi as its user runs it in the project: its context files, skills, extensions and every tool.
         with tempfile.TemporaryDirectory(prefix="honed-pi-task-") as directory:
             file = Path(directory).resolve() / "task.md"  # Long prompts go in a file Pi includes with @path.
@@ -495,7 +525,7 @@ class PiRuntime(Runtime):
             command += ["--thinking", self.effort] if self.effort else []
             command += ["--model", self.model] if self.model else []
             output, seconds = self._task([*command, f"@{file}"], project, None, home, unsafe_host, model_flag="",
-                                         read_only=(Path(directory).resolve(),))
+                                         read_only=(Path(directory).resolve(),), env=env)
         session, answer, used = _pi_turn(output)
         return TaskRun(answer, used, seconds, session)
 
@@ -592,6 +622,9 @@ class OpenCodeRuntime(Runtime):
 
     harness = "opencode"
 
+    def version(self) -> str:
+        return self.version_of("opencode")
+
     @contextmanager
     def conversation(
         self, workspace: Path, tool: ToolEndpoint, *, fork: InstalledSession | None = None, edit: bool = False,
@@ -639,18 +672,20 @@ class OpenCodeRuntime(Runtime):
                         except ReflectionError:
                             pass
 
-    def task(self, project: Path, prompt: str, *, home: Path | None = None, unsafe_host: bool = False) -> TaskRun:
-        return _opencode_task(self, project, prompt, home, unsafe_host)
+    def task(self, project: Path, prompt: str, *, home: Path | None = None, unsafe_host: bool = False,
+             env: Mapping[str, str] | None = None) -> TaskRun:
+        return _opencode_task(self, project, prompt, home, unsafe_host, env)
 
 
 def _opencode_task(runtime: OpenCodeRuntime, project: Path, prompt: str, home: Path | None,
-                   unsafe_host: bool) -> TaskRun:
+                   unsafe_host: bool, env: Mapping[str, str] | None) -> TaskRun:
     # OpenCode as its user runs it in the project: its opencode.json, AGENTS.md and skills, with every permission
     # granted (the sandbox is the container), so no prompt waits for an answer.
     command = ["opencode", "run", "--format", "json", "--auto"]
     if runtime.model:
         command += ["--model", f"{runtime.model}#{runtime.effort}" if runtime.effort else runtime.model]
-    environment = {"OPENCODE_DISABLE_AUTOUPDATE": "true", "OPENCODE_PERMISSION": json.dumps({"*": "allow"})}
+    environment = {**(env or {}), "OPENCODE_DISABLE_AUTOUPDATE": "true",
+                   "OPENCODE_PERMISSION": json.dumps({"*": "allow"})}
     output, seconds = runtime._task([*command, prompt], project, None, home, unsafe_host, model_flag="",
                                     env=environment)
     session, answer, used = _opencode_turn(output)
