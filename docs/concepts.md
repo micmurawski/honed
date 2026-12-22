@@ -1025,6 +1025,30 @@ documents there.
 | Score | `benchmark.score(summary, weights)`; `benchmark.decide(candidate, incumbent, weights)` → `Decision` |
 | A round | `honed/evolve/recipes/benchmark.py`, run with `honed evolve --recipe` |
 
+### Experiment
+
+Learning and testing of one configuration, in one **experiment folder**. The configuration learns on the tasks of a
+[suite](#benchmark-suite)'s dev split, in an order shuffled by the experiment's seed, and is tested on its test
+split. Grading is not part of it.
+
+The **settings** are written to `experiment.json` at the first start: the model, the seed, the number of tasks, how
+often it evolves, the starting configuration, the image's ID, the time limit, the harness's version, the benchmark's
+commit, the splits' fingerprints, the experiment's name (by default the folder's) and honed's version. They do not
+change afterwards. An option left out later keeps its stored value. One given with another value is refused and
+named, and so is another image, harness version or benchmark. honed's version is only recorded.
+
+An experiment runs its tasks in a sandbox with an image. A runtime whose image or harness version is `"unknown"` is
+refused, because its runs could not be compared.
+
+The folder also holds the project, the runs, the finished steps (`steps.jsonl`), and a session index of its own.
+honed uses that index while it works on the experiment, never the user's.
+
+| Concept | Python |
+| --- | --- |
+| Experiment | `experiment.settings.open_experiment(folder, example=…, runtime=…, given={}, create=False)` → a context manager giving an `Experiment` (`settings`, `suite`, `project`, `index`, `learning`, `tests`, `steps()`, `finish_step(step)`) |
+| Runtime check | `experiment.settings.check_runtime(runtime)`, which raises `ExperimentError` |
+| Order of tasks | `experiment.settings.drawn_order(suite, split, seed)` → ids |
+
 ## Roles
 
 The reflector, curator, merger and grader are **roles**, and each comes in two **kinds** (see

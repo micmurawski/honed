@@ -1,0 +1,182 @@
+"""An experiment's folder and settings: written at the first start, kept on resume, refused when they differ. No model
+call, no Docker and no fetch: the example's split is read, never its tasks."""
+
+import json
+import os
+import re
+import shutil
+from importlib import metadata
+from pathlib import Path
+
+import pytest
+
+from honed.benchmark import Suite
+from honed.experiment.settings import ExperimentError, check_runtime, drawn_order, open_experiment
+from honed.reflection import Runtime
+from honed.sandbox import Host, Sandbox
+from honed.sessions import Sessions
+from honed.sessions.sessions import default_index
+
+EXAMPLE = Path(__file__).resolve().parents[1] / "examples" / "legal-bench"
+MODEL = "claude-sonnet-5"
+
+
+class Box(Sandbox):
+    def __init__(self, image="sha256:box"):
+        self.image = image
+
+    def wrap(self, command, room, *, env, name):
+        raise AssertionError("a scripted runtime starts nothing")
+
+    def image_id(self):
+        return self.image
+
+
+class Agent(Runtime):
+    harness = "claude"
+
+    def __init__(self, version="2.1.0", sandbox=None):
+        super().__init__(model=MODEL, sandbox=sandbox or Box())
+        self.reported = version
+
+    def version(self):
+        return self.reported
+
+    def conversation(self, *args, **kwargs):
+        raise NotImplementedError
+
+
+def start(folder, runtime=None, *, example=EXAMPLE, **given):
+    """Open the experiment as learning does, and return its settings."""
+    with open_experiment(folder, example=example, runtime=runtime or Agent(), given=given, create=True) as experiment:
+        return experiment.settings
+
+
+@pytest.fixture
+def trial(tmp_path):
+    """The folder of an experiment that was started."""
+    start(tmp_path / "trial", model=MODEL, tasks=5, seed=3)
+    return tmp_path / "trial"
+
+
+def test_an_option_left_out_on_resume_keeps_its_stored_value(tmp_path):
+    first = start(tmp_path / "trial", model=MODEL, tasks=5, seed=3)
+    assert (first.tasks, first.seed) == (5, 3)
+    assert start(tmp_path / "trial") == start(tmp_path / "trial", tasks=None, seed=None) == first
+
+
+def test_the_order_of_tasks_is_the_split_shuffled_by_the_seed():
+    suite = Suite.load(EXAMPLE / "project" / "benchmarks" / "lab")
+    order = drawn_order(suite, "dev", 3)
+    assert order == drawn_order(suite, "dev", 3) != drawn_order(suite, "dev", 4)
+    assert sorted(order) == sorted(suite.split.splits["dev"]) and len(order) == 24
+    with pytest.raises(ExperimentError, match="train"):
+        drawn_order(suite, "train", 3)
+
+
+def test_the_first_start_writes_every_setting(tmp_path):
+    settings = start(tmp_path / "trial", model=MODEL)
+    assert json.loads((tmp_path / "trial" / "experiment.json").read_text()) == {
+        "model": MODEL, "seed": 0, "tasks": 24, "evolve_every": 1, "seed_config": "lab-parity", "image": "sha256:box",
+        "timeout": 3600, "harness_version": "2.1.0", "lab_commit": "d2c8fbbb91f381591e27ce7ed08d2a22969b0a00",
+        "split": "dev=010fb077f3f8 test=a898aedc4507", "name": "trial", "honed": metadata.version("honed")}
+    assert start(tmp_path / "trial", timeout=3600.0, arm="trial") == settings  # The same values, given again.
+    assert start(tmp_path / "other", model=MODEL, arm="placebo").name == "placebo"
+
+
+@pytest.mark.parametrize("name, value", [
+    ("model", "claude-opus-5"), ("seed", 4), ("tasks", 6), ("tasks", 25), ("arm", "second"), ("evolve_every", 2),
+    ("seed_config", "bare"), ("timeout", 60)])
+def test_an_option_with_another_value_is_refused_and_named(trial, name, value):
+    before = (trial / "experiment.json").read_bytes()
+    with pytest.raises(ExperimentError, match=rf"\b{name}\b"):
+        start(trial, **{name: value})
+    assert (trial / "experiment.json").read_bytes() == before
+
+
+@pytest.mark.parametrize("name, runtime", [
+    ("image", Agent(sandbox=Box("sha256:rebuilt"))), ("harness_version", Agent("2.1.1"))])
+def test_a_runtime_other_than_the_stored_one_is_refused_and_named(trial, name, runtime):
+    path = trial / "experiment.json"
+    path.write_text(json.dumps({**json.loads(path.read_text()), "honed": "0.0.1"}))
+    before = path.read_bytes()
+    with pytest.raises(ExperimentError, match=rf"\b{name}\b.*honed 0\.0\.1"):  # An image holds one honed.
+        start(trial, runtime)
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("name, file, old, new", [
+    ("lab_commit", "benchmark.json", "d2c8fbbb", "00000000"), ("split", "split.json", '"dev": [', '"dev": ["added",')])
+def test_another_benchmark_is_refused_and_named(trial, tmp_path, name, file, old, new):
+    changed = shutil.copytree(EXAMPLE, tmp_path / "example") / "project" / "benchmarks" / "lab" / file
+    text = changed.read_text()
+    assert old in text
+    changed.write_text(text.replace(old, new))
+    with pytest.raises(ExperimentError, match=rf"\b{name}\b"):
+        start(trial, example=tmp_path / "example")
+
+
+def test_another_honed_version_alone_is_not_refused(trial):
+    path = trial / "experiment.json"
+    path.write_text(json.dumps({**json.loads(path.read_text()), "honed": "0.0.1"}))
+    before = path.read_bytes()
+    assert start(trial).honed == "0.0.1"
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("given, runtime, message", [
+    ({"tasks": 25}, Agent(), r"\btasks\b.*\b24\b"),
+    ({"tasks": 0}, Agent(), r"\btasks\b"),
+    ({"evolve_every": 0}, Agent(), r"\bevolve_every\b"),
+    ({"timeout": 0}, Agent(), r"\btimeout\b"),
+    ({"model": None}, Agent(), r"\bmodel\b"),
+    ({"colour": "red"}, Agent(), r"\bcolour\b"),
+    ({}, Agent("unknown"), r"\bharness_version\b"),
+    ({}, Agent(sandbox=Box("unknown")), r"\bimage\b"),
+    ({}, Agent(sandbox=Host()), r"\bimage\b"),
+])
+def test_a_first_start_that_cannot_work_writes_nothing(tmp_path, given, runtime, message):
+    with pytest.raises(ExperimentError, match=message):
+        start(tmp_path / "trial", runtime, **{"model": MODEL, **given})
+    assert not (tmp_path / "trial").exists()
+
+
+def test_a_runtime_honed_can_tell_is_accepted():
+    check_runtime(Agent())
+    with pytest.raises(ExperimentError, match="harness_version"):
+        check_runtime(Agent("unknown"))
+
+
+def test_a_folder_without_an_experiment_is_refused_unless_it_may_be_created(tmp_path):
+    with (pytest.raises(ExperimentError, match="no experiment"),
+          open_experiment(tmp_path / "trial", example=EXAMPLE, runtime=Agent())):
+        pass
+    assert not (tmp_path / "trial").exists()
+
+
+@pytest.mark.parametrize("own", [True, False])
+def test_the_experiments_index_is_used_only_while_it_is_open(trial, monkeypatch, session_index, own):
+    if not own:
+        monkeypatch.delenv("HONED_INDEX")
+    with (pytest.raises(KeyError, match="stopped"),
+          open_experiment(trial, example=EXAMPLE, runtime=Agent()) as experiment):
+        assert default_index() == experiment.index == trial.resolve() / "index" / "learning.sqlite"
+        Sessions().close()
+        assert experiment.index.is_file()
+        raise KeyError("stopped")
+    assert os.environ.get("HONED_INDEX") == (str(session_index) if own else None)
+    assert not session_index.exists()
+
+
+def test_finished_steps_are_kept_in_order(trial):
+    steps = [{"step": "session", "episode": 1}, {"step": "evolution", "group": 1, "made": None, "reason": "§ 2"}]
+    with open_experiment(trial, example=EXAMPLE, runtime=Agent()) as experiment:
+        folder = trial.resolve()
+        assert (experiment.folder, experiment.project, experiment.learning, experiment.tests) == (
+            folder, folder / "project", folder / "learning", folder / "tests")
+        assert experiment.steps() == []
+        for step in steps:
+            experiment.finish_step(step)
+    with open_experiment(trial, example=EXAMPLE, runtime=Agent()) as experiment:
+        assert experiment.steps() == steps
+    assert [json.loads(line) for line in (trial / "steps.jsonl").read_text(encoding="utf-8").splitlines()] == steps
