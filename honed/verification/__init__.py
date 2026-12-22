@@ -20,17 +20,18 @@ from .grading import (
 from .record import VERIFICATIONS_FILE, load_verifications, record_verification, verification_record
 from .replay import REPLAYED, replay
 from .setup import NO_SETUP, RUN_PROTOCOL, UNKNOWN, SetupRecord, compare_setups
-from .verifier import (
+from .task import (
     BASELINE,
     OLD_SKILL,
     WITH_SKILL,
     WITHOUT_SKILL,
-    Benchmark,
-    Incomplete,
+    LimitReached,
     Run,
-    Verifier,
+    Ungraded,
     limit_reached,
+    run_task,
 )
+from .verifier import Benchmark, Incomplete, Verifier
 
 __all__ = [
     "BASELINE",
@@ -53,9 +54,11 @@ __all__ = [
     "Grading",
     "GradingSubmission",
     "Incomplete",
+    "LimitReached",
     "ProceduralGrader",
     "Run",
     "SetupRecord",
+    "Ungraded",
     "Verifier",
     "compare_setups",
     "document_text",
@@ -66,5 +69,6 @@ __all__ = [
     "record_verification",
     "replay",
     "run_script",
+    "run_task",
     "verification_record",
 ]

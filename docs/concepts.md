@@ -925,6 +925,12 @@ user would (`Runtime.task`: the project's settings, every tool), in a
 **sandbox**, since it runs commands. Unlike the reflector and the curator, it
 changes nothing: what it makes is a **benchmark**.
 
+Its runs are **task runs**: one case, one configuration, the agent once, and what
+it left (the project, the final answer, the usage, the time, and the setup record
+when given). The Verifier grades each one. A task run can also be made without
+grading. An ungraded run is not a failed one: it has no pass rate, and what needs
+a grading, such as a benchmark's summary, refuses it.
+
 ### Grading
 
 Code checks a run's assertions first. An assertion whose deliverable is missing fails. A **script** passes when the
@@ -976,6 +982,7 @@ before and after the change have different setups.
 | Evals | `verification.Evals.load(path)` → `Evals` (`skill_name`, `evals`: `Eval` with `prompt`, `expected_output`, `files`, `assertions`, `folders`, `variables`) |
 | Verifying | `verification.Verifier(harness, sandbox=…).verify(candidate, evals, into=…, baseline=None, runs=1)` → `Benchmark` (`runs`, `summary(configuration)`, `delta`, `assertions()`) |
 | A run | `Runtime.task(project, prompt, env=None)` → `TaskRun` (`answer`, `usage`, `seconds`) |
+| Task run | `verification.run_task(evals, case, agent, runtime, into, setup=None)` → `Run` without a grading (`graded`, `setup`, `error`); reading its `grading` raises `Ungraded`, and a usage limit raises `LimitReached` |
 | Replay | `verification.replay(benchmark, evals, fix, grader, into=…)` → `Benchmark` of the runs after `fix` against the originals, graded again without running the agent |
 | Recording | `verification.record_verification(agent, verification_record(benchmark, …))` → a line of the workspace's `verifications.jsonl`, committed; `Verifier.verify` does it for a workspace's candidate |
 | Setup record | `verification.SetupRecord` (`key`, `to_dict()`, `from_dict(data)`); `verification.compare_setups(first, second, allow=("configuration",))` → the fields that differ |
