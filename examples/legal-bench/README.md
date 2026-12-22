@@ -11,6 +11,7 @@ better by a margin.
 - `project/benchmarks/lab/split.json`: the study's 24 dev and 100 test task ids, so scores compare with its numbers.
   See `NOTICE.md` for both licences.
 - `Dockerfile`: the sandbox the agent and its grader run in. See [Build the image](#build-the-image).
+- `learn.sh`: the agent learns on the job, without a score. See [Learn](#learn).
 - `run.sh`: setup, a few rounds with the benchmark recipe (`honed/evolve/recipes/benchmark.py`), and the test report.
 
 ## Build the image
@@ -41,6 +42,43 @@ An experiment needs the same honed version in the image as on this machine. The 
 unreleased code whose number has not changed passes it, so rebuild the image yourself when that code changes. Docker
 reuses the layer of a git reference it has already installed: name a commit, or add `--no-cache`, to get a branch's
 newest code.
+
+## Learn
+
+`learn.sh` lets the agent work through LAB tasks of the dev split, one session each. The agent reflects when it sees
+fit, and from those reflections honed makes the configuration's next version, which the next task uses. Nothing is
+graded. Give it a folder for the experiment, outside this repository, and the model to use:
+
+```sh
+bash examples/legal-bench/learn.sh /tmp/legal-experiment --model claude-sonnet-5 --tasks 3
+```
+
+It needs Docker, the image above (`HONED_BENCHMARK_IMAGE`, default `honed-legal`), Claude Code credentials in the file
+`HONED_BENCHMARK_ENV` (default `~/.config/honed/claude.env`, with `CLAUDE_CODE_OAUTH_TOKEN=...` from
+`claude setup-token`), and `python3` with honed. It first lists whatever is missing.
+
+| Option | Meaning | Default |
+| --- | --- | --- |
+| `--model MODEL` | The model that works on the tasks and curates | none: required at the first start |
+| `--tasks N` | How many tasks to learn on | 24, the maximum |
+| `--evolve-every N` | Make a new version after every N tasks | 1 |
+| `--seed N` | Draws the order of the tasks | 0 |
+| `--seed-config NAME` | `lab-parity` starts with LAB's `docx`, `pptx` and `xlsx` skills, `bare` with `project/CLAUDE.md` alone | `lab-parity` |
+| `--timeout SECONDS` | The time limit of a task | 3600 |
+| `--arm NAME` | The experiment's name | the folder's name |
+
+It costs one agent session per task, and one curation per group of tasks that left a reflection: with the defaults, 24
+sessions and at most 24 curations. A session that has to be repeated costs one more.
+
+**To resume,** run the same command again. A session that failed, reached its time limit or a usage limit, or left a
+reflection unfinished starts again from the beginning, with the same version; an evolution that failed runs again
+without a new session. When a proposal was left open, the error says how to finish or discard it by hand first. An
+option left out keeps its value from the first start, and one with another value is refused. So is a rebuilt image:
+finish learning with the image and the honed version you started with.
+
+Exit status 0 means that learning is finished. The command then prints honed's own measure: how many ratings in the
+reflections were helpful and how many harmful, for each episode and each version. This is not LAB's score. Run again,
+it prints the same and changes nothing.
 
 ## Run it
 
