@@ -738,6 +738,12 @@ live, not a cache of them: they cost model calls, so deleting the index loses th
 journals — what a team shares — are read as a source too (`Sessions.add_reflections(project)`); a reflection stored
 in the index wins over a journal's copy.
 
+An [experiment](#experiment) has an index of its own, filled from each learning run's: when a session has finished,
+honed copies it and its reflections there. Inside the run a reflection records only the hash of the content it
+judged. If that is the content of the version the run had installed, the copy records the version's full revision
+(`version@rev_…`). A reflection on other content, because the agent edited its configuration during the task, is kept
+too, marked as such, and never curated from: its citations are of other lines. Importing a session twice adds nothing.
+
 The index joins reflections to the sessions they judge: by the session their evidence
 names, or — for an in-session reflection — by its **marker** (`honed-reflect:…`, printed into the transcript by
 `honed reflect begin`). Syncing tags the in-session reflection's own turns (`event_tags`, `reflection:<id>`), which
@@ -1057,6 +1063,7 @@ run's own (`HONED_INDEX`), kept in the run's folder. One that was begun and not 
 | Concept | Python |
 | --- | --- |
 | Learning run | `experiment.session.run_session(experiment, episode, task, runtime)` → `Session` (`run`, `folder`, `failed`: the markers of failed reflections) |
+| Import into the experiment's index | `experiment.session.import_session(experiment, session, used)` → `EpisodeReflection`s (`id`, `trigger`, `revision`, `judged`: `"this"` version or `"other"` content); `experiment.session.curatable(experiment, ids)` → the `Reflection`s among them that judged the installed version |
 | Experiment | `experiment.settings.open_experiment(folder, example=…, runtime=…, given={}, create=False)` → a context manager giving an `Experiment` (`settings`, `suite`, `project`, `index`, `learning`, `tests`, `steps()`, `finish_step(step)`) |
 | Starting configuration | `experiment.project.starting_configuration(name, suite, example)` → `AgentConfig` |
 | First version, installed version | `Experiment.first()`, `Experiment.release()` → `AgentConfig`; after learning, the installed version is the last one |

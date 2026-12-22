@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from honed.evolve import live
-from honed.experiment.session import run_session
+from honed.experiment.session import curatable, import_session, run_session
 from honed.experiment.settings import ExperimentError
 from honed.reflection import TaskRun, Usage
 from honed.sessions import Sessions
@@ -23,12 +23,12 @@ ANSWER = "the memo is in output/"
 
 
 class Learner(Agent):
-    """Works on a task in its project: begins ``begins`` reflections, submits the first ``submits`` of them, and
-    records its session as Claude Code does."""
+    """Works on a task in its project: adds ``edit`` to its CLAUDE.md, begins ``begins`` reflections, submits the first
+    ``submits`` of them, and records its session as Claude Code does."""
 
-    def __init__(self, begins=0, submits=0):
+    def __init__(self, begins=0, submits=0, edit=""):
         super().__init__()
-        self.begins, self.submits = begins, submits
+        self.begins, self.submits, self.edit = begins, submits, edit
         self.markers = []
 
     def task(self, project, prompt, *, home=None, unsafe_host=False, env=None):
@@ -39,9 +39,15 @@ class Learner(Agent):
             process.setenv("CLAUDE_CONFIG_DIR", str(home / ".claude"))
             for name, value in env.items():
                 process.setenv(name, value)
+            with (project / "CLAUDE.md").open("a") as rules:
+                rules.write(self.edit)
             begun = [live.begin(project, trigger="mistake") for _ in range(self.begins)]
             self.markers = [item.marker for item in begun]
-            said = [("user", prompt), *(("assistant", str(item)) for item in begun)]
+            said = [("user", prompt)]
+            for number, item in enumerate(begun):
+                said += [("assistant", [{"type": "tool_use", "id": f"b{number}", "name": "Bash",
+                                         "input": {"command": "honed reflect begin --trigger mistake"}}]),
+                         ("user", [{"type": "tool_result", "tool_use_id": f"b{number}", "content": str(item)}])]
             (store / "s1.jsonl").write_text("".join(json.dumps(
                 {"type": role, "message": {"role": role, "content": text}, "sessionId": "s1", "cwd": str(project),
                  "timestamp": f"2099-01-01T11:00:0{number}Z", "uuid": f"u{number}"}) + "\n"
@@ -100,3 +106,66 @@ def test_a_task_outside_the_learning_split_is_refused(experiment):
     with pytest.raises(ExperimentError, match="tax/hidden"):
         run_session(experiment, 1, "tax/hidden", Learner())
     assert not experiment.learning.exists()
+
+
+def test_an_imported_session_brings_its_reflection_on_the_installed_version(experiment):
+    session = run_session(experiment, 1, "tax/learn", Learner(begins=1, submits=1))
+    used = experiment.release()
+    (found,) = import_session(experiment, session, used)
+    assert (found.trigger, found.revision, found.judged) == ("mistake", used.revision, "this")
+    assert found.revision.startswith("1.0.0@rev_")
+    with Sessions(experiment.index) as index:
+        assert [kept.id for kept in index.list()] == ["s1"]
+        (match,) = index.query("select:reflection")
+    assert match.session.id == "s1"
+    assert match.reflection["id"] == match.reflection["data"]["id"] == found.id
+    assert match.reflection["revision"] == match.reflection["data"]["revision"] == used.revision
+
+
+def test_a_reflection_on_the_installed_version_can_be_curated_from(experiment):
+    session = run_session(experiment, 1, "tax/learn", Learner(begins=2, submits=2))
+    release = experiment.release()
+    ids = [found.id for found in import_session(experiment, session, release)]
+    assert [reflection.id for reflection in curatable(experiment, ids)] == ids
+    (last,) = curatable(experiment, ids[1:])  # Only those asked for.
+    assert last.id == ids[1] and last.evidence["session"] == "s1"
+    assert [entry.value for entry in release.add_reflection(last)] == ["helpful"]  # As the curator needs it.
+
+
+def test_a_reflection_on_content_the_agent_edited_is_kept_and_not_curated_from(experiment):
+    session = run_session(experiment, 1, "tax/learn", Learner(begins=1, submits=1, edit="\nAlways hurry.\n"))
+    used = experiment.release()
+    (found,) = import_session(experiment, session, used)
+    assert found.judged == "other" and found.trigger == "mistake"
+    assert found.revision.rsplit("@")[-1] != used.revision.rsplit("@")[-1]
+    with Sessions(experiment.index) as index:
+        (match,) = index.query("select:reflection")
+    assert (match.reflection["id"], match.reflection["revision"]) == (found.id, found.revision)
+    assert match.session.id == "s1"
+    assert curatable(experiment, [found.id]) == []
+
+
+def test_importing_a_session_twice_leaves_one_copy(experiment):
+    session = run_session(experiment, 1, "tax/learn", Learner(begins=2, submits=2))
+    counts = []
+    for _ in range(2):
+        found = import_session(experiment, session, experiment.release())
+        with Sessions(experiment.index) as index:
+            counts.append([index.count(f"select:{unit}") for unit in ("session", "reflection", "event")])
+            assert len(index.sources()) == 1
+        assert len(found) == 2
+    assert counts[0] == counts[1] and counts[0][:2] == [1, 2]
+
+
+def test_a_session_without_a_reflection_is_imported_alone(experiment):
+    session = run_session(experiment, 1, "tax/learn", Learner())
+    assert import_session(experiment, session, experiment.release()) == []
+    with Sessions(experiment.index) as index:
+        assert (index.count("select:session"), index.count("select:reflection")) == (1, 0)
+
+
+def test_a_version_with_skills_is_recognized_in_the_run(opened):  # noqa: F811
+    with opened(seed_config="lab-parity") as experiment:
+        session = run_session(experiment, 1, "tax/learn", Learner(begins=1, submits=1))
+        (found,) = import_session(experiment, session, experiment.release())
+        assert (found.judged, found.revision) == ("this", experiment.release().revision)
