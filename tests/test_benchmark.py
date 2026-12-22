@@ -108,6 +108,52 @@ def test_a_pinned_source_is_fetched_once_only_the_paths_asked(source, tmp_path):
         fetch(Source(git=(tmp_path / "gone").as_uri(), commit="0" * 40), tmp_path, cache=cache)
 
 
+def test_a_checkout_that_lacks_a_wanted_path_is_fetched_again(source, tmp_path):
+    repo, _ = source
+    (repo / "lab_core").mkdir()
+    (repo / "lab_core" / "system_prompt.md").write_text("Work as a lawyer.\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "lab_core")
+    commit, cache = git(repo, "rev-parse", "HEAD"), tmp_path / "cache"
+
+    def fetched(*paths: str) -> Path:
+        return fetch(Source(git=repo.as_uri(), commit=commit, paths=list(paths)), tmp_path, cache=cache)
+
+    assert not (fetched("tasks") / "lab_core").exists()
+    folder = fetched("tasks", "lab_core")
+    assert (folder / "lab_core" / "system_prompt.md").is_file() and (folder / "tasks" / "tax").is_dir()
+    shutil.move(repo, tmp_path / "away")
+    assert fetched("tasks", "lab_core") == folder  # Now it holds both: the source is not asked again.
+    assert fetched("lab_core") == fetched("tasks/tax") == folder  # It holds more than asked.
+    assert (folder / "tasks" / "banking").is_dir()
+    with pytest.raises(SourceError):  # No paths is the whole repository, which this checkout is not.
+        fetched()
+    shutil.move(tmp_path / "away", repo)
+    assert (fetched() / "README.md").is_file()
+    shutil.rmtree(repo)
+    assert fetched() == fetched("tasks") == folder  # The whole repository has every path.
+
+
+def test_a_checkout_that_leaves_files_out_does_not_hold_the_whole_path(source, tmp_path):
+    repo, commit = source
+    left_out = Source(git=repo.as_uri(), commit=commit, paths=["tasks", "!tasks/tax"])
+    assert not (fetch(left_out, tmp_path, cache=tmp_path / "cache") / "tasks" / "tax").exists()
+    whole = left_out.model_copy(update={"paths": ["tasks"]})
+    assert (fetch(whole, tmp_path, cache=tmp_path / "cache") / "tasks" / "tax").is_dir()
+
+
+def test_a_checkout_without_a_note_of_its_paths_is_fetched_again_once(source, tmp_path):
+    repo, commit = source
+    pinned = Source(git=repo.as_uri(), commit=commit, paths=["tasks"])
+    cache = tmp_path / "cache"
+    folder = fetch(pinned, tmp_path, cache=cache)
+    (folder / FETCHED).write_text(f"{repo.as_uri()} {commit}\n")  # As an earlier honed left it.
+    (folder / "tasks" / "old").write_text("from the earlier fetch\n")
+    assert fetch(pinned, tmp_path, cache=cache) == folder and not (folder / "tasks" / "old").exists()
+    shutil.rmtree(repo)
+    assert fetch(pinned, tmp_path, cache=cache) == folder
+
+
 def test_a_lab_task_becomes_an_eval_on_its_deliverables(tmp_path):
     write_tasks(tmp_path)
     case = lab_task(tmp_path, tmp_path / "tasks" / "banking" / "review-banking-matter-2" / "task.json")

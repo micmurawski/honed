@@ -28,8 +28,8 @@ note](../development/benchmarks.md) explains the choices, and what the harness-o
 ```
 
 - **`source`:** a git repository pinned to a full commit hash. On first use, only that commit and only `paths` are
-  fetched, into `~/.cache/honed/benchmarks` (or `HONED_BENCHMARK_CACHE`). Alternatively, `{"path": "data"}` points to
-  a folder committed beside the manifest.
+  fetched, into `~/.cache/honed/benchmarks` (or `HONED_BENCHMARK_CACHE`). If you add a path later, the source is
+  fetched again. Alternatively, `{"path": "data"}` points to a folder committed beside the manifest.
 - **`format`:**
   - `lab`: one case per `tasks/**/task.json`, with the task's `documents/` as input files. Each rubric criterion
     becomes an assertion on the deliverables it names, which the agent must save at the top level of `output/`.
