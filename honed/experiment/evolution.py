@@ -13,13 +13,17 @@ import honed.evolve
 from honed.benchmark import Leak
 from honed.curation import BaseCurator
 from honed.evolve import FAILURE_MODES, USEFULNESS, Evolution
+from honed.evolve.round import _pending, _proposal_version
+from honed.evolve.setup import CACHE, WORKSPACE
 from honed.reflection import Prompt
 from honed.resources import AgentConfig, bump_version
+from honed.resources.git import _git, branch_name
+from honed.resources.harness import installed_agents
 from honed.resources.journal import Kept
 from honed.verification.record import same_content
 
 from .session import curatable
-from .settings import TEST_SPLIT, Experiment, _write
+from .settings import HARNESS, TEST_SPLIT, Experiment, _write
 
 CURATE_INSTRUCTION = "Never write a matter's facts, names, figures or wording into the configuration."
 _PACKAGED = Path(honed.evolve.__file__).parent / "skills" / "evolve" / "prompts" / "curate.md"
@@ -54,6 +58,39 @@ def _record(experiment: Experiment, group: int, outcome: Outcome) -> None:
     path = _path(experiment, group)
     path.parent.mkdir(exist_ok=True)
     _write(path, json.dumps(asdict(outcome), indent=2) + "\n")
+
+
+def unfinished(experiment: Experiment) -> str | None:
+    """What a stopped evolution left in the project's workspace that only a person can finish or drop: an open
+    proposal, or a release not yet committed or installed. None when there is nothing."""
+    workspace, release = experiment.project / WORKSPACE, experiment.release()
+    if (version := _proposal_version(workspace)) is not None:
+        return f"proposal {version} is open"
+    if pending := _pending(workspace):
+        return f"the workspace has uncommitted changes: {pending}"
+    installed = installed_agents(experiment.project).get(release.name, {}).get(HARNESS)
+    if installed != release.version:
+        return f"the workspace's release is {release.version}, and {installed} is installed"
+    return None
+
+
+def settled(experiment: Experiment, group: int, used: str) -> tuple[str | None, str | None] | None:
+    """The version ``group``'s evolution made and why it made none, when it only has to be recorded; None when it has
+    to run. ``used`` is the version the group's sessions had. Call it when nothing is ``unfinished``."""
+    outcome = read_outcome(experiment, group)
+    if outcome is None:
+        return None
+    installed = experiment.release().version
+    if installed != used:
+        return installed, None
+    if outcome.kind != "candidate":
+        return None, outcome.reason
+    # Discarding a proposal leaves neither of these: the round stopped before it opened the proposal.
+    workspace = experiment.project / WORKSPACE
+    proposal = branch_name(workspace, "proposal", outcome.version or "")
+    if (experiment.project / CACHE / "round.json").is_file() or _git(workspace, "branch", "--list", proposal):
+        return None
+    return None, "the proposal was not applied (discarded by hand)"
 
 
 def _kept_reason(evolution: Evolution, candidate: AgentConfig) -> str:

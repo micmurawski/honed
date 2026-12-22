@@ -5,13 +5,16 @@ import json
 
 import pytest
 
+import honed.evolve
 from honed.curation import Curator
 from honed.experiment.learn import learn
 from honed.experiment.settings import ExperimentError, drawn_order, open_experiment
 from honed.reflection import ReflectionError
 from honed.reflection.runtimes import ClaudeRuntime
+from honed.resources import AgentConfig
 from honed.sandbox import Docker
 from honed.sessions import Sessions
+from honed.verification.task import LimitReached
 
 from .test_curation import ScriptedCurator
 from .test_experiment_session import Learner
@@ -210,6 +213,139 @@ def test_a_failed_reflection_repeats_the_session_and_imports_nothing_of_it(tmp_p
     assert reflections_in(folder) == sorted([first.id, second.id])
     with Sessions(folder / "index" / "learning.sqlite") as index:
         assert sorted(session.id for session in index.list()) == ["s1", "s3"]  # s2 is the one set aside.
+
+
+def summary(learned):
+    return learned.versions, [(episode.task, episode.used, episode.result, episode.made, episode.reason)
+                              for episode in learned.episodes]
+
+
+def failing_once(log, error=None):
+    """``adding``, but the second curation fails: with ``error``, or by ending without a result."""
+    curator = adding(log)
+    whole = curator.script
+
+    def script(root, tool):
+        if log.count("curator") != 1 or "failed curator" in log:
+            return whole(root, tool)
+        log.append("failed curator")
+        if error is not None:
+            raise error
+
+    curator.script = script
+    return curator
+
+
+@pytest.mark.parametrize("error, why", [
+    (None, "without calling finish"),
+    (ReflectionError("incomplete", "Claude turn failed: usage limit reached"), "usage limit reached"),
+    (LimitReached("credit limit reached"), "credit limit reached")])
+def test_a_failed_evolution_runs_again_without_a_session(tmp_path, example, error, why):
+    source, folder, log = example(4), tmp_path / "trial", []
+    whole = start(tmp_path / "whole", source, Worker([]), adding([]), evolve_every=2)
+    worker, curator = Worker(log), failing_once(log, error)
+    with pytest.raises(ExperimentError, match=f"evolution of group 2: .*{why}.*same command continues"):
+        start(folder, source, worker, curator, evolve_every=2)
+    assert log == ["session", "session", "curator", "session", "session", "failed curator"]
+    learned = start(folder, source, worker, curator)
+    assert log[6:] == ["curator"] and learned.finished and summary(learned) == summary(whole)
+
+
+def stop(monkeypatch, module, name, after=False):
+    """Stop the command where it calls ``module.name``, or once that has returned."""
+    whole = getattr(module, name)
+
+    def stopped(*args, **kwargs):
+        if after:
+            whole(*args, **kwargs)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(module, name, stopped)
+
+
+@pytest.mark.parametrize("name, after", [("commit_journal", False), ("_finish_round", False), ("_finish_round", True)])
+def test_a_stop_before_the_proposal_is_open_loses_no_version(tmp_path, example, monkeypatch, name, after):
+    source, folder, log = example(2), tmp_path / "trial", []
+    whole = start(tmp_path / "whole", source, Worker([]), adding([]))
+    worker, curator = Worker(log), adding(log)
+    with monkeypatch.context() as patched, pytest.raises(KeyboardInterrupt):
+        stop(patched, honed.evolve.round, name, after)  # The outcome is written, the proposal not checked out.
+        start(folder, source, worker, curator)
+    assert json.loads((folder / "evolution" / "group-01.json").read_text())["kind"] == "candidate"
+    assert summary(start(folder, source, worker, curator)) == summary(whole)
+    assert log.count("session") == 2
+
+
+@pytest.fixture
+def left_open(tmp_path, example, monkeypatch):
+    """An experiment of two tasks stopped with its first proposal open: its folder, how to go on, and the log."""
+    source, folder, log = example(2), tmp_path / "trial", []
+    worker, curator = Worker(log), adding(log)
+    with monkeypatch.context() as patched, pytest.raises(KeyboardInterrupt):
+        stop(patched, honed.evolve, "apply")
+        start(folder, source, worker, curator)
+    return folder, lambda: start(folder, source, worker, curator), log
+
+
+def refused_by_hand(folder, go_on, log):
+    """Going on is refused with what to do by hand, and runs and records nothing."""
+    before, steps = list(log), (folder / "steps.jsonl").read_text()
+    with pytest.raises(ExperimentError, match="evolution of group 1: ") as refused:
+        go_on()
+    assert "`honed evolve apply`" in str(refused.value) and "`honed evolve discard`" in str(refused.value)
+    assert log == before and (folder / "steps.jsonl").read_text() == steps
+
+
+def test_an_open_proposal_is_finished_by_hand_first(left_open):
+    refused_by_hand(*left_open)
+
+
+def test_an_unfinished_release_is_finished_by_hand_first(left_open, monkeypatch):
+    with monkeypatch.context() as patched, pytest.raises(KeyboardInterrupt):
+        stop(patched, AgentConfig, "install")  # The workspace has the release, the project not yet.
+        honed.evolve.apply(left_open[0] / "project")
+    refused_by_hand(*left_open)
+
+
+def test_uncommitted_changes_in_the_workspace_are_finished_by_hand_first(left_open):
+    project = left_open[0] / "project"
+    honed.evolve.discard(project)
+    (project / ".honed" / "workspace" / "context" / "CLAUDE.md").write_text("Half a change.\n")
+    refused_by_hand(*left_open)
+
+
+def test_a_proposal_applied_by_hand_is_the_version_made(left_open):
+    folder, go_on, log = left_open
+    assert honed.evolve.apply(folder / "project").version == "1.0.1"
+    learned = go_on()
+    assert log == ["session", "curator", "session", "curator"]  # The last two are the second episode's.
+    assert learned.finished and learned.versions == ["1.0.1", "1.0.2"]
+    assert [(episode.used, episode.made, episode.reason) for episode in learned.episodes] == [
+        ("1.0.0", "1.0.1", None), ("1.0.1", "1.0.2", None)]
+
+
+def test_a_proposal_discarded_by_hand_makes_no_version(left_open):
+    folder, go_on, log = left_open
+    honed.evolve.discard(folder / "project")
+    learned = go_on()
+    assert log == ["session", "curator", "session", "curator"]
+    assert [(episode.used, episode.made, episode.reason) for episode in learned.episodes] == [
+        ("1.0.0", None, "the proposal was not applied (discarded by hand)"), ("1.0.0", "1.0.1", None)]
+
+
+def test_an_outcome_without_a_proposal_is_recorded_without_a_second_curation(tmp_path, example, monkeypatch):
+    source, folder, log = example(1), tmp_path / "trial", []
+
+    def keep(root, tool):
+        log.append("curator")
+        tool("finish", summary="The rules helped.")
+
+    worker, curator = Worker(log), ScriptedCurator(keep)
+    with monkeypatch.context() as patched, pytest.raises(KeyboardInterrupt):
+        stop(patched, honed.evolve.round, "_finish_round", after=True)
+        start(folder, source, worker, curator)
+    (episode,) = start(folder, source, worker, curator).episodes
+    assert (episode.made, episode.reason, log) == (None, "The rules helped.", ["session", "curator"])
 
 
 def test_by_default_claude_code_works_and_curates_in_the_benchmarks_image(tmp_path, example, monkeypatch):

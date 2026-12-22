@@ -13,7 +13,7 @@ from honed.reflection.runtimes import ClaudeRuntime, Runtime
 from honed.sandbox import Docker
 from honed.verification.task import LimitReached
 
-from .evolution import evolve_group
+from .evolution import evolve_group, settled, unfinished
 from .session import EpisodeReflection, import_session, run_session, set_aside
 from .settings import (
     DEFAULTS,
@@ -109,11 +109,23 @@ def _session(experiment: Experiment, number: int, task: str, runtime: Runtime, e
 
 
 def _evolution(experiment: Experiment, group: int, curator: BaseCurator, echo: Callable[[str], None]) -> None:
-    ids = [found.id for episode in experiment.episodes() if _group(experiment, episode.number)[0] == group
-           for found in episode.reflections]
-    outcome = evolve_group(experiment, group, ids, curator)
-    echo(f"  released version {outcome.version}" if outcome.version else f"  no new version: {outcome.reason}")
-    experiment.finish_step({"step": "evolution", "group": group, "made": outcome.version, "reason": outcome.reason})
+    if left := unfinished(experiment):
+        raise ExperimentError(f"evolution of group {group}: {left}. In {experiment.project}, finish it by hand with "
+                              "`honed evolve apply` or drop it with `honed evolve discard`, then run the same command "
+                              "again")
+    episodes = [episode for episode in experiment.episodes() if _group(experiment, episode.number)[0] == group]
+    done = settled(experiment, group, episodes[-1].used)
+    if done is None:
+        try:
+            outcome = evolve_group(experiment, group, [found.id for episode in episodes
+                                                       for found in episode.reflections], curator)
+        except Exception as exc:  # Whatever a curator raises.
+            raise ExperimentError(f"evolution of group {group}: {exc}. The same command continues: it goes on with "
+                                  "this evolution, and repeats no session") from exc
+        done = outcome.version, outcome.reason
+    made, reason = done
+    echo(f"  released version {made}" if made else f"  no new version: {reason}")
+    experiment.finish_step({"step": "evolution", "group": group, "made": made, "reason": reason})
 
 
 def _sandbox() -> Docker:
@@ -138,7 +150,10 @@ def learn(folder: Path, *, example: Path, model: str | None = None, tasks: int |
     session uses. After the last episode the configuration is frozen: called again, it changes nothing.
 
     A session that fails, reaches its time limit or a usage limit, or leaves a failed reflection raises
-    ``ExperimentError``. The same call again sets its run aside and starts the task from the beginning.
+    ``ExperimentError``. The same call again sets its run aside and starts the task from the beginning. An
+    evolution that fails raises it too, and the same call again runs it from the reflections already kept, without a
+    new session. One that stopped with its proposal open or its release half made is first finished or discarded by
+    hand.
 
     An option left out has its stored value, or at the first start its default (``settings.DEFAULTS``). By default
     Claude Code works on the tasks and curates, with ``model``, in the image ``HONED_BENCHMARK_IMAGE`` with the
