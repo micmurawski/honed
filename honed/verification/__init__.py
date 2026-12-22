@@ -19,6 +19,7 @@ from .grading import (
 )
 from .record import VERIFICATIONS_FILE, load_verifications, record_verification, verification_record
 from .replay import REPLAYED, replay
+from .setup import NO_SETUP, RUN_PROTOCOL, UNKNOWN, SetupRecord, compare_setups
 from .verifier import (
     BASELINE,
     OLD_SKILL,
@@ -34,8 +35,11 @@ from .verifier import (
 __all__ = [
     "BASELINE",
     "GRADING_TOOL",
+    "NO_SETUP",
     "OLD_SKILL",
     "REPLAYED",
+    "RUN_PROTOCOL",
+    "UNKNOWN",
     "VERIFICATIONS_FILE",
     "WITHOUT_SKILL",
     "WITH_SKILL",
@@ -51,7 +55,9 @@ __all__ = [
     "Incomplete",
     "ProceduralGrader",
     "Run",
+    "SetupRecord",
     "Verifier",
+    "compare_setups",
     "document_text",
     "grade",
     "limit_reached",

@@ -174,7 +174,7 @@ class EventSequence:
     """Selected events with common rendering, export, search, and matching behavior."""
 
     @property
-    def selected_events(self) -> tuple[Any, ...]:
+    def selected_events(self) -> tuple[Any, ...]:  # Records of a session or trajectory, Events of a thread.
         raise NotImplementedError
 
     def to_markdown(self) -> str:
