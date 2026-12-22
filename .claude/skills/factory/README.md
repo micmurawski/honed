@@ -11,7 +11,7 @@ fac run .claude/skills/factory/factory.py:release --id release-0.5.0 --budget 5 
 .claude/skills/factory/pr.sh 12 15        # the pr flow on pull request #12, with a $15 budget
 ```
 
-The file defines three flows, so name one after the `:`.
+The file defines four flows, so name one after the `:`.
 
 ## `factory`: interview to pull request
 
@@ -19,7 +19,7 @@ The file defines three flows, so name one after the `:`.
 | --- | --- | --- | --- |
 | interview | asks what to build (or reads the issue you name), then only about decisions: harnesses, old data, privacy | answer | `.factory/REQUIREMENTS.md` |
 | spec | written, then read by a fresh reviewer (up to 3 rounds) | answer open questions, approve | `.factory/SPEC.md` |
-| plan | vertical slices with interfaces, checked by an analyst | approve | `.factory/tasks.md` |
+| plan | vertical slices with interfaces, in milestones; a check that the milestones fit, then an analyst | approve | `.factory/plan.md`, `.factory/tasks.md`, `.factory/MILESTONES.md` |
 | tasks | each task test first in its own worktree: tests, lint, private data, review; merged with tests and lint | help if one fails | code, docs |
 | hardening | the whole change: full tests (with the Graphify fixtures), lint, docs, wheel contents, private data, a branch review | | |
 | pull request | PR description in the repository's template, and a changelog entry under `## Unreleased` | approve | `.factory/PR.md`, `CHANGELOG.md` |
@@ -28,6 +28,27 @@ The file defines three flows, so name one after the `:`.
 interview >> spec * review * approve >> plan * review * approve >> each task
   >> hardening >> pull request * approve
 ```
+
+### Milestones
+
+The planner splits the work into milestones. Milestone 1 is a walking skeleton: the smallest end-to-end version that
+works and proves the design. Each later milestone only adds to it. `.factory/plan.md` holds every task, and
+`.factory/tasks.md` the ones this run builds: milestone 1 by default, or what `FACTORY_MILESTONES` names (`1-2`, or
+`2`). A Python check makes sure no task depends on a later milestone and that `tasks.md` copies the plan exactly.
+It then writes `.factory/MILESTONES.md`, with the tasks per milestone and a rough cost from earlier builds on this
+machine, for you to read before you approve the plan.
+
+To build the next milestone, start the `milestone` flow in a worktree of the branch the earlier run left, before
+`.factory/` is dropped:
+
+```sh
+git worktree add .claude/worktrees/<slug>-m2 factory/<run-id>/main
+cd .claude/worktrees/<slug>-m2
+FACTORY_MILESTONES=2 fac run .claude/skills/factory/factory.py:milestone --id <slug>-m2 --budget 30
+```
+
+It checks that the earlier milestones are built, writes `tasks.md` for the next one, and goes on as `factory` does
+from the plan's approval.
 
 After `approve-pr` the run ends with the change on `factory/<run-id>/main`. Opening the pull request is outward
 facing, so it is not in the recipe: the skill (`SKILL.md`) does it when you ask, and drops `.factory/` first.
@@ -95,7 +116,7 @@ because PyPI files are immutable and a person publishes.
 ## Files
 
 ```text
-factory.py   the three flows, the commands at the top, the Python checks
+factory.py   the four flows, the commands at the top, the Python checks
 prompts/     one Markdown file per step, plus house.md that every step gets first
 plugin/      skills the agents load with --plugin-dir (tdd, code-review, grilling, ...); see plugin/SOURCES.md
 pr.sh        starts the pr flow on a pull request's head

@@ -2,7 +2,7 @@
 name: factory
 description: Run honed's software factory, a mickro-factory recipe with three lines - an interview (from scratch or a GitHub issue) through spec, plan, test-first tasks, hardening and review to a branch with a pull request description; a GitHub pull request reviewed, improved, pushed until CI is green and commented on; and a release. Use when the user wants to build a feature or fix with the factory, have the factory review, improve or finish a pull request, run, check, watch, resume or adapt the factory or its prompts, open a pull request from a finished run, or prepare a honed release.
 metadata:
-  version: 0.2.0
+  version: 0.3.0
   mickro-factory: 0.3.2
 ---
 
@@ -33,6 +33,12 @@ and always pass a budget. Propose the command, with an `--id` made from what the
 ```sh
 fac run .claude/skills/factory/factory.py:factory --id <slug> --budget 30
 ```
+
+A run builds milestone 1 of the plan: a walking skeleton. `.factory/MILESTONES.md` lists every milestone with a rough
+cost; point the user to it when they approve the plan. `FACTORY_MILESTONES=1-2` (or any range) builds more in one
+run. The next milestone is its own run of the `milestone` flow, in a worktree of the branch the earlier run left
+(`factory/<id>/main`, which still holds `.factory/`), with `FACTORY_MILESTONES=<n>`; README.md has the commands.
+Build the next milestone before dropping `.factory/` for a pull request, or keep a copy of it.
 
 There is no idea input: the interview asks what to build first. Don't pass `--input idea=...`; fac ignores it
 without a word, so the description would be lost. For an issue, the user names it when the interview asks, and the
