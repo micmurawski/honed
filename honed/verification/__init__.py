@@ -3,7 +3,7 @@
 See ``docs/development/sandbox-and-verifier.md`` and https://agentskills.io/skill-creation/evaluating-skills.
 """
 
-from .evals import Assertion, Eval, Evals
+from .evals import Assertion, Eval, Evals, Provenance
 from .grading import (
     GRADING_TOOL,
     AgenticGrader,
@@ -19,7 +19,7 @@ from .grading import (
 )
 from .record import VERIFICATIONS_FILE, load_verifications, record_verification, verification_record
 from .replay import REPLAYED, replay
-from .setup import NO_SETUP, RUN_PROTOCOL, UNKNOWN, SetupRecord, compare_setups
+from .setup import NO_SETUP, RUN_PROTOCOL, UNKNOWN, SetupRecord, compare_setups, setup_record
 from .task import (
     BASELINE,
     OLD_SKILL,
@@ -56,6 +56,7 @@ __all__ = [
     "Incomplete",
     "LimitReached",
     "ProceduralGrader",
+    "Provenance",
     "Run",
     "SetupRecord",
     "Ungraded",
@@ -70,5 +71,6 @@ __all__ = [
     "replay",
     "run_script",
     "run_task",
+    "setup_record",
     "verification_record",
 ]

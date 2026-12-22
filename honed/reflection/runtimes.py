@@ -33,7 +33,7 @@ from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 from typing import Any
 
-from honed.sandbox import Host, Room, Sandbox, SandboxError, home_for, run_name
+from honed.sandbox import UNKNOWN, Host, Room, Sandbox, SandboxError, home_for, run_name
 from honed.sessions import InstalledSession
 
 
@@ -161,6 +161,21 @@ class Runtime(ABC):
         """
         raise ReflectionError("capability", f"{self.harness} cannot run a task yet; use claude, codex, pi or opencode")
 
+    def version(self) -> str:
+        """The harness's own version, as it reports it where it runs; ``"unknown"`` unless the runtime can tell."""
+        return UNKNOWN
+
+    def version_of(self, program: str) -> str:
+        """The first line ``program --version`` prints in the runtime's sandbox, or ``"unknown"`` when it cannot."""
+        try:
+            with (tempfile.TemporaryDirectory(prefix="honed-version-") as directory,
+                  home_for(self.sandbox) as home):
+                output = _exec(self.sandbox, [program, "--version"], room=Room(Path(directory), home=home),
+                               timeout=min(self.timeout, 60), strict=True)
+        except (ReflectionError, SandboxError, OSError):
+            return UNKNOWN
+        return output.strip().partition("\n")[0].strip() or UNKNOWN
+
     def _task(self, command: list[str], project: Path, prompt: str | None, home: Path | None,
               unsafe_host: bool, *, model_flag: str | None = None, read_only: tuple[Path, ...] = (),
               env: Mapping[str, str] | None = None) -> tuple[str, float]:
@@ -182,7 +197,8 @@ NESTING = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SSE_PORT")
 
 
 def _run(command: list[str], *, cwd: Path, timeout: float, stdin: str | None = None,
-        env_overrides: dict[str, str] | None = None) -> str:
+        env_overrides: dict[str, str] | None = None, strict: bool = False) -> str:
+    """The command's output. One that failed but printed some is still read, unless ``strict``."""
     executable = shutil.which(command[0])
     if executable is None:
         raise ReflectionError("missing_runtime", f"{command[0]} is not installed or not on PATH")
@@ -199,16 +215,17 @@ def _run(command: list[str], *, cwd: Path, timeout: float, stdin: str | None = N
         )
     except subprocess.TimeoutExpired as exc:
         raise ReflectionError("timeout", f"{command[0]} did not finish within {timeout:.0f}s") from exc
-    if result.returncode != 0 and not result.stdout.strip():
+    if result.returncode != 0 and (strict or not result.stdout.strip()):
         raise ReflectionError("runtime_failed", f"{command[0]} failed: {result.stderr.strip()[-500:]}")
     return result.stdout
 
 
 def _exec(sandbox: Sandbox, command: list[str], *, room: Room, timeout: float, stdin: str | None = None,
-          env_overrides: Mapping[str, str] | None = None) -> str:
+          env_overrides: Mapping[str, str] | None = None, strict: bool = False) -> str:
     """Run a harness command in ``sandbox``; on this machine exactly as ``_run`` does."""
+    extra: dict[str, Any] = {"strict": True} if strict else {}
     if not sandbox.isolated:
-        extra = {"env_overrides": dict(env_overrides)} if env_overrides else {}
+        extra |= {"env_overrides": dict(env_overrides)} if env_overrides else {}
         return _run(command, cwd=room.cwd or room.workspace, timeout=timeout, stdin=stdin, **extra)
     try:
         sandbox.check()
@@ -217,7 +234,7 @@ def _exec(sandbox: Sandbox, command: list[str], *, room: Room, timeout: float, s
     name = run_name()
     wrapped = sandbox.wrap(command, room, env=env_overrides or {}, name=name)
     try:
-        return _run(wrapped, cwd=room.workspace, timeout=timeout, stdin=stdin)
+        return _run(wrapped, cwd=room.workspace, timeout=timeout, stdin=stdin, **extra)
     except ReflectionError as exc:
         if exc.code == "timeout":
             sandbox.stop(name)  # Killing the docker client leaves its container running.
@@ -244,6 +261,9 @@ _CODEX_OVERRIDES = (
 
 class CodexRuntime(Runtime):
     harness = "codex"
+
+    def version(self) -> str:
+        return self.version_of("codex")
 
     @contextmanager
     def conversation(
@@ -355,6 +375,9 @@ def _codex_thread_total(rollout: Path) -> Usage:
 
 class ClaudeRuntime(Runtime):
     harness = "claude"
+
+    def version(self) -> str:
+        return self.version_of("claude")
 
     @contextmanager
     def conversation(
@@ -473,6 +496,9 @@ def _claude_cwd(installed: InstalledSession) -> str:
 
 class PiRuntime(Runtime):
     harness = "pi"
+
+    def version(self) -> str:
+        return self.version_of("pi")
 
     @contextmanager
     def conversation(
@@ -595,6 +621,9 @@ class OpenCodeRuntime(Runtime):
     """Runs OpenCode's own CLI with a per-run MCP connection and restricted permissions."""
 
     harness = "opencode"
+
+    def version(self) -> str:
+        return self.version_of("opencode")
 
     @contextmanager
     def conversation(

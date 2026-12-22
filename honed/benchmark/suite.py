@@ -19,13 +19,14 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel, Field
 
 from honed.resources.agent import AgentConfig
-from honed.verification.evals import Evals
+from honed.verification.evals import Evals, Provenance, sha256
 
 from . import formats
 from .guard import Leak, held_out_runs, leaks
@@ -82,8 +83,20 @@ class Suite:
     def all(self, *, cache: Path | None = None) -> Evals:
         """Every case of the benchmark, in no split."""
         if self._all is None:
-            self._all = formats.load(self.manifest.format, self.fetch(cache=cache), self.name)
+            loaded = formats.load(self.manifest.format, self.fetch(cache=cache), self.name)
+            text, source = formats.task_text(self.manifest.format), self.manifest.source
+            self._all = loaded.with_provenance(Provenance(
+                task_text=sha256(text) if text is not None else None,
+                # No commit pins a benchmark committed with the project: a hash of all of it does.
+                source=f"{source.git}@{source.commit}" if source.git is not None else loaded.provenance.source,
+                split=None))
         return self._all
+
+    def _select(self, split: str) -> Evals:
+        """The cases of ``split``, which say that they come from it."""
+        chosen = self.all().select(self._ids(split), benchmark=self.subject(split))
+        assert self.split is not None  # ``_ids`` found the split in it.
+        return chosen.with_provenance(replace(chosen.provenance, split=self.split.fingerprint(split)))
 
     def cases(self) -> list[dict[str, Any]]:
         """Each case's id and metadata: what ``split.build`` draws from."""
@@ -112,7 +125,7 @@ class Suite:
         """The cases of a split a loop may learn from. A held-out split is refused: use ``held_out``."""
         if self.split is not None and split in self.split.held_out:
             raise HeldOutError(f"{split!r} is held out: a loop never reads it; report on it with held_out()")
-        return self.all().select(self._ids(split), benchmark=self.subject(split))
+        return self._select(split)
 
     def held_out(self, split: str = "test", *, agent: AgentConfig, again: bool = False) -> Evals:
         """The cases of a held-out split, to report on ``agent``: refused when the workspace records a run of it on
@@ -125,7 +138,7 @@ class Suite:
         if done and not again:
             raise HeldOutError(f"{agent.version} was run on {split!r} already ({done[-1]['at']}); pass again=True "
                                "to run it once more")
-        return self.all().select(self._ids(split), benchmark=self.subject(split))
+        return self._select(split)
 
     def leaks(self, agent: AgentConfig, split: str = "test", *, words: int = 8) -> list[Leak]:
         """Text of ``split``'s cases that ``agent``'s files contain (see ``guard.leaks``)."""

@@ -173,6 +173,42 @@ def test_a_suite_reads_dev_and_keeps_test_for_reports(source, agent, tmp_path, m
     assert suite.held_out("test", agent=workspace, again=True).evals
 
 
+def test_a_suites_evals_say_where_they_come_from_also_in_a_sample(source, agent, tmp_path, monkeypatch):
+    repo, commit = source
+    monkeypatch.setenv("HONED_BENCHMARK_CACHE", str(tmp_path / "cache"))
+    ids = [f"{area}/review-{area}-matter-0" for area in AREAS]
+    split = {"splits": {"dev": ids, "test": ["tax/review-tax-matter-1"]}}
+    pinned = Suite.load(bench_folder(tmp_path / "pinned", {"git": repo.as_uri(), "commit": commit}, split))
+    dev = pinned.evals("dev")
+    assert dev.provenance.source == f"{repo.as_uri()}@{commit}"
+    assert dev.provenance.split == Split(**split).fingerprint("dev")
+    assert dev.provenance.task_text.startswith("sha256:")  # What the lab format says around the instructions.
+    assert dev.select(ids[:3]).provenance == dev.provenance  # A sample is not another setup.
+    test = pinned.held_out("test", agent=agent.init_workspace(tmp_path / "ws"))
+    assert test.provenance.split == Split(**split).fingerprint("test") != dev.provenance.split
+    assert pinned.all().provenance.split is None
+
+    write_tasks(tmp_path / "committed" / "data")
+    folder = bench_folder(tmp_path / "committed", {"path": "data"}, split)
+    before = Suite.load(folder).evals("dev")
+    assert before.provenance.source.startswith("sha256:")
+    assert before.select(ids[:3]).provenance == before.provenance == Suite.load(folder).evals("dev").provenance
+    other = folder / "data" / "tasks" / "banking" / "review-banking-matter-2" / "documents" / "exhibit-0.eml"
+    other.write_text("Another exhibit")  # In no split: the source is the whole benchmark.
+    after = Suite.load(folder).evals("dev").provenance
+    assert after.source != before.provenance.source and after.split == before.provenance.split
+
+
+def test_a_committed_evals_json_has_no_task_text_of_its_own(tmp_path):
+    data = tmp_path / "bench" / "data"
+    data.mkdir(parents=True)
+    (data / "evals.json").write_text(json.dumps({"benchmark": "x", "evals": [{"id": 1, "prompt": "Do it"}]}))
+    (tmp_path / "bench" / "benchmark.json").write_text(json.dumps(
+        {"name": "mine", "source": {"path": "data"}, "format": "evals"}))
+    (tmp_path / "bench" / "split.json").write_text(json.dumps({"splits": {"dev": ["1"]}, "held_out": []}))
+    assert Suite.load(tmp_path / "bench").evals("dev").provenance.task_text is None
+
+
 def test_a_configuration_that_quotes_a_case_leaks_it(agent, tmp_path):
     write_tasks(tmp_path)
     from honed.verification import Evals

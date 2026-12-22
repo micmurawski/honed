@@ -22,8 +22,10 @@ Fields it uses that the guide does not have:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -94,6 +96,19 @@ class Eval(BaseModel):
         return {name: value.replace("{project}", str(project.resolve())) for name, value in self.variables.items()}
 
 
+def sha256(content: str | bytes) -> str:
+    return "sha256:" + hashlib.sha256(content.encode() if isinstance(content, str) else content).hexdigest()
+
+
+@dataclass(frozen=True)
+class Provenance:
+    """Where evals come from, as a run's setup record says it."""
+
+    task_text: str | None  # The hash of the text around the tasks' instructions; None without such text.
+    source: str  # The benchmark's source and commit, or a hash of the cases and their files.
+    split: str | None  # The fingerprint of the whole split, also when only some of its cases are selected.
+
+
 class Evals(BaseModel):
     """A skill's test cases, or a benchmark's. ``root`` is the folder ``files`` are relative to: the skill's folder,
     as in the guide's layout ``<skill>/evals/evals.json``, or the benchmark's source."""
@@ -103,6 +118,7 @@ class Evals(BaseModel):
     benchmark: str | None = None
     evals: list[Eval]
     _root: Path | None = PrivateAttr(default=None)
+    _provenance: Provenance | None = PrivateAttr(default=None)
 
     @model_validator(mode="after")
     def _one_subject(self) -> Evals:
@@ -131,8 +147,25 @@ class Evals(BaseModel):
             raise ValueError(f"no such eval: {', '.join(missing[:5])}" + (" …" if len(missing) > 5 else ""))
         chosen = type(self)(skill_name=self.skill_name, benchmark=benchmark or self.benchmark,
                             evals=[by_id[case_id] for case_id in ids])
-        chosen._root = self._root
+        chosen._root, chosen._provenance = self._root, self._provenance
         return chosen
+
+    @property
+    def provenance(self) -> Provenance:
+        """Where the evals come from: as set by ``with_provenance`` (a selection keeps it), else known by a hash of
+        these cases and their files, read now."""
+        if self._provenance is not None:
+            return self._provenance
+        # Without defaults, so that a field added to the format later does not change the hash of older cases.
+        cases = [[case.model_dump(mode="json", exclude_defaults=True),
+                  [sha256(self.source(file, case).read_bytes()) for file in case.files]] for case in self.evals]
+        return Provenance(task_text=None, source=sha256(json.dumps(cases, sort_keys=True)), split=None)
+
+    def with_provenance(self, provenance: Provenance) -> Evals:
+        """The same evals, said to come from ``provenance``."""
+        copy = self.model_copy()
+        copy._provenance = provenance
+        return copy
 
     @field_validator("evals")
     @classmethod

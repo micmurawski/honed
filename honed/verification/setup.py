@@ -13,10 +13,15 @@ from collections.abc import Collection, Mapping
 from dataclasses import asdict, dataclass, fields
 from typing import Any, ClassVar
 
+from honed.reflection.runtimes import Runtime
+from honed.resources.agent import AgentConfig
+from honed.sandbox import UNKNOWN
+
+from .evals import Evals
+
 # How honed prepares and runs a task. Raise it by hand when honed changes that (what a run's project holds, how the
 # configuration is installed, how the agent is started), so that runs made before are not taken for the same setup.
 RUN_PROTOCOL: int = 1
-UNKNOWN = "unknown"
 NO_SETUP = "no setup recorded"  # What a comparison returns when a run has no record.
 
 
@@ -58,6 +63,21 @@ class SetupRecord:
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> SetupRecord:
         return cls(**{item.name: data[item.name] for item in fields(cls)})
+
+
+def setup_record(agent: AgentConfig, evals: Evals, runtime: Runtime, *, runs: int,
+                 experiment: str | None = None) -> SetupRecord:
+    """What a run of ``agent`` on ``evals`` with ``runtime`` is made with, ``runs`` times per task. It asks the
+    runtime for its harness's version and the sandbox for its image, each time."""
+    from honed.evolve.setup import honed_version  # Not above: honed.evolve imports this package.
+
+    origin = evals.provenance
+    return SetupRecord(
+        configuration=agent.files().revision, harness=runtime.harness, harness_version=runtime.version(),
+        model=runtime.model or UNKNOWN, task_text=origin.task_text, source=origin.source, split=origin.split,
+        runs=runs, image=runtime.sandbox.image_id(), protocol=RUN_PROTOCOL, effort=runtime.effort or None,
+        timeout=runtime.timeout, honed=honed_version(), experiment=experiment,
+    )
 
 
 def compare_setups(
