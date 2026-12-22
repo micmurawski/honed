@@ -1,11 +1,13 @@
 """Where a benchmark's data comes from: a folder in the repository, or a git repository pinned to one commit.
 
 A pinned source is fetched once into a cache (``~/.cache/honed/benchmarks``, or ``HONED_BENCHMARK_CACHE``), shallow
-and sparse: only that commit, only the ``paths`` asked for. The repository keeps the pin, not the data.
+and sparse: only that commit, only the ``paths`` asked for. A checkout that lacks a path asked for later is fetched
+again. The repository keeps the pin, not the data.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -14,7 +16,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field, model_validator
 
-FETCHED = ".honed-fetched"  # Written last: a folder without it is an interrupted fetch.
+FETCHED = ".honed-fetched"  # Written last: a folder without it is an interrupted fetch. Notes the paths held.
 
 
 class SourceError(RuntimeError):
@@ -55,9 +57,22 @@ def _git(*args: str | Path, cwd: Path | None = None) -> str:
     return done.stdout.strip()
 
 
+def _holds(checkout: Path, paths: list[str]) -> bool:
+    """Whether a cached checkout has all of ``paths`` (none: the whole repository), by the note its fetch left."""
+    try:
+        held = json.loads((checkout / FETCHED).read_text(encoding="utf-8"))["paths"]
+    except (FileNotFoundError, ValueError):  # Interrupted, or fetched by a honed that did not note the paths.
+        return False
+    if not held or held == paths:
+        return True
+    if not paths or any(path.startswith("!") for path in held):  # "!" leaves files out of the other paths.
+        return False
+    return all(any(path == has or path.startswith(has.rstrip("/") + "/") for has in held) for path in paths)
+
+
 def fetch(source: Source, folder: Path, *, cache: Path | None = None) -> Path:
     """The folder holding ``source``: ``folder / path`` for a committed one; for a pinned one, its checkout in the
-    cache, fetched first if it is not there."""
+    cache, fetched first if it is not there or lacks some of the source's ``paths``."""
     if source.path is not None:
         found = (folder / source.path).resolve()
         if not found.is_dir():
@@ -66,7 +81,7 @@ def fetch(source: Source, folder: Path, *, cache: Path | None = None) -> Path:
     assert source.git is not None and source.commit is not None
     slug = re.sub(r"[^A-Za-z0-9]+", "-", source.git.removesuffix(".git").split("://")[-1]).strip("-")[-60:]
     target = (cache or cache_root()) / f"{slug}-{source.commit[:12]}"
-    if (target / FETCHED).is_file():
+    if _holds(target, source.paths):
         return target
     partial = target.with_name(target.name + ".partial")
     shutil.rmtree(partial, ignore_errors=True)
@@ -82,7 +97,8 @@ def fetch(source: Source, folder: Path, *, cache: Path | None = None) -> Path:
     _git("-c", "advice.detachedHead=false", "checkout", "-q", source.commit, cwd=partial)
     if _git("rev-parse", "HEAD", cwd=partial) != source.commit:
         raise SourceError(f"{source.git} at {source.commit} checked out something else")
-    (partial / FETCHED).write_text(f"{source.git} {source.commit}\n", encoding="utf-8")
+    note = {**source.describe(), "paths": source.paths}
+    (partial / FETCHED).write_text(json.dumps(note) + "\n", encoding="utf-8")
     shutil.rmtree(target, ignore_errors=True)
     partial.rename(target)
     return target
