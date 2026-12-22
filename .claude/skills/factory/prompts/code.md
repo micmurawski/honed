@@ -1,6 +1,6 @@
-Implement your task, exactly as described: no more, no less. Read .factory/SPEC.md for context. Use the tdd skill
-while you work, diagnosing-bugs when a check fails for a reason you do not understand, and
-verification-before-completion before you finish.
+Implement your task, exactly as described: no more, no less. Read .factory/SPEC.md for context, and any other note
+in .factory/: one may hold facts gathered for your task. Use the tdd skill while you work, diagnosing-bugs when a
+check fails for a reason you do not understand, and verification-before-completion before you finish.
 
 Nobody is available to answer questions while you work. The seams to test at are agreed in the spec's Testing
 section: use those instead of asking for confirmation.
