@@ -3,6 +3,7 @@ the project), its split, the held-out guard, the score, the CLI, and a round of 
 agent, grader, reflector and curator."""
 
 import dataclasses
+import hashlib
 import json
 import shutil
 import subprocess
@@ -32,7 +33,7 @@ from honed.cli import main
 from honed.reflection import Conversation, Runtime, TaskRun, Usage
 from honed.sandbox import Docker
 from honed.sessions.stores import claude_project_folder
-from honed.verification import WITH_SKILL, Benchmark, Verifier
+from honed.verification import WITH_SKILL, Benchmark, Verifier, run_task, setup_record
 from honed.verification.record import record_verification, verification_record
 
 from .test_evolve import make_project
@@ -41,6 +42,7 @@ AREAS = {"antitrust": 3, "banking": 3, "real-estate": 2, "tax": 2}
 RECIPE = Path(__file__).resolve().parents[1] / "honed" / "evolve" / "recipes" / "benchmark.py"
 LAB_EXAMPLE = Path(__file__).resolve().parents[1] / "examples" / "legal-bench" / "project" / "benchmarks" / "lab"
 LAB_COMMIT = "d2c8fbbb91f381591e27ce7ed08d2a22969b0a00"
+SYSTEM_PROMPT = "# Synthetic workspace\n\nRead `$DOCUMENTS_DIR`, write to `$OUTPUT_DIR` — {nothing} to fill in.\n"
 
 
 def git(root, *args):
@@ -49,7 +51,10 @@ def git(root, *args):
 
 
 def write_tasks(root: Path) -> None:
-    """LAB's layout: tasks/<area>/<task>/task.json and documents/. Bigger tasks have more criteria and documents."""
+    """LAB's layout: its harness's system prompt, and tasks/<area>/<task>/task.json and documents/. Bigger tasks have
+    more criteria and documents."""
+    (root / "lab_core" / "harness").mkdir(parents=True)
+    (root / "lab_core" / "harness" / "system_prompt.md").write_text(SYSTEM_PROMPT, encoding="utf-8")
     for area, count in AREAS.items():
         for index in range(count):
             folder = root / "tasks" / area / f"review-{area}-matter-{index}"
@@ -109,19 +114,15 @@ def test_a_pinned_source_is_fetched_once_only_the_paths_asked(source, tmp_path):
 
 
 def test_a_checkout_that_lacks_a_wanted_path_is_fetched_again(source, tmp_path):
-    repo, _ = source
-    (repo / "lab_core").mkdir()
-    (repo / "lab_core" / "system_prompt.md").write_text("Work as a lawyer.\n")
-    git(repo, "add", "-A")
-    git(repo, "commit", "-q", "-m", "lab_core")
-    commit, cache = git(repo, "rev-parse", "HEAD"), tmp_path / "cache"
+    repo, commit = source
+    cache = tmp_path / "cache"
 
     def fetched(*paths: str) -> Path:
         return fetch(Source(git=repo.as_uri(), commit=commit, paths=list(paths)), tmp_path, cache=cache)
 
     assert not (fetched("tasks") / "lab_core").exists()
     folder = fetched("tasks", "lab_core")
-    assert (folder / "lab_core" / "system_prompt.md").is_file() and (folder / "tasks" / "tax").is_dir()
+    assert (folder / "lab_core" / "harness" / "system_prompt.md").is_file() and (folder / "tasks" / "tax").is_dir()
     shutil.move(repo, tmp_path / "away")
     assert fetched("tasks", "lab_core") == folder  # Now it holds both: the source is not asked again.
     assert fetched("lab_core") == fetched("tasks/tax") == folder  # It holds more than asked.
@@ -162,9 +163,53 @@ def test_a_lab_task_becomes_an_eval_on_its_deliverables(tmp_path):
     assert case.deliverables == ["output/memo.md"]
     assert case.assertions[0].id == "C-000" and case.assertions[0].deliverables == ["output/memo.md"]
     assert case.assertions[0].text.startswith("C-000 Point 0: PASS if the memo flags")
-    assert "top level of `output/`" in case.prompt and case.prompt.startswith("Review the banking matter.")
     assert case.metadata["area"] == "banking" and case.metadata["criteria"] == 4
     assert case.metadata["documents"] == 3 and case.metadata["source_kinds"] == ["eml"]
+
+
+def test_a_lab_tasks_prompt_is_labs_own_text_then_the_instructions(tmp_path):
+    from honed.benchmark.formats import system_prompt
+
+    write_tasks(tmp_path)
+    task_json = tmp_path / "tasks" / "banking" / "review-banking-matter-2" / "task.json"
+    assert system_prompt(tmp_path) == SYSTEM_PROMPT
+    wanted = SYSTEM_PROMPT + "\nReview the banking matter.\n\nOutput: `memo.md`."
+    assert lab_task(tmp_path, task_json).prompt == wanted
+    (tmp_path / "lab_core" / "harness" / "system_prompt.md").write_text(SYSTEM_PROMPT.rstrip("\n"), encoding="utf-8")
+    assert lab_task(tmp_path, task_json).prompt == wanted  # One blank line, also when the file's last line has no end.
+
+
+def test_a_lab_task_runs_in_labs_layout(agent, tmp_path):
+    write_tasks(tmp_path / "bench" / "data")
+    folder = bench_folder(tmp_path / "bench", {"path": "data"},
+                          {"splits": {"dev": ["tax/review-tax-matter-1"]}, "held_out": []})
+    evals = Suite.load(folder).evals("dev")
+    started: dict = {}
+
+    class Looking(Runtime):
+        """Notes the project and the variables it was started with."""
+
+        harness = "claude"
+
+        def conversation(self, *args, **kwargs):
+            raise NotImplementedError
+
+        def task(self, project, prompt, *, home=None, unsafe_host=False, env=None):
+            started.update(project=project, prompt=prompt, env=env, output=list((project / "output").iterdir()),
+                           files={path.relative_to(project).as_posix() for path in project.rglob("*")})
+            return TaskRun("Done.", Usage(input=1), 1.0, "s1")
+
+    runtime = Looking()
+    run = run_task(evals, evals.evals[0], agent, runtime, tmp_path / "run",
+                   setup=setup_record(agent, evals, runtime, runs=1), unsafe_host=True)
+    project = started["project"]
+    assert started["prompt"].startswith(SYSTEM_PROMPT)
+    assert started["env"] == {"WORKSPACE_DIR": str(project), "DOCUMENTS_DIR": f"{project}/documents",
+                              "OUTPUT_DIR": f"{project}/output"}
+    assert started["output"] == []
+    assert {"documents/exhibit-0.eml", "documents/exhibit-1.eml", ".claude/skills/retry/SKILL.md"} <= started["files"]
+    assert not any(name.endswith("task.json") for name in started["files"])
+    assert run.setup.task_text == "sha256:" + hashlib.sha256(SYSTEM_PROMPT.encode()).hexdigest()
 
 
 def test_a_split_gives_dev_every_area_and_test_the_hardest_cases(tmp_path):
@@ -193,7 +238,7 @@ def test_a_split_gives_dev_every_area_and_test_the_hardest_cases(tmp_path):
 def test_a_suite_reads_dev_and_keeps_test_for_reports(source, agent, tmp_path, monkeypatch):
     repo, commit = source
     monkeypatch.setenv("HONED_BENCHMARK_CACHE", str(tmp_path / "cache"))
-    pin = {"git": repo.as_uri(), "commit": commit, "paths": ["tasks"]}
+    pin = {"git": repo.as_uri(), "commit": commit, "paths": ["lab_core", "tasks"]}
     folder = bench_folder(tmp_path / "bench", pin, {
         "splits": {"dev": ["tax/review-tax-matter-0"], "test": ["tax/review-tax-matter-1", "banking/nope"]},
         "source": {"git": repo.as_uri(), "commit": commit}})
@@ -248,14 +293,16 @@ def test_a_suites_evals_say_where_they_come_from_also_in_a_sample(source, agent,
     assert after.source != before.provenance.source and after.split == before.provenance.split
 
 
-def test_a_committed_evals_json_has_no_task_text_of_its_own(tmp_path):
+def test_a_committed_evals_json_has_no_task_text_of_its_own(agent, tmp_path):
     data = tmp_path / "bench" / "data"
     data.mkdir(parents=True)
     (data / "evals.json").write_text(json.dumps({"benchmark": "x", "evals": [{"id": 1, "prompt": "Do it"}]}))
     (tmp_path / "bench" / "benchmark.json").write_text(json.dumps(
         {"name": "mine", "source": {"path": "data"}, "format": "evals"}))
     (tmp_path / "bench" / "split.json").write_text(json.dumps({"splits": {"dev": ["1"]}, "held_out": []}))
-    assert Suite.load(tmp_path / "bench").evals("dev").provenance.task_text is None
+    evals = Suite.load(tmp_path / "bench").evals("dev")
+    assert evals.provenance.task_text is None
+    assert setup_record(agent, evals, PassingGrader(), runs=1).task_text is None
 
 
 def test_a_configuration_that_quotes_a_case_leaks_it(agent, tmp_path):
@@ -300,7 +347,8 @@ def test_a_candidate_is_promoted_on_the_score_recomputed_with_todays_weights():
 def test_the_cli_draws_a_split_and_checks_it(source, tmp_path, monkeypatch):
     repo, commit = source
     monkeypatch.setenv("HONED_BENCHMARK_CACHE", str(tmp_path / "cache"))
-    folder = bench_folder(tmp_path / "bench", {"git": repo.as_uri(), "commit": commit, "paths": ["tasks"]}, None)
+    pin = {"git": repo.as_uri(), "commit": commit, "paths": ["lab_core", "tasks"]}
+    folder = bench_folder(tmp_path / "bench", pin, None)
     runner = CliRunner()
     drawn = runner.invoke(main, ["benchmark", "split", str(folder), "--test", "4", "--seed", "3"])
     assert drawn.exit_code == 0, drawn.output
@@ -350,7 +398,7 @@ class Worker(Runtime):
     def conversation(self, *args, **kwargs):
         raise NotImplementedError
 
-    def task(self, project, prompt, *, home=None, unsafe_host=False):
+    def task(self, project, prompt, *, home=None, unsafe_host=False, env=None):
         self.calls += 1
         skill = (project / ".claude" / "skills" / "retry" / "SKILL.md").read_text()
         if "max 2" in skill:

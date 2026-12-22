@@ -1009,6 +1009,12 @@ refuses a configuration that quotes their cases. A **score** blends the pooled
 and all-pass rates with tokens, and a candidate is promoted only when it beats
 the release by a margin.
 
+The `lab` format uses LAB's own text: a task's prompt is the system prompt of
+LAB's harness (`lab_core/harness/system_prompt.md` in the source), word for
+word, then the task's instructions. The text is not part of the configuration.
+The project holds `documents/` and an empty `output/`, and the agent finds
+their paths in `WORKSPACE_DIR` (the project), `DOCUMENTS_DIR` and `OUTPUT_DIR`.
+
 | Concept | Python |
 | --- | --- |
 | Suite | `benchmark.Suite.load(folder)` → `evals("dev")`, `held_out("test", agent=…)`, `leaks(agent, split)`, `check()` |

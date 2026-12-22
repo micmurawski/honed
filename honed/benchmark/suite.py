@@ -8,8 +8,8 @@
 ``benchmark.json``:
 
     {"name": "lab",
-     "source": {"git": "https://github.com/harveyai/harvey-labs", "commit": "<40 hex digits>", "paths": ["tasks"],
-                "license": "MIT"},
+     "source": {"git": "https://github.com/harveyai/harvey-labs", "commit": "<40 hex digits>",
+                "paths": ["lab_core", "tasks"], "license": "MIT"},
      "format": "lab",
      "split": "split.json",
      "runs": {"dev": 3, "test": 1},
@@ -83,8 +83,9 @@ class Suite:
     def all(self, *, cache: Path | None = None) -> Evals:
         """Every case of the benchmark, in no split."""
         if self._all is None:
-            loaded = formats.load(self.manifest.format, self.fetch(cache=cache), self.name)
-            text, source = formats.task_text(self.manifest.format), self.manifest.source
+            root = self.fetch(cache=cache)
+            loaded = formats.load(self.manifest.format, root, self.name)
+            text, source = formats.task_text(self.manifest.format, root), self.manifest.source
             self._all = loaded.with_provenance(Provenance(
                 task_text=sha256(text) if text is not None else None,
                 # No commit pins a benchmark committed with the project: a hash of all of it does.
