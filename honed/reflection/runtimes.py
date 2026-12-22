@@ -151,12 +151,13 @@ class Runtime(ABC):
         harness keeps its sessions in, where ``fork`` was installed; without one it gets an empty home of its own.
         """
 
-    def task(self, project: Path, prompt: str, *, home: Path | None = None, unsafe_host: bool = False) -> TaskRun:
+    def task(self, project: Path, prompt: str, *, home: Path | None = None, unsafe_host: bool = False,
+             env: Mapping[str, str] | None = None) -> TaskRun:
         """Run the agent installed in ``project`` on ``prompt``, as its user would: with the project's own settings,
         skills and hooks, every tool, and no permission prompts. ``project`` is writable.
 
         That is only safe in a sandbox, so on this machine it is refused unless ``unsafe_host``. The run gets an
-        empty home of its own, or ``home``.
+        empty home of its own, or ``home``. ``env`` adds variables to the agent's process.
         """
         raise ReflectionError("capability", f"{self.harness} cannot run a task yet; use claude, codex, pi or opencode")
 
@@ -254,11 +255,12 @@ class CodexRuntime(Runtime):
         with home_for(self.sandbox, home) as sandbox_home:
             yield _CodexConversation(self, workspace, tool, fork, edit, sandbox_home)
 
-    def task(self, project: Path, prompt: str, *, home: Path | None = None, unsafe_host: bool = False) -> TaskRun:
+    def task(self, project: Path, prompt: str, *, home: Path | None = None, unsafe_host: bool = False,
+             env: Mapping[str, str] | None = None) -> TaskRun:
         command = ["codex", "exec", "-", "--json", "--skip-git-repo-check", "-c", 'approval_policy="never"',
                    "-c", 'sandbox_mode="danger-full-access"']  # The sandbox is the container.
         command += ["-c", f'model_reasoning_effort="{self.effort}"'] if self.effort else []
-        output, seconds = self._task(command, project, prompt, home, unsafe_host)
+        output, seconds = self._task(command, project, prompt, home, unsafe_host, env=env)
         thread, answer, total = _codex_turn(output)
         return TaskRun(answer, total or Usage(), seconds, thread)
 
@@ -374,12 +376,13 @@ class ClaudeRuntime(Runtime):
                 transcript.with_suffix(".jsonl").unlink(missing_ok=True)
                 shutil.rmtree(transcript, ignore_errors=True)  # Its tool results and subagents, if any.
 
-    def task(self, project: Path, prompt: str, *, home: Path | None = None, unsafe_host: bool = False) -> TaskRun:
+    def task(self, project: Path, prompt: str, *, home: Path | None = None, unsafe_host: bool = False,
+             env: Mapping[str, str] | None = None) -> TaskRun:
         # The project's settings only: its skills, hooks and MCP servers, as installed; none of the user's.
         command = ["claude", "-p", "--output-format", "json", "--permission-mode", "bypassPermissions",
                    "--setting-sources", "project"]
         command += ["--effort", self.effort] if self.effort else []
-        output, seconds = self._task(command, project, prompt, home, unsafe_host)
+        output, seconds = self._task(command, project, prompt, home, unsafe_host, env=env)
         used: list[Usage] = []
         session, answer = _claude_result(output, used.append)
         return TaskRun(answer, used[0], seconds, session)
@@ -486,7 +489,8 @@ class PiRuntime(Runtime):
             )
             yield _PiConversation(self, workspace, tool, extension, fork, Path(directory), edit, sandbox_home)
 
-    def task(self, project: Path, prompt: str, *, home: Path | None = None, unsafe_host: bool = False) -> TaskRun:
+    def task(self, project: Path, prompt: str, *, home: Path | None = None, unsafe_host: bool = False,
+             env: Mapping[str, str] | None = None) -> TaskRun:
         # Pi as its user runs it in the project: its context files, skills, extensions and every tool.
         with tempfile.TemporaryDirectory(prefix="honed-pi-task-") as directory:
             file = Path(directory).resolve() / "task.md"  # Long prompts go in a file Pi includes with @path.
@@ -495,7 +499,7 @@ class PiRuntime(Runtime):
             command += ["--thinking", self.effort] if self.effort else []
             command += ["--model", self.model] if self.model else []
             output, seconds = self._task([*command, f"@{file}"], project, None, home, unsafe_host, model_flag="",
-                                         read_only=(Path(directory).resolve(),))
+                                         read_only=(Path(directory).resolve(),), env=env)
         session, answer, used = _pi_turn(output)
         return TaskRun(answer, used, seconds, session)
 
@@ -639,18 +643,20 @@ class OpenCodeRuntime(Runtime):
                         except ReflectionError:
                             pass
 
-    def task(self, project: Path, prompt: str, *, home: Path | None = None, unsafe_host: bool = False) -> TaskRun:
-        return _opencode_task(self, project, prompt, home, unsafe_host)
+    def task(self, project: Path, prompt: str, *, home: Path | None = None, unsafe_host: bool = False,
+             env: Mapping[str, str] | None = None) -> TaskRun:
+        return _opencode_task(self, project, prompt, home, unsafe_host, env)
 
 
 def _opencode_task(runtime: OpenCodeRuntime, project: Path, prompt: str, home: Path | None,
-                   unsafe_host: bool) -> TaskRun:
+                   unsafe_host: bool, env: Mapping[str, str] | None) -> TaskRun:
     # OpenCode as its user runs it in the project: its opencode.json, AGENTS.md and skills, with every permission
     # granted (the sandbox is the container), so no prompt waits for an answer.
     command = ["opencode", "run", "--format", "json", "--auto"]
     if runtime.model:
         command += ["--model", f"{runtime.model}#{runtime.effort}" if runtime.effort else runtime.model]
-    environment = {"OPENCODE_DISABLE_AUTOUPDATE": "true", "OPENCODE_PERMISSION": json.dumps({"*": "allow"})}
+    environment = {**(env or {}), "OPENCODE_DISABLE_AUTOUPDATE": "true",
+                   "OPENCODE_PERMISSION": json.dumps({"*": "allow"})}
     output, seconds = runtime._task([*command, prompt], project, None, home, unsafe_host, model_flag="",
                                     env=environment)
     session, answer, used = _opencode_turn(output)

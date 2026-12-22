@@ -407,15 +407,19 @@ class Verifier:
         project = run_folder / PROJECT
         project.mkdir(parents=True)
         evals.copy_files(case, project)
+        for name in case.folders:
+            (project / name).mkdir(parents=True, exist_ok=True)
         agent.install(cast(Harness, self.harness), project)
         run = Run(case.id, configuration, index, run_folder, Grading.failed(case, "the run did not finish"))
         keep = keep_sessions and self.runtime.sandbox.isolated
         home = run_folder / "home" if keep else None
         if home is not None:
             home.mkdir()
+        # Only when the case has variables: a runtime written before ``env`` does not take it.
+        extra: dict[str, Any] = {"env": case.environment(project)} if case.variables else {}
         try:
             task = self.runtime.task(project.resolve(), case.prompt, home=home.resolve() if home else None,
-                                     unsafe_host=self.unsafe_host)
+                                     unsafe_host=self.unsafe_host, **extra)
         except ReflectionError as exc:
             if limit_reached(exc):  # Not the configuration's doing: left without run.json, made again on resume.
                 if home is not None:

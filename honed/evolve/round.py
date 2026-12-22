@@ -115,7 +115,7 @@ class Evolution:
                  f'-call:{quoted(EVOLVE_COMMAND)}', f"harness:{quoted(harness)}"]
         if cutoffs:
             terms.append(f"after:{max(cutoffs).astimezone(UTC).isoformat()}")
-        found = [match.session for match in self._sessions.query(" ".join(terms))]
+        found = [match.session for match in self._sessions.query(" ".join(terms)) if match.session is not None]
         found = [meta for meta in found if cutoffs == [] or (meta.started_at or "") > max(cutoffs).astimezone(
             UTC).isoformat(timespec="microseconds")]  # After the cutoff, as before: strictly.
         self.found = len(found)

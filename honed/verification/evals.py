@@ -9,12 +9,14 @@ project folder after the run, which passes when it exits with 0), ``contains`` (
 hold) or ``pattern`` (a regular expression they match) — for what code checks better than a model.
 
 Evals can also test a whole configuration rather than one skill: give ``benchmark`` (a name) instead of ``skill_name``,
-and verify a candidate against a baseline configuration. Such a benchmark usually comes from ``honed.benchmark``. Two
-fields it uses that the guide does not have:
+and verify a candidate against a baseline configuration. Such a benchmark usually comes from ``honed.benchmark``.
+Fields it uses that the guide does not have:
 
 - ``deliverables``: the files, relative to the project, a run must leave. An assertion that names deliverables fails,
   without asking the grader, when one is missing, and the grader judges only those files.
 - ``files_root``: the folder of the source the case's ``files`` are relative to (one per task in a benchmark).
+- ``folders``: folders, relative to the project, created empty before the run.
+- ``variables``: environment variables for the agent's process; ``{project}`` in a value is the project's path.
 - ``metadata``: anything that describes the case (its area, its size), which splits are drawn by.
 """
 
@@ -64,6 +66,16 @@ class Eval(BaseModel):
     deliverables: list[str] = Field(default_factory=list)
     metadata: dict[str, Any] = Field(default_factory=dict)
     files_root: str = ""  # ``files`` are relative to this folder of the evals' root, and keep that path in the project.
+    folders: list[str] = Field(default_factory=list)  # Created empty in the project before the run.
+    variables: dict[str, str] = Field(default_factory=dict)  # For the agent's process; see ``environment``.
+
+    @field_validator("folders")
+    @classmethod
+    def _inside(cls, value: list[str]) -> list[str]:
+        for folder in value:
+            if Path(folder).is_absolute() or ".." in Path(folder).parts:
+                raise ValueError(f"folder outside the project: {folder}")
+        return value
 
     @field_validator("assertions")
     @classmethod
@@ -76,6 +88,10 @@ class Eval(BaseModel):
     @property
     def name(self) -> str:
         return f"eval-{self.id}"
+
+    def environment(self, project: Path) -> dict[str, str]:
+        """``variables`` for a run in ``project``, whose absolute path replaces ``{project}`` in their values."""
+        return {name: value.replace("{project}", str(project.resolve())) for name, value in self.variables.items()}
 
 
 class Evals(BaseModel):
