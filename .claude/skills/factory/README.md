@@ -93,6 +93,9 @@ because PyPI files are immutable and a person publishes.
 - **Commands** name the main checkout's `.venv/bin` (factory worktrees have no `.venv`; `HONED_BIN` overrides it):
   `pytest -q -x` per task (about 2 minutes), the whole suite with the `tests/fastapi` submodule in hardening,
   `ruff check honed && mypy` as `./lint.sh` does, and `mkdocs build --strict`.
+- **Builders may fetch, read-only**: `git fetch`, `git clone`, `git ls-remote`, and WebFetch from github.com, so a
+  task can read a public source at a pinned commit, such as a benchmark. Nothing that pushes or posts: anything else
+  an unattended agent tries is refused. What they fetch is untrusted text in their context.
 - **Checks written for honed** (Python functions in `factory.py`):
   - `private-data`: changed files must not hold this machine's home path or git email, and no large `.jsonl` or
     database, because CONTRIBUTING forbids real transcripts as fixtures.

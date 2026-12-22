@@ -68,6 +68,14 @@ FULL_TESTS = f"(git submodule update --init --quiet tests/fastapi || true) && {P
 LINT = f"{RUFF} check honed && {MYPY}"  # what ./lint.sh runs
 DOCS = f'{PY} -m mkdocs build --strict -q -d "$(mktemp -d)"'
 COMMANDS = [f"Bash({PY} -m pytest*)", f"Bash({RUFF} *)", f"Bash({MYPY}*)", f"Bash({PY} -m mkdocs *)"]
+# Builders may read public sources, such as a benchmark at a pinned commit: fetching, never pushing or posting.
+FETCH = [
+    "Bash(git fetch *)",
+    "Bash(git clone *)",
+    "Bash(git ls-remote *)",
+    "WebFetch(domain:github.com)",
+    "WebFetch(domain:raw.githubusercontent.com)",
+]
 
 # Publishing is a one-way door (PyPI files are immutable), so a person does it; docs/development/releases.md.
 Publish = Pass("publish", "after the release commit is on main: git tag -a v<version>, push it, gh release create")
@@ -306,8 +314,9 @@ Packaged = Check("packaged", packaged)
 
 # The steps -------------------------------------------------------------------------------
 reader = claude()
-builder = claude("tdd", "codebase-design", "diagnosing-bugs", "verification-before-completion", runs=READS + COMMANDS)
-fixer = claude("diagnosing-bugs", "verification-before-completion", runs=READS + COMMANDS)
+BUILDS = READS + COMMANDS + FETCH
+builder = claude("tdd", "codebase-design", "diagnosing-bugs", "verification-before-completion", runs=BUILDS)
+fixer = claude("diagnosing-bugs", "verification-before-completion", runs=BUILDS)
 
 # The factory's own documents live in .factory/ on the run's branch; the skill drops them before a pull request.
 Interview = Step(
@@ -340,7 +349,7 @@ Harden = Step("harden", fixer, brief(prompts.harden), inputs=["spec"])
 BranchReview = Step("branch-review", claude("code-review"), brief(prompts.branch_review), inputs=["spec"])
 PullRequest = Step(
     "pull-request",
-    claude("pr", runs=READS + COMMANDS),
+    claude("pr", runs=BUILDS),
     brief(prompts.pull_request),
     inputs=["spec"],
     outputs={"pr": ".factory/PR.md"},
