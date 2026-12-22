@@ -253,3 +253,55 @@ def test_a_run_that_fails_twice_and_then_finishes_is_a_result_of_its_last_try(fi
     assert testing.run_tests(folder, example=source, sample=1, parallel=1, runtime=examinee).made == 2
     assert examinee.calls == [first, first, first, last]
     assert [(run.error, run.attempts) for run in results(folder, source).values()] == [(None, 3), (None, 1)]
+
+
+def test_a_finished_test_says_that_every_run_exists_and_makes_none(finished):
+    folder, source = finished
+    assert testing.run_tests(folder, example=source, runtime=Examinee()).made == 24
+    for sample, tasks in ((None, 12), (5, 5)):
+        again, said = Examinee(), []
+        tested = testing.run_tests(folder, example=source, sample=sample, runtime=again, echo=said.append)
+        assert tested == testing.Tested(tasks=tasks, sample=sample is not None, made=0)
+        assert again.projects == []
+        assert len(said) == 1 and f"every run exists ({2 * tasks})" in said[0]
+        assert ("sample" in said[0]) == (sample is not None)
+
+
+def test_a_larger_sample_and_the_full_test_make_only_the_missing_runs(tmp_path, example):  # noqa: F811
+    source, log = example(1, tests=tuple(f"tax/test-{number:02d}" for number in range(1, 26))), []
+    folder = tmp_path / "trial"
+    start(folder, source, Worker(log), adding(log), seed=3)
+    runs = drawn(source, 25)
+    testing.run_tests(folder, example=source, sample=10, runtime=Examinee())
+
+    def contents():
+        """Every file of the first 10 tasks' runs, with the time it was written."""
+        return {path: (path.read_bytes(), path.stat().st_mtime_ns) for run in runs[:20]
+                for path in (folder / "tests" / f"eval-{run}").rglob("*") if path.is_file()}
+
+    before = contents()
+    assert before
+    for sample, missing in ((20, runs[20:40]), (None, runs[40:])):
+        examinee = Examinee()
+        tested = testing.run_tests(folder, example=source, sample=sample, runtime=examinee)
+        assert tested == testing.Tested(tasks=sample or 25, sample=sample is not None, made=len(missing))
+        assert sorted(worked_on(project) for project in examinee.projects) == sorted(missing)
+    assert contents() == before
+    assert sorted(results(folder, source)) == sorted(runs)
+
+
+def test_a_test_stopped_halfway_says_how_many_runs_are_missing_before_it_makes_them(finished):
+    folder, source = finished
+    runs = drawn(source, 4)
+    examinee = Failing(lambda run: ReflectionError("limit", "You've hit your limit") if run == runs[3] else None)
+    with pytest.raises(ExperimentError, match="You've hit your limit"):
+        testing.run_tests(folder, example=source, sample=4, parallel=1, runtime=examinee)
+    assert list(results(folder, source)) == runs[:3]
+    again, said = Examinee(), []
+    tested = testing.run_tests(folder, example=source, sample=4, parallel=1, runtime=again,
+                               echo=lambda line: said.append((line, len(again.projects))))
+    assert tested.made == 5
+    assert [worked_on(project) for project in again.projects] == runs[3:]
+    first, calls = said[0]
+    assert "5 new runs" in first and calls == 0
+    assert list(results(folder, source)) == runs

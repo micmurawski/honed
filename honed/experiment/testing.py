@@ -76,7 +76,8 @@ def run_tests(folder: Path, *, example: Path, sample: int | None = None, paralle
 
     A finished session and a run that reached its time limit are results, and are not made again. A run that failed
     in another way is tried again twice, then ``ExperimentError`` names it; a usage limit raises it at once. No other
-    run starts then, and those under way are finished and kept. The same call again makes only the missing runs.
+    run starts then, and those under way are finished and kept. A call again, with the same or another ``sample``,
+    makes only the missing runs of the tasks it asks for, and none when every one exists.
 
     By default Claude Code runs, with the experiment's model and time limit, in the image and with the credentials
     ``learn`` uses. ``echo`` is given the progress, line by line."""
@@ -109,7 +110,11 @@ def run_tests(folder: Path, *, example: Path, sample: int | None = None, paralle
         # The versions of a task next to each other, so a change at the provider during the test affects both.
         work = [(task, version) for task in chosen for version in agents if (task, version) not in kept]
         label = f"sample of {len(chosen)} of {len(order)} tasks" if sampled else f"all {len(order)} tasks"
-        echo(f"test, {label}: versions {first.version} (first) and {last.version} (last), {len(work)} runs")
+        heading = f"test, {label}: versions {first.version} (first) and {last.version} (last)"
+        if not work:
+            echo(f"{heading}, every run exists ({len(chosen) * len(agents)}), so none is made")
+            return Tested(len(chosen), sampled, 0)
+        echo(f"{heading}, {len(work)} new runs")
         prefix = "sample, " if sampled else ""
         lock, done = threading.Lock(), 0
         stopped = threading.Event()  # A run raised: no other one starts, and those under way finish.

@@ -1082,6 +1082,10 @@ that failed in another way is no result. It is tried again twice; then the test 
 version. A usage, rate or credit limit stops the test at once. Runs already under way finish and are kept. The same
 command continues and makes only the missing runs.
 
+Each call asks for a set of tasks: a sample, or else the whole split. It keeps every finished run, so a larger sample
+or the whole split after a sample makes only the runs still missing. It prints the number of new runs before it makes
+any. When every run of the set exists, it says so and makes none.
+
 | Concept | Python |
 | --- | --- |
 | Learning run | `experiment.session.run_session(experiment, episode, task, runtime)` → `Session` (`run`, `folder`, `failed`: the markers of failed reflections) |
