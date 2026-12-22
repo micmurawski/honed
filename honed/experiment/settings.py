@@ -18,8 +18,11 @@ from pathlib import Path
 from typing import Any
 
 from honed.benchmark import Suite
-from honed.evolve.setup import honed_version
+from honed.evolve.setup import WORKSPACE, honed_version
+from honed.harnesses import Harness
 from honed.reflection.runtimes import Runtime
+from honed.resources import AgentConfig
+from honed.resources.git import _git, agent_at
 from honed.sandbox import UNKNOWN
 from honed.sessions.sessions import INDEX_VARIABLE
 
@@ -28,7 +31,9 @@ STEPS = "steps.jsonl"
 LOCK = ".lock"
 BENCHMARK = Path("project/benchmarks/lab")  # In the example's folder.
 LEARNING_SPLIT = "dev"
-HARNESS = "claude"  # The only one the example, its image and its in-session reflection are made for.
+TEST_SPLIT = "test"
+MAIN = "main"  # The workspace's branch that holds the installed version.
+HARNESS: Harness = "claude"  # The only one the example, its image and its in-session reflection are made for.
 # What an option left out at the first start means. ``tasks``: the size of the split.
 DEFAULTS: dict[str, Any] = {"tasks": None, "evolve_every": 1, "seed": 0, "seed_config": "lab-parity", "timeout": 3600}
 
@@ -82,6 +87,20 @@ class Experiment:
     def tests(self) -> Path:
         """The test runs, one folder per task and version."""
         return self.folder / "tests"
+
+    def _version_at(self, commit: str) -> AgentConfig:
+        agent = agent_at(self.project / WORKSPACE, commit)
+        assert agent is not None  # Every commit of a workspace holds its configuration.
+        return agent
+
+    def first(self) -> AgentConfig:
+        """The first version, 1.0.0: the starting configuration, as the workspace's first commit holds it."""
+        first = _git(self.project / WORKSPACE, "rev-list", "--max-parents=0", MAIN).decode().strip()
+        return self._version_at(first)
+
+    def release(self) -> AgentConfig:
+        """The installed version: what the workspace's ``main`` holds, also while a proposal is open."""
+        return self._version_at(MAIN)
 
     def steps(self) -> list[dict[str, Any]]:
         """The finished steps, oldest first."""
@@ -218,10 +237,13 @@ def open_experiment(folder: Path, *, example: Path, runtime: Runtime, given: Map
 
     ``given`` holds the options of the command: ``model``, ``arm`` (the experiment's name, by default the folder's)
     and those in ``DEFAULTS``; one that is missing or ``None`` was left out. With ``create``, a folder without an
-    experiment gets one, whose settings are written once everything is checked. While the experiment is open, its
-    session index is this process's, and no other command can open it. A folder inside honed's own repository is
-    refused.
+    experiment gets one, whose settings are written once everything is checked, the starting configuration for text of
+    the test split included. Then its project is made; one that a stop left half-made is made again. While the
+    experiment is open, its session index is this process's, and no other command can open it. A folder inside
+    honed's own repository is refused.
     """
+    from .project import first_version, is_made, make_project
+
     folder = Path(folder).resolve()
     _check_outside_honed(folder)
     path = folder / SETTINGS
@@ -232,15 +254,23 @@ def open_experiment(folder: Path, *, example: Path, runtime: Runtime, given: Map
         raise ExperimentError(f"no such setting: {', '.join(unknown)}")
     suite = Suite.load(Path(example) / BENCHMARK)
     found = {**_of_runtime(runtime), **_of_suite(suite)}
-    if not path.is_file():
-        _first_settings(folder, suite, options, found)  # Refuses what cannot start before the folder is made.
+    first: AgentConfig | None = None
+    if not path.is_file():  # Refuses what cannot start before the folder is made.
+        chosen = _first_settings(folder, suite, options, found)
+        if (folder / "project").exists():
+            raise ExperimentError(f"{folder / 'project'} exists already, but {folder} has no experiment: choose "
+                                  "another folder")
+        first = first_version(chosen.seed_config, suite, example)
     with _locked(folder):
         if path.is_file():  # Looked up again: another command may have started the experiment meanwhile.
             settings = Settings(**json.loads(path.read_text(encoding="utf-8")))
             _check_same(settings, options, found)
+            first = None  # That command's starting configuration may be another.
         else:
             settings = _first_settings(folder, suite, options, found)
             _write(path, json.dumps(asdict(settings), indent=2) + "\n")
         experiment = Experiment(folder, settings, suite)
+        if not is_made(experiment.project):
+            make_project(experiment.project, first or first_version(settings.seed_config, suite, example))
         with _using_index(experiment.index):
             yield experiment

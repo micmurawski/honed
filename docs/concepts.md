@@ -1051,8 +1051,29 @@ honed uses that index while it works on the experiment, never the user's.
 | Concept | Python |
 | --- | --- |
 | Experiment | `experiment.settings.open_experiment(folder, example=…, runtime=…, given={}, create=False)` → a context manager giving an `Experiment` (`settings`, `suite`, `project`, `index`, `learning`, `tests`, `steps()`, `finish_step(step)`) |
+| Starting configuration | `experiment.project.starting_configuration(name, suite, example)` → `AgentConfig` |
+| First version, installed version | `Experiment.first()`, `Experiment.release()` → `AgentConfig`; after learning, the installed version is the last one |
 | Runtime check | `experiment.settings.check_runtime(runtime)`, which raises `ExperimentError` |
 | Order of tasks | `experiment.settings.drawn_order(suite, split, seed)` → ids |
+
+### Starting configuration
+
+What an [experiment](#experiment) starts from, by name (the setting `seed_config`):
+
+- `lab-parity` (the default): the configuration of the example's project (its `CLAUDE.md`), with the `docx`, `pptx`
+  and `xlsx` skills of Harvey's Legal Agent Benchmark (LAB). The skills are read from the benchmark's fetched source
+  when the experiment is set up. They are not part of honed's repository.
+- `bare`: the configuration of the example's project alone.
+
+At the first start it is checked for text of the test split. If it quotes a test task, the start stops, names the file
+and the passage, and writes nothing. Otherwise honed makes the experiment's project: a git repository with the
+configuration in an evolution workspace at version 1.0.0, installed for Claude Code without the evolve skill. If that
+is stopped, the same command makes the project again.
+
+### First and last version
+
+The **first version** is the configuration before anything is learned: the starting configuration, 1.0.0. The **last
+version** is the one installed after the last learning task. The test compares the two.
 
 ## Roles
 

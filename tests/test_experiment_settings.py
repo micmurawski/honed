@@ -1,5 +1,5 @@
 """An experiment's folder and settings: written at the first start, kept on resume, refused when they differ. No model
-call, no Docker and no fetch: the example's split is read, never its tasks."""
+call, no Docker and no fetch: a synthetic checkout stands in for the example's pinned source."""
 
 import json
 import os
@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from honed.benchmark import Suite
+from honed.benchmark.source import FETCHED
 from honed.experiment.settings import ExperimentError, check_runtime, drawn_order, open_experiment
 from honed.reflection import Runtime
 from honed.sandbox import Host, Sandbox
@@ -20,6 +21,38 @@ from honed.sessions.sessions import default_index
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "examples" / "legal-bench"
 MODEL = "claude-sonnet-5"
+
+
+def write_lab(root, tasks):
+    """A checkout in LAB's layout: ``tasks`` (id → instructions), a system prompt, and small synthetic skills."""
+    harness = root / "lab_core" / "harness"
+    for name in ("docx", "pptx", "xlsx", "other"):
+        scripts = harness / "skills" / name / "scripts"
+        scripts.mkdir(parents=True)
+        (scripts.parent / "SKILL.md").write_text(f"---\nname: {name}\ndescription: Make {name} files\nlicense: none\n"
+                                                 f"---\n\n# {name}\n\nRun the script.\n")
+        (scripts / "pack.py").write_text(f"print('{name}')\n")
+    (harness / "system_prompt.md").write_text("Synthetic system prompt.\n")
+    for task, instructions in tasks.items():
+        folder = root / "tasks" / task
+        folder.mkdir(parents=True)
+        (folder / "task.json").write_text(json.dumps({"instructions": instructions, "criteria": []}))
+
+
+@pytest.fixture(scope="module")
+def checkouts(tmp_path_factory):
+    """A benchmark cache with a synthetic checkout of the example's pinned source, holding every task of its split."""
+    suite = Suite.load(EXAMPLE / "project" / "benchmarks" / "lab")
+    source, cache = suite.manifest.source, tmp_path_factory.mktemp("benchmarks")
+    checkout = cache / f"github-com-harveyai-harvey-labs-{source.commit[:12]}"
+    write_lab(checkout, {task: "Write the memo." for ids in suite.split.splits.values() for task in ids})
+    (checkout / FETCHED).write_text(json.dumps({"paths": source.paths}))
+    return cache
+
+
+@pytest.fixture(autouse=True)
+def cached(checkouts, monkeypatch):
+    monkeypatch.setenv("HONED_BENCHMARK_CACHE", str(checkouts))
 
 
 class Box(Sandbox):
