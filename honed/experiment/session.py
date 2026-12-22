@@ -57,6 +57,22 @@ def _failed(project: Path) -> tuple[str, ...]:
     return tuple(sorted(MARKER + path.stem for path in (project / PENDING).glob("*.json")))
 
 
+def _run_folder(experiment: Experiment, episode: int) -> Path:
+    return experiment.learning / f"episode-{episode:02d}"
+
+
+def set_aside(experiment: Experiment, episode: int) -> None:
+    """Rename the folder of ``episode``'s run, if there is one, to ``episode-NN.aside-K``, with the first free K from
+    1: the run is kept, and never counted."""
+    folder = _run_folder(experiment, episode)
+    if not folder.exists():
+        return
+    count = 1
+    while (aside := folder.with_name(f"{folder.name}.aside-{count}")).exists():
+        count += 1
+    folder.rename(aside)
+
+
 def run_session(experiment: Experiment, episode: int, task: str, runtime: Runtime) -> Session:
     """Run ``task`` (an id of the learning split) once with the installed version, as ``episode``'s session, in a new
     folder of the experiment's learning runs. The run's reflections stay in its own index (``index/learning.sqlite``).
@@ -67,7 +83,7 @@ def run_session(experiment: Experiment, episode: int, task: str, runtime: Runtim
         raise ExperimentError(f"no task {task!r} in the {LEARNING_SPLIT} split")
     agent = experiment.release()
     setup = setup_record(agent, evals, runtime, runs=1, experiment=experiment.settings.name)
-    folder = experiment.learning / f"episode-{episode:02d}"
+    folder = _run_folder(experiment, episode)
     run = run_task(evals, case, agent, runtime, folder, setup=setup, keep_sessions=True, prepare=_prepare,
                    learning_index=True)
     return Session(run, folder, _failed(run.project))

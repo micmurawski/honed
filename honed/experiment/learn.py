@@ -11,9 +11,10 @@ from pathlib import Path
 from honed.curation import BaseCurator, Curator
 from honed.reflection.runtimes import ClaudeRuntime, Runtime
 from honed.sandbox import Docker
+from honed.verification.task import LimitReached
 
 from .evolution import evolve_group
-from .session import EpisodeReflection, import_session, run_session
+from .session import EpisodeReflection, import_session, run_session, set_aside
 from .settings import (
     DEFAULTS,
     HARNESS,
@@ -85,13 +86,22 @@ def learned(experiment: Experiment) -> Learned:
                    [step["made"] for step in evolutions if step["made"] is not None])
 
 
+def _stopped(number: int, task: str, why: str) -> ExperimentError:
+    return ExperimentError(f"session of episode {number} ({task}): {why}. The same command continues: it starts this "
+                           "task again from the beginning, with the same version")
+
+
 def _session(experiment: Experiment, number: int, task: str, runtime: Runtime, echo: Callable[[str], None]) -> None:
+    set_aside(experiment, number)  # Its session is not recorded, so a run that is there was stopped.
     used = experiment.release()
     echo(f"episode {number}/{experiment.settings.tasks}: {task}, with version {used.version}")
-    session = run_session(experiment, number, task, runtime)
+    try:
+        session = run_session(experiment, number, task, runtime)
+    except LimitReached as exc:
+        raise _stopped(number, task, str(exc)) from exc
     if session.run.error is not None or session.failed:  # Never counted as an episode.
-        why = session.run.error or f"reflection begun and never accepted: {', '.join(session.failed)}"
-        raise ExperimentError(f"session of episode {number} ({task}): {why}")
+        raise _stopped(number, task, session.run.error
+                       or f"reflection begun and never accepted: {', '.join(session.failed)}")
     reflections = import_session(experiment, session, used)
     echo(f"  {len(reflections) or 'no'} reflection{'' if len(reflections) == 1 else 's'}")
     experiment.finish_step({"step": "session", "episode": number, "task": task, "used": used.version,
@@ -118,6 +128,9 @@ def learn(folder: Path, *, example: Path, model: str | None = None, tasks: int |
     """Learn in the experiment in ``folder``, made if there is none, on the benchmark in ``example``: a new session for
     each task, with the installed version, and after each group of episodes an evolution, whose version the next
     session uses. After the last episode the configuration is frozen: called again, it changes nothing.
+
+    A session that fails, reaches its time limit or a usage limit, or leaves a failed reflection raises
+    ``ExperimentError``. The same call again sets its run aside and starts the task from the beginning.
 
     An option left out has its stored value, or at the first start its default (``settings.DEFAULTS``). By default
     Claude Code works on the tasks and curates, with ``model``, in the image ``HONED_BENCHMARK_IMAGE`` with the

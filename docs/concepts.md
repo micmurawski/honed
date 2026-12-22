@@ -1090,8 +1090,13 @@ released.
 
 An episode records its task, the version it used, how its session ended, its reflections with their triggers, and the
 version made, or why there is none: no reflection, the curator's reason, what a change that was thrown away quotes, or
-that its group evolves after a later episode. A session that failed, or left a failed reflection, is not an episode:
-learning stops there.
+that its group evolves after a later episode.
+
+A session that failed, reached its time limit or a usage limit, or left a failed reflection is not an episode.
+Learning stops there and names the episode and, for a failed reflection, its marker. The same command continues: the
+run is **set aside** (its folder `episode-NN` is renamed `episode-NN.aside-K`), and a new session starts the task from
+the beginning with the same version. A run that was set aside is kept but never counted, and its reflections are not
+imported.
 
 No score is involved: learning grades nothing and needs no judges' keys. After the last episode the configuration is
 **frozen**: learning again says that it is finished, gives the counts, and changes nothing.
