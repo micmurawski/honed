@@ -40,6 +40,22 @@ class Examinee(Agent):
         return TaskRun("done", Usage(input=100, output=10), 2.0, session)
 
 
+class Failing(Examinee):
+    """An examinee whose calls raise what ``error`` returns for their run (``<task>/<version>``), if anything."""
+
+    def __init__(self, error):
+        super().__init__()
+        self.error, self.calls = error, []
+
+    def task(self, project, prompt, **kwargs):
+        run = worked_on(project)
+        with self.lock:
+            self.calls.append(run)
+        if (error := self.error(run)) is not None:
+            raise error
+        return super().task(project, prompt, **kwargs)
+
+
 class Stopping(Worker):
     """A learner whose second session fails."""
 
@@ -55,6 +71,23 @@ def finished(tmp_path, example):  # noqa: F811
     source, log = example(1, tests=TASKS), []
     start(tmp_path / "trial", source, Worker(log), adding(log), seed=3)
     return tmp_path / "trial", source
+
+
+def worked_on(project):
+    """The run ``project`` belongs to: ``<task>/<version>``."""
+    return project.parent.as_posix().split("/tests/eval-")[1]
+
+
+def drawn(source, count):
+    """The runs of the first ``count`` tasks, in the order they are started."""
+    return [f"{task}/{version}" for task in drawn_order(Suite.load(source / BENCHMARK), "test", 3)[:count]
+            for version in ("first", "last")]
+
+
+def results(folder, source):
+    """The finished test runs, by ``<task>/<version>``."""
+    with open_experiment(folder, example=source, runtime=Agent()) as experiment:
+        return {f"{found.task}/{found.version}": found.run for found in testing.test_runs(experiment)}
 
 
 def refused(folder, source, runtime, message, **given):
@@ -149,3 +182,74 @@ def test_by_default_claude_code_runs_with_the_experiments_model_and_time_limit(f
     monkeypatch.setattr(ClaudeRuntime, "task", task)
     assert testing.run_tests(folder, example=source, sample=1).made == 2
     assert used == [("m", 3600, "my-image")] * 2
+
+
+def test_a_run_that_reaches_its_time_limit_is_a_result_and_is_not_run_again(finished):
+    folder, source = finished
+    late, in_time = drawn(source, 1)
+    examinee = Failing(lambda run: ReflectionError("timeout", "claude did not finish within 3600s")
+                       if run == late else None)
+    assert testing.run_tests(folder, example=source, sample=1, runtime=examinee).made == 2
+    assert sorted(examinee.calls) == [late, in_time]
+    runs = results(folder, source)
+    assert (runs[late].error, runs[in_time].error) == ("timeout: claude did not finish within 3600s", None)
+    assert json.loads((runs[late].folder / "run.json").read_text())["error"] == runs[late].error
+    again = Examinee()
+    assert testing.run_tests(folder, example=source, sample=1, runtime=again).made == 0
+    assert again.projects == []
+
+
+def test_a_run_that_always_fails_is_tried_three_times_then_named_and_only_the_missing_runs_are_made_later(finished):
+    folder, source = finished
+    runs = drawn(source, 3)
+    broken = runs[3]  # The second task, last version.
+    examinee = Failing(lambda run: ReflectionError("runtime_failed", "claude failed: no route") if run == broken
+                       else None)
+    task = broken.removesuffix("/last")
+    with pytest.raises(ExperimentError, match=rf"{task}, last version.*runtime_failed: claude failed: no route"):
+        testing.run_tests(folder, example=source, sample=3, parallel=1, runtime=examinee)
+    assert examinee.calls == [*runs[:3], broken, broken, broken]
+    assert list(results(folder, source)) == runs[:3]
+    again = Examinee()
+    assert testing.run_tests(folder, example=source, sample=3, parallel=1, runtime=again).made == 3
+    assert [worked_on(project) for project in again.projects] == runs[3:]
+    assert list(results(folder, source)) == runs
+
+
+@pytest.mark.parametrize(("error", "tries"), [(ReflectionError("limit", "You've hit your limit"), 1),
+                                              (ReflectionError("runtime_failed", "claude failed: no route"), 3)])
+def test_a_stopped_test_starts_no_other_run_and_keeps_those_under_way(finished, error, tries):
+    folder, source = finished
+    runs = drawn(source, 2)
+    stopping, another = threading.Event(), threading.Event()
+
+    def fail(run):
+        if run == runs[0]:  # Under way while the other one fails; it goes on a little longer.
+            assert stopping.wait(20)
+            another.wait(1)
+        elif run == runs[1]:
+            if examinee.calls.count(run) == tries:
+                stopping.set()
+            return error
+        else:
+            another.set()
+        return None
+
+    examinee = Failing(fail)
+    with pytest.raises(ExperimentError, match=rf"{error}.*same command continues"):
+        testing.run_tests(folder, example=source, sample=2, parallel=2, runtime=examinee)
+    assert sorted(examinee.calls) == [runs[0]] + [runs[1]] * tries
+    assert list(results(folder, source)) == [runs[0]]
+    again = Examinee()
+    assert testing.run_tests(folder, example=source, sample=2, parallel=1, runtime=again).made == 3
+    assert [worked_on(project) for project in again.projects] == runs[1:]
+
+
+def test_a_run_that_fails_twice_and_then_finishes_is_a_result_of_its_last_try(finished):
+    folder, source = finished
+    first, last = drawn(source, 1)
+    examinee = Failing(lambda run: ReflectionError("incomplete", "Claude turn failed")
+                       if examinee.calls.count(first) < 3 else None)
+    assert testing.run_tests(folder, example=source, sample=1, parallel=1, runtime=examinee).made == 2
+    assert examinee.calls == [first, first, first, last]
+    assert [(run.error, run.attempts) for run in results(folder, source).values()] == [(None, 3), (None, 1)]

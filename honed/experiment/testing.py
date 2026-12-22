@@ -4,6 +4,7 @@ learning. The runs are not graded here."""
 from __future__ import annotations
 
 import json
+import shutil
 import threading
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -15,12 +16,15 @@ from honed.reflection.runtimes import Runtime
 from honed.resources import AgentConfig
 from honed.verification import Eval, Run, run_task, setup_record
 from honed.verification.record import same_content
-from honed.verification.task import check_supported, load_run
+from honed.verification.task import LimitReached, check_supported, finish_run, load_run
 
 from .learn import default_runtime, learned
 from .settings import TEST_SPLIT, Experiment, ExperimentError, _write, drawn_order, open_experiment
 
 RUNS = "runs.jsonl"  # In the experiment's ``tests`` folder: one line per finished test run.
+TRIES = 3  # How often a run is made that fails without reaching its time limit.
+TIME_LIMIT = "timeout:"  # How the error of a run that reached its time limit starts: that is a result.
+CONTINUES = "The same command continues: it makes only the missing runs"
 Version = Literal["first", "last"]
 
 
@@ -70,6 +74,10 @@ def run_tests(folder: Path, *, example: Path, sample: int | None = None, paralle
     on the benchmark in ``example``, ``parallel`` runs at once. ``sample`` takes only the first tasks of the order
     drawn from the experiment's seed, so a larger sample contains a smaller one.
 
+    A finished session and a run that reached its time limit are results, and are not made again. A run that failed
+    in another way is tried again twice, then ``ExperimentError`` names it; a usage limit raises it at once. No other
+    run starts then, and those under way are finished and kept. The same call again makes only the missing runs.
+
     By default Claude Code runs, with the experiment's model and time limit, in the image and with the credentials
     ``learn`` uses. ``echo`` is given the progress, line by line."""
     runtime = runtime or default_runtime(folder)
@@ -97,26 +105,54 @@ def run_tests(folder: Path, *, example: Path, sample: int | None = None, paralle
         agents: dict[Version, AgentConfig] = {"first": first, "last": last}
         setups = {version: setup_record(agent, evals, runtime, runs=1, experiment=experiment.settings.name)
                   for version, agent in agents.items()}
+        kept = {(run.task, run.version) for run in test_runs(experiment)}
         # The versions of a task next to each other, so a change at the provider during the test affects both.
-        work = [(task, version) for task in chosen for version in agents]
+        work = [(task, version) for task in chosen for version in agents if (task, version) not in kept]
         label = f"sample of {len(chosen)} of {len(order)} tasks" if sampled else f"all {len(order)} tasks"
         echo(f"test, {label}: versions {first.version} (first) and {last.version} (last), {len(work)} runs")
+        prefix = "sample, " if sampled else ""
         lock, done = threading.Lock(), 0
+        stopped = threading.Event()  # A run raised: no other one starts, and those under way finish.
 
         def one(item: tuple[str, Version]) -> None:
+            try:
+                make(*item)
+            except Exception:
+                stopped.set()
+                raise
+
+        def make(task: str, version: Version) -> None:
             nonlocal done
-            task, version = item
             case = cases[task]
-            run = run_task(evals, case, agents[version], runtime, experiment.tests / case.name / version,
-                           configuration=version, setup=setups[version], keep_sessions=True)
+            into = experiment.tests / case.name / version
+            for attempt in range(1, TRIES + 1):
+                if stopped.is_set():
+                    return
+                if into.exists():  # Not listed, so no result: it failed, or was stopped.
+                    shutil.rmtree(into)
+                try:
+                    run = run_task(evals, case, agents[version], runtime, into, configuration=version,
+                                   setup=setups[version], keep_sessions=True, finish=False)
+                except LimitReached as exc:
+                    raise ExperimentError(f"test run of {task}, {version} version, reached a limit: {exc}. "
+                                          f"{CONTINUES}") from exc
+                run.attempts = attempt
+                if run.error is None or run.error.startswith(TIME_LIMIT):
+                    break
+                with lock:
+                    echo(f"{prefix}{task}, {version} version: try {attempt} of {TRIES} failed: {run.error}")
+            else:
+                raise ExperimentError(f"test run of {task}, {version} version, failed {TRIES} times: {run.error}. "
+                                      f"{CONTINUES}")
+            finish_run(run)
             with lock:
                 _record(experiment, case, version)
                 done += 1
-                echo(f"{'sample, ' if sampled else ''}run {done}/{len(work)}: {task}, {version} version"
+                echo(f"{prefix}run {done}/{len(work)}: {task}, {version} version"
                      + (f": {run.error}" if run.error is not None else ""))
 
         with ThreadPoolExecutor(parallel) as pool:
-            for _ in pool.map(one, work):  # A run that raises keeps those not started yet from starting.
+            for _ in pool.map(one, work):  # Raises what a run raised, once those under way have finished.
                 pass
         echo(f"the test is finished, {label}: {done} runs made")
         return Tested(len(chosen), sampled, done)
