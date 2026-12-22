@@ -21,18 +21,25 @@ RULES = "Synthetic preface.\n\n# Work\n\nRead every document before you draft.\n
 
 
 class Worker(Learner):
-    """A learner that reflects in the sessions ``reflects`` names (None: in every one), and keeps what it was given."""
+    """A learner that reflects in the sessions ``reflects`` names (None: in every one), and keeps what it was given. In
+    the sessions ``abandons`` names it begins one more reflection and leaves it. ``stops`` holds the error that ends a
+    session, by its number, after its reflection."""
 
-    def __init__(self, log, reflects=None):
+    def __init__(self, log, reflects=None, abandons=(), stops=None):
         super().__init__()
         self.log, self.reflects, self.prompts, self.rules = log, reflects, [], []
+        self.abandons, self.stops = abandons, stops or {}
 
     def task(self, project, prompt, **kwargs):
         self.log.append("session")
         self.prompts.append(prompt)
         self.rules.append((project / "CLAUDE.md").read_text())
-        self.begins = self.submits = int(self.reflects is None or self.sessions + 1 in self.reflects)
-        return super().task(project, prompt, **kwargs)
+        self.submits = int(self.reflects is None or self.sessions + 1 in self.reflects)
+        self.begins = self.submits + (self.sessions + 1 in self.abandons)
+        done = super().task(project, prompt, **kwargs)
+        if self.sessions in self.stops:
+            raise self.stops[self.sessions]
+        return done
 
 
 def adding(log):
@@ -160,6 +167,49 @@ def test_a_session_that_did_not_finish_is_no_episode(tmp_path, example, submits)
         start(tmp_path / "trial", source, Failing(begins=1, submits=submits), adding(log))
     with open_experiment(tmp_path / "trial", example=source, runtime=Learner()) as experiment:
         assert experiment.episodes() == [] and log == []
+
+
+def reflections_in(folder):
+    with Sessions(folder / "index" / "learning.sqlite") as index:
+        return sorted(match.reflection["id"] for match in index.query("select:reflection"))
+
+
+def test_a_stopped_session_starts_again_with_the_same_version(tmp_path, example):
+    source, folder, log = example(3), tmp_path / "trial", []
+    whole = start(tmp_path / "whole", source, Worker(log), adding(log))
+    log.clear()
+    curator = adding(log)
+    worker = Worker(log, stops={2: ReflectionError("runtime_failed", "claude failed: exit 1"),
+                                3: ReflectionError("timeout", "claude did not finish within 60s"),
+                                4: ReflectionError("incomplete", "Claude turn failed: usage limit reached")})
+    for why in ("claude failed", "did not finish", "usage limit reached"):
+        with pytest.raises(ExperimentError, match=f"session of episode 2 .*{why}.*same command continues"):
+            start(folder, source, worker, curator)
+    learned = start(folder, source, worker, curator)
+    assert learned.finished and learned.versions == whole.versions == ["1.0.1", "1.0.2", "1.0.3"]
+    assert [(episode.number, episode.task, episode.used, episode.made) for episode in learned.episodes] == [
+        (episode.number, episode.task, episode.used, episode.made) for episode in whole.episodes]
+    assert log == ["session", "curator", "session", "session", "session", "session", "curator", "session", "curator"]
+    assert len(set(worker.rules[1:5])) == 1 and "Lesson 1." in worker.rules[1]
+    assert sorted(path.name for path in (folder / "learning").iterdir()) == [
+        "episode-01", "episode-02", "episode-02.aside-1", "episode-02.aside-2", "episode-02.aside-3", "episode-03"]
+    assert reflections_in(folder) == sorted(found.id for episode in learned.episodes for found in episode.reflections)
+
+
+def test_a_failed_reflection_repeats_the_session_and_imports_nothing_of_it(tmp_path, example):
+    source, folder, log = example(2), tmp_path / "trial", []
+    worker, curator = Worker(log, abandons={2}), adding(log)
+    with pytest.raises(ExperimentError, match="session of episode 2 .*never accepted.*same command cont") as stopped:
+        start(folder, source, worker, curator)
+    accepted, abandoned = worker.markers
+    assert abandoned in str(stopped.value) and accepted not in str(stopped.value)
+    learned = start(folder, source, worker, curator)
+    assert learned.finished and [episode.used for episode in learned.episodes] == ["1.0.0", "1.0.1"]
+    assert (folder / "learning" / "episode-02.aside-1" / "run.json").is_file()
+    (first,), (second,) = (episode.reflections for episode in learned.episodes)
+    assert reflections_in(folder) == sorted([first.id, second.id])
+    with Sessions(folder / "index" / "learning.sqlite") as index:
+        assert sorted(session.id for session in index.list()) == ["s1", "s3"]  # s2 is the one set aside.
 
 
 def test_by_default_claude_code_works_and_curates_in_the_benchmarks_image(tmp_path, example, monkeypatch):
