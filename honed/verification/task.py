@@ -7,6 +7,7 @@ The folder ``into`` gets:
     project/     the project after the run (the agent's answer in .verifier/answer.md)
     timing.json  {"total_tokens", "duration_ms"}
     store/       with keep_sessions: the harness's record of the session
+    index/       with learning_index: the session index that holds the agent's reflections, if it made any
     run.json     the session's ID, where its transcript was kept, the error if any, and the setup record when given
 
 ``run.json`` is written last: a run without it is not finished. The Verifier writes it after grading instead
@@ -26,6 +27,7 @@ from typing import Any, cast
 from honed.reflection.runtimes import ReflectionError, Runtime, Usage
 from honed.resources.agent import AgentConfig
 from honed.resources.harness import Harness
+from honed.sessions.sessions import INDEX_VARIABLE
 from honed.sessions.stores import store_folders
 
 from .evals import Eval, Evals
@@ -42,6 +44,7 @@ LIMIT_SIGNS = ("usage limit", "rate limit", "rate_limit", "hit your limit", "cre
 PROJECT = "project"
 # Where each harness keeps its record, in the run's home. OpenCode keeps a database: its runs' sessions are not kept.
 HARNESS_DIRS = {"claude": ".claude", "codex": ".codex", "pi": ".pi/agent"}
+LEARNING_INDEX = Path(".honed/learning.sqlite")  # In the run's home, with learning_index.
 
 
 class Ungraded(ValueError):
@@ -127,7 +130,7 @@ def check_supported(case: Eval) -> None:
 def run_task(evals: Evals, case: Eval, agent: AgentConfig, runtime: Runtime, into: Path, *,
              configuration: str = WITH_SKILL, index: int = 1, setup: SetupRecord | None = None,
              keep_sessions: bool = False, unsafe_host: bool = False, prepare: Callable[[Path], None] | None = None,
-             variables: Mapping[str, str] | None = None, finish: bool = True) -> Run:
+             variables: Mapping[str, str] | None = None, finish: bool = True, learning_index: bool = False) -> Run:
     """Run ``case`` (one of ``evals``) once with ``agent`` installed in a fresh project, and keep what it left in
     ``into``. The run has no grading.
 
@@ -135,7 +138,8 @@ def run_task(evals: Evals, case: Eval, agent: AgentConfig, runtime: Runtime, int
     case's, and may use ``{project}`` as they do. ``configuration`` and ``index`` are the run's labels, and ``setup``
     is kept in its ``run.json``. ``keep_sessions`` keeps a copy of the session's store (only in a sandbox: on this
     machine it is in the user's own store already). With ``finish=False`` the caller writes ``run.json``
-    (``finish_run``).
+    (``finish_run``). ``learning_index`` gives the agent's reflections a session index of the run's own
+    (``HONED_INDEX``), in a home the run gets even outside a sandbox, and keeps it as ``index/learning.sqlite``.
 
     A run that failed (a time limit, a harness error) is finished, with its ``error``. A usage, rate or credit limit
     raises ``LimitReached`` and leaves the run unfinished. A case that cannot run (``Eval.unsupported``) raises
@@ -151,10 +155,11 @@ def run_task(evals: Evals, case: Eval, agent: AgentConfig, runtime: Runtime, int
     if prepare is not None:
         prepare(project)
     run = Run(case.id, configuration, index, into, setup=setup)
-    home = into / "home" if keep_sessions and runtime.sandbox.isolated else None
+    home = into / "home" if learning_index or (keep_sessions and runtime.sandbox.isolated) else None
     if home is not None:
         home.mkdir()
-    case = case.model_copy(update={"variables": {**case.variables, **(variables or {})}})
+    own = {INDEX_VARIABLE: str(home.resolve() / LEARNING_INDEX)} if home is not None and learning_index else {}
+    case = case.model_copy(update={"variables": {**case.variables, **(variables or {}), **own}})
     # Only when there are variables: a runtime written before ``env`` does not take it.
     extra: dict[str, Any] = {"env": case.environment(project)} if case.variables else {}
     try:
@@ -172,7 +177,10 @@ def run_task(evals: Evals, case: Eval, agent: AgentConfig, runtime: Runtime, int
         answer.parent.mkdir(parents=True, exist_ok=True)
         answer.write_text(task.answer, encoding="utf-8")
     if home is not None:  # Keep the harness's record of the session, not the home (it may hold credentials).
-        run.store = _keep_store(runtime.harness, project.resolve(), home, into / "store")
+        if keep_sessions:
+            run.store = _keep_store(runtime.harness, project.resolve(), home, into / "store")
+        if learning_index:
+            _keep_index(home, into / "index")
         shutil.rmtree(home, ignore_errors=True)
     (into / "timing.json").write_text(json.dumps(run.timing(), indent=2) + "\n", encoding="utf-8")
     if finish:
@@ -212,3 +220,12 @@ def _keep_store(harness: str, project: Path, home: Path, into: Path) -> Path | N
     for found in folders:
         shutil.copytree(found, into / found.relative_to(root), dirs_exist_ok=True)
     return into if folders else None
+
+
+def _keep_index(home: Path, into: Path) -> None:
+    """Move the run's session index from ``home`` into ``into``, with the files SQLite keeps beside it: they hold the
+    last writes of an agent that was stopped."""
+    index = home / LEARNING_INDEX
+    for found in sorted(index.parent.glob(f"{index.name}*")):
+        into.mkdir(exist_ok=True)
+        found.replace(into / found.name)

@@ -1048,8 +1048,15 @@ accident.
 The folder also holds the project, the runs, the finished steps (`steps.jsonl`), and a session index of its own.
 honed uses that index while it works on the experiment, never the user's.
 
+A **learning run** is a [task run](#verifier) in which the agent can reflect. Its project is a new git repository with
+the installed version and the reflect skill, and without the evolution workspace, whose journal holds earlier
+ratings. The prompt is the task's alone: nothing asks for a reflection. Reflections go to a session index of the
+run's own (`HONED_INDEX`), kept in the run's folder. One that was begun and not accepted when the session ends is a
+**failed reflection**, also when another one was accepted.
+
 | Concept | Python |
 | --- | --- |
+| Learning run | `experiment.session.run_session(experiment, episode, task, runtime)` → `Session` (`run`, `folder`, `failed`: the markers of failed reflections) |
 | Experiment | `experiment.settings.open_experiment(folder, example=…, runtime=…, given={}, create=False)` → a context manager giving an `Experiment` (`settings`, `suite`, `project`, `index`, `learning`, `tests`, `steps()`, `finish_step(step)`) |
 | Starting configuration | `experiment.project.starting_configuration(name, suite, example)` → `AgentConfig` |
 | First version, installed version | `Experiment.first()`, `Experiment.release()` → `AgentConfig`; after learning, the installed version is the last one |

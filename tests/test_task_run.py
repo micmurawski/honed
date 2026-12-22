@@ -137,3 +137,22 @@ def test_a_resumed_verification_grades_a_run_made_without_grading(agent, evals, 
     assert (run.grading.pass_rate, run.error) == ((1.0, None) if error is None else (0.0, "timeout: did not finish"))
     loaded = Benchmark.load(into).runs[0]
     assert loaded.graded and loaded.setup == SETUP
+
+
+@pytest.mark.parametrize("reflects", [True, False])
+def test_a_learning_index_is_kept_from_the_runs_home_also_outside_a_sandbox(agent, evals, tmp_path, reflects):
+    class Reflecting(Agent):
+        def task(self, project, prompt, *, home=None, unsafe_host=False, env=None):
+            index = home / ".honed" / "learning.sqlite"
+            assert env["HONED_INDEX"] == str(index)
+            if reflects:
+                index.parent.mkdir()
+                index.write_text("index")
+                index.with_name("learning.sqlite-wal").write_text("last writes")  # As a killed process leaves it.
+            return super().task(project, prompt, home=home, unsafe_host=unsafe_host, env=env)
+
+    into = tmp_path / "run"
+    run = run_task(evals, evals.evals[0], agent, Reflecting(), into, unsafe_host=True, learning_index=True)
+    assert run.error is None and run.store is None and not (into / "home").exists()
+    kept = {path.name: path.read_text() for path in (into / "index").glob("*")}
+    assert kept == ({"learning.sqlite": "index", "learning.sqlite-wal": "last writes"} if reflects else {})
