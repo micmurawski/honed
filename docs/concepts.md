@@ -1115,8 +1115,15 @@ and does not curate the group again. An evolution that is recorded never runs ag
 No score is involved: learning grades nothing and needs no judges' keys. After the last episode the configuration is
 **frozen**: learning again says that it is finished, gives the counts, and changes nothing.
 
+honed's **own measure** counts the reflections' ratings on the `usefulness` scale: how many are `helpful`, how many
+`harmful`, and the difference. Each judgment counts once, however many sections it cites. An episode counts all its
+session's reflections; one without a reflection shows `none`, not 0. A version counts every reflection that judged
+it, so not those on content the agent had edited during the session; a version no reflection judged is not listed. The
+measure is not the benchmark's score.
+
 | Concept | Python |
 | --- | --- |
+| honed's own measure | `experiment.measure.measure(experiment)` → `Measure` (`episodes`: number, helpful, harmful; `versions`: helpful, harmful by version); `str(…)` gives both tables |
 | Learning | `experiment.learn.learn(folder, example=…, model=…)` → `Learned` (`finished`, `episodes`, `versions`: those made, without the first version) |
 | Episode | `Experiment.episodes()` → `Episode`s (`number`, `task`, `used`, `result`, `reflections`, `made`, `reason`) |
 

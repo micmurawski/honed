@@ -54,11 +54,14 @@ class Learner(Agent):
                 {"type": role, "message": {"role": role, "content": text}, "sessionId": session, "cwd": str(project),
                  "timestamp": f"2099-01-01T11:00:0{number}Z", "uuid": f"u{number}"}) + "\n"
                 for number, (role, text) in enumerate(said)))
-            line = (project / "CLAUDE.md").read_text().splitlines().index(RULE) + 1
             for marker in self.markers[:self.submits]:
-                live.submit(project, marker, {**LESSON, "ratings": [
-                    {"ref": f"CLAUDE.md#L{line}", "usefulness": "helpful"}]})
+                live.submit(project, marker, {**LESSON, "ratings": self.ratings(project)})
         return TaskRun(ANSWER, Usage(input=100, output=10), 2.0, session)
+
+    def ratings(self, project):
+        """What each reflection of the session rates."""
+        line = (project / "CLAUDE.md").read_text().splitlines().index(RULE) + 1
+        return [{"ref": f"CLAUDE.md#L{line}", "usefulness": "helpful"}]
 
 
 @pytest.fixture
