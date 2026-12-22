@@ -74,6 +74,10 @@ Publish = Pass("publish", "after the release commit is on main: git tag -a v<ver
 Dogfood = Pass("dogfood", "pipx install honed==<version> in a scratch project and run examples/quickstart/run.sh")
 
 # The `pr` flow pushes review fixes as one commit on the pull request's branch, with this trailer.
+# A plan comes in milestones, and a run builds the ones FACTORY_MILESTONES names: "1" (the default), "1-2" or "2".
+# Later milestones are built by the `milestone` flow, on the branch an earlier run left.
+MILESTONES_SETTING = os.environ.get("FACTORY_MILESTONES", "1")
+
 TRAILER = "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 CI_TIMEOUT = 45 * 60  # seconds to wait for the pull request's checks after a push
 # ------------------------------------------------------------------------------------------
@@ -96,6 +100,25 @@ def claude(*skills: str, runs: list[str] = READS) -> Claude:
 
 class SliceTask(Task):
     interfaces: tuple[str, ...] = ()  # what a task provides and uses, so tasks built at once fit
+    milestone: int = 1  # milestone 1 is a usable walking skeleton; each later one only adds to it
+
+
+def parse_milestones(setting: str) -> frozenset[int]:
+    """`"2"`, `"1-3"` or `"1,2"` as milestone numbers; a ValueError says what is wrong."""
+    chosen: set[int] = set()
+    for part in setting.replace(" ", "").split(","):
+        first, _, last = part.partition("-")
+        try:
+            low, high = int(first), int(last or first)
+        except ValueError:
+            raise ValueError(f"FACTORY_MILESTONES={setting!r}: use a number, a range such as 1-2, or a list") from None
+        if low < 1 or high < low:
+            raise ValueError(f"FACTORY_MILESTONES={setting!r}: milestones are numbered from 1, low to high")
+        chosen.update(range(low, high + 1))
+    return frozenset(chosen)
+
+
+MILESTONES = parse_milestones(MILESTONES_SETTING)
 
 
 # Checks written in Python ----------------------------------------------------------------
@@ -175,11 +198,110 @@ def packaged(check) -> list[str]:
     ]
 
 
+def _milestone(task: dict) -> int:
+    """A task's milestone: a parsed task list keeps it as text, and a task without one is in milestone 1."""
+    return int(task.get("milestone") or 1)
+
+
+def selected(plan: list[dict], chosen: frozenset[int]) -> list[dict]:
+    """The tasks of the chosen milestones, in the plan's order. A milestone before them was built by an earlier run,
+    so dependencies on its tasks are dropped."""
+    built = {task["id"] for task in plan if _milestone(task) < min(chosen)}
+    return [
+        {**task, "depends_on": [d for d in task.get("depends_on", []) if d not in built]}
+        for task in plan
+        if _milestone(task) in chosen
+    ]
+
+
+def plan_problems(plan: list[dict], tasks: list[dict], chosen: frozenset[int]) -> list[str]:
+    """What is wrong with a plan's milestones, and with the task list that builds the chosen ones."""
+    milestone = {task["id"]: _milestone(task) for task in plan}
+    numbers = sorted(set(milestone.values()))
+    problems = []
+    if numbers != list(range(1, len(numbers) + 1)):
+        problems.append(f".factory/plan.md: milestones must be numbered 1, 2, 3 without gaps, not {numbers}")
+    for task in plan:
+        for need in task.get("depends_on", []):
+            if milestone.get(need, 0) > milestone[task["id"]]:
+                problems.append(
+                    f"{task['id']} (milestone {milestone[task['id']]}) depends on {need} (milestone "
+                    f"{milestone[need]}): a milestone may use only its own and earlier ones"
+                )
+    if missing := sorted(chosen - set(numbers)):
+        problems.append(f"FACTORY_MILESTONES asks for milestone {missing}, which the plan does not have")
+    elif chosen != set(range(min(chosen), max(chosen) + 1)):
+        problems.append(f"FACTORY_MILESTONES={MILESTONES_SETTING!r} skips a milestone")
+    want = selected(plan, chosen)
+    if [task["id"] for task in tasks] != [task["id"] for task in want]:
+        problems.append(
+            "copy .factory/tasks.md from .factory/plan.md: it must hold exactly the tasks of milestone(s) "
+            f"{MILESTONES_SETTING}, in the plan's order ({', '.join(t['id'] for t in want) or 'none'})"
+        )
+    else:
+        for have, need in zip(tasks, want, strict=True):
+            if _milestone(have) != _milestone(need):
+                problems.append(f"{have['id']}: **Milestone:** differs between .factory/tasks.md and plan.md")
+            for field in sorted((set(have) | set(need)) - {"milestone"}):
+                if have.get(field) != need.get(field):
+                    problems.append(f"{have['id']}: **{field}** differs between .factory/tasks.md and plan.md")
+    return problems
+
+
+def _build_costs(home: Path) -> list[float]:
+    """Cost per task of the builds this machine finished with the honed factory, from their status files."""
+    costs = []
+    for status in sorted(home.glob("runs/*/status.json")):
+        try:
+            data = json.loads(status.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if data.get("flow") not in {"honed-sdlc", "honed-milestone"}:
+            continue
+        for agent in data.get("agents", []):
+            if agent.get("name") == "tasks" and agent.get("state") == "finished" and agent.get("tasks"):
+                costs.append(float(agent.get("cost") or 0) / len(agent["tasks"]))
+    return costs
+
+
+def estimate(plan: list[dict], chosen: frozenset[int], home: Path) -> str:
+    """A rough estimate per milestone, from the median cost per task of earlier builds; none without them."""
+    costs = sorted(_build_costs(home))
+    per_task = costs[len(costs) // 2] if costs else None
+    lines = ["# Milestones", ""]
+    for number in sorted({_milestone(task) for task in plan}):
+        count = sum(1 for task in plan if _milestone(task) == number)
+        cost = f", about ${count * per_task:,.0f} to build" if per_task is not None else ""
+        mark = " (built by this run)" if number in chosen else ""
+        lines.append(f"- Milestone {number}: {count} task{'s' * (count != 1)}{cost}{mark}")
+    lines.append("")
+    if per_task is None:
+        lines.append("No finished build on this machine to estimate from: watch the first tasks' cost with `fac top`.")
+    else:
+        lines.append(
+            f"From the median of {len(costs)} earlier build(s), ${per_task:,.2f} per task, hardening and review "
+            "not included. A task's cost varies a lot with its size, so read this as an order of magnitude."
+        )
+    return "\n".join(lines) + "\n"
+
+
+def milestone_plan(check) -> list[str]:
+    """The plan's milestones fit together, .factory/tasks.md builds exactly the chosen ones, and an estimate is
+    written to .factory/MILESTONES.md for the person who approves the plan."""
+    plan, tasks = check.artifacts["plan"], check.artifacts["tasks"]
+    problems = plan_problems(plan, tasks, MILESTONES)
+    if not problems:
+        home = Path(os.environ.get("FACTORY_HOME", Path.home() / ".mickro-factory"))
+        (check.workspace / ".factory" / "MILESTONES.md").write_text(estimate(plan, MILESTONES, home), encoding="utf-8")
+    return problems
+
+
 Tests = Check("tests", TESTS)
 FullTests = Check("full-tests", FULL_TESTS)
 Lint = Check("lint", LINT)
 Docs = Check("docs", DOCS)
 Private = Check("private-data", private_data)
+Milestones = Check("milestones", milestone_plan, inputs=["plan", "tasks"])
 Packaged = Check("packaged", packaged)
 
 # The steps -------------------------------------------------------------------------------
@@ -197,10 +319,21 @@ Interview = Step(
 )
 Spec = Step("spec", reader, brief(prompts.spec), inputs=["requirements"], outputs={"spec": ".factory/SPEC.md"})
 SpecReview = Step("spec-review", reader, brief(prompts.spec_review), inputs=["requirements", "spec"])
+PLANNED = {"plan": TaskFile(".factory/plan.md", SliceTask), "tasks": TaskFile(".factory/tasks.md", SliceTask)}
 Plan = Step(
-    "plan", reader, brief(prompts.plan), inputs=["spec"], outputs={"tasks": TaskFile(".factory/tasks.md", SliceTask)}
+    "plan",
+    reader,
+    brief(PromptTemplate(prompts.plan).fill(milestones=MILESTONES_SETTING)),
+    inputs=["spec"],
+    outputs=PLANNED,
 )
-PlanReview = Step("plan-review", reader, brief(prompts.plan_review), inputs=["spec", "tasks"])
+PlanReview = Step("plan-review", reader, brief(prompts.plan_review), inputs=["spec", "plan", "tasks"])
+Carry = Step(  # the next milestone of a plan an earlier run made, on the branch it left
+    "carry",
+    reader,
+    brief(PromptTemplate(prompts.carry).fill(milestones=MILESTONES_SETTING)),
+    outputs={"spec": ".factory/SPEC.md", **PLANNED},
+)
 Code = Step("code", builder, brief(prompts.code), inputs=["task", "spec"])
 TaskReview = Step("task-review", reader, brief(prompts.task_review), inputs=["task", "spec"])
 Harden = Step("harden", fixer, brief(prompts.harden), inputs=["spec"])
@@ -222,7 +355,11 @@ ReleasePrep = Step(
 
 # The line --------------------------------------------------------------------------------
 Specified = (Spec * SpecReview).limit(3) * Human("approve-spec", "Answer the spec's open questions, then approve.")
-Planned = (Plan * PlanReview).limit(3) * Human("approve-plan", "Is this the right split into tasks?")
+APPROVE_PLAN = (
+    "Is this the right split into tasks and milestones? .factory/MILESTONES.md has an estimate. This run builds "
+    f"milestone(s) {MILESTONES_SETTING}; FACTORY_MILESTONES chooses others."
+)
+Planned = (Plan * Milestones * PlanReview).limit(3) * Human("approve-plan", APPROVE_PLAN)
 Built = each(
     (Code * Tests * Lint * Private * TaskReview).limit(5) * Merge(verify=f"{TESTS} && {LINT}"),
     over="tasks",
@@ -236,6 +373,14 @@ factory = Flow(
     Interview >> Specified >> Planned >> Built >> Hardened >> Proposed,
     Built - "incomplete" >> Human("help", "Some tasks did not finish. See why, then fix them or stop."),
     name="honed-sdlc",
+)
+
+# The next milestone of a plan: start it in a worktree of the branch an earlier run left (factory/<id>/main, with its
+# .factory/), with FACTORY_MILESTONES naming the milestone to build.
+milestone = Flow(
+    (Carry * Milestones).limit(3) * Human("approve-plan", APPROVE_PLAN) >> Built >> Hardened >> Proposed,
+    Built - "incomplete" >> Human("help", "Some tasks did not finish. See why, then fix them or stop."),
+    name="honed-milestone",
 )
 
 release = Flow(
