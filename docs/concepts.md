@@ -1070,11 +1070,19 @@ text of the test split, then released and installed at once. The group's **outco
 - `no change`: the curator's reason, or that there was no reflection to curate from. Then no curator is called.
 - `thrown away`: which file quotes which test task. The change stays on its candidate branch and is never released.
 
+A **test run** is a [task run](#verifier) of the first or the last version on a task of the test split, without the
+reflect skill. Both versions run each task once, next to each other. A **sample** is the first tasks of the split in an
+order shuffled by the experiment's seed, so a larger sample contains a smaller one, and every line printed about it
+says that it is a sample. The test is refused before learning is finished, and when the last version has the content
+of the first: then nothing was learned. Test runs are kept in `tests/<eval name>/<first|last>/` and listed in
+`tests/runs.jsonl`, not in the workspace's `verifications.jsonl`, whose records hold scores.
+
 | Concept | Python |
 | --- | --- |
 | Learning run | `experiment.session.run_session(experiment, episode, task, runtime)` → `Session` (`run`, `folder`, `failed`: the markers of failed reflections) |
 | Import into the experiment's index | `experiment.session.import_session(experiment, session, used)` → `EpisodeReflection`s (`id`, `trigger`, `revision`, `judged`: `"this"` version or `"other"` content); `experiment.session.curatable(experiment, ids)` → the `Reflection`s among them that judged the installed version |
 | A group's evolution | `experiment.evolution.evolve_group(experiment, group, reflections, curator)` → `Outcome` (`kind`, `version`, `reason`, `leaks`); `experiment.evolution.read_outcome(experiment, group)` → the recorded one, or `None` |
+| Test runs | `experiment.testing.run_tests(folder, example=…, sample=None, parallel=4)` → `Tested` (`tasks`, `sample`, `made`); `experiment.testing.test_runs(experiment)` → the finished `TestRun`s (`task`, `version`: `"first"` or `"last"`, `folder`, `run`) |
 | Experiment | `experiment.settings.open_experiment(folder, example=…, runtime=…, given={}, create=False)` → a context manager giving an `Experiment` (`settings`, `suite`, `project`, `index`, `learning`, `tests`, `steps()`, `finish_step(step)`, `episodes()`) |
 | Starting configuration | `experiment.project.starting_configuration(name, suite, example)` → `AgentConfig` |
 | First version, installed version | `Experiment.first()`, `Experiment.release()` → `AgentConfig`; after learning, the installed version is the last one |

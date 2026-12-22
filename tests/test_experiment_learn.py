@@ -48,16 +48,17 @@ def adding(log):
 
 @pytest.fixture
 def example(tmp_path):
-    """Make an example with ``count`` tasks to learn on and one to test; ``criteria`` are every task's."""
-    def make(count, criteria=()):
+    """Make an example with ``count`` tasks to learn on and ``tests`` to test; ``criteria`` are every task's."""
+    def make(count, criteria=(), tests=("tax/hidden",)):
         project = tmp_path / "example" / "project"
         bench = project / "benchmarks" / "lab"
         tasks = [f"tax/learn-{number}" for number in range(1, count + 1)]
-        write_lab(bench / "data", {**{task: f"Write memo {task[-1]}." for task in tasks}, "tax/hidden": "Explain it."})
+        write_lab(bench / "data", {**{task: f"Write memo {task[-1]}." for task in tasks},
+                                   **{task: "Explain it." for task in tests}})
         for path in (bench / "data").rglob("task.json"):
             path.write_text(json.dumps({**json.loads(path.read_text()), "criteria": list(criteria)}))
         (bench / "benchmark.json").write_text(json.dumps({"name": "lab", "source": {"path": "data"}, "format": "lab"}))
-        (bench / "split.json").write_text(json.dumps({"splits": {"dev": tasks, "test": ["tax/hidden"]},
+        (bench / "split.json").write_text(json.dumps({"splits": {"dev": tasks, "test": list(tests)},
                                                       "held_out": ["test"]}))
         (project / "CLAUDE.md").write_text(RULES)
         return tmp_path / "example"

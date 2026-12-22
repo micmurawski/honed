@@ -111,6 +111,14 @@ def _sandbox() -> Docker:
                   env_file=os.environ.get("HONED_BENCHMARK_ENV", "~/.config/honed/claude.env"))
 
 
+def default_runtime(folder: Path, *, model: str | None = None, timeout: float | None = None) -> ClaudeRuntime:
+    """Claude Code in the benchmark's image; a model or time limit left out is the stored one of the experiment in
+    ``folder``."""
+    stored = stored_settings(folder)
+    return ClaudeRuntime(model=model or (stored.model if stored else None), sandbox=_sandbox(),
+                         timeout=timeout or (stored.timeout if stored else DEFAULTS["timeout"]))
+
+
 def learn(folder: Path, *, example: Path, model: str | None = None, tasks: int | None = None,
           evolve_every: int | None = None, seed: int | None = None, seed_config: str | None = None,
           timeout: float | None = None, arm: str | None = None, runtime: Runtime | None = None,
@@ -122,16 +130,12 @@ def learn(folder: Path, *, example: Path, model: str | None = None, tasks: int |
     An option left out has its stored value, or at the first start its default (``settings.DEFAULTS``). By default
     Claude Code works on the tasks and curates, with ``model``, in the image ``HONED_BENCHMARK_IMAGE`` with the
     credentials in ``HONED_BENCHMARK_ENV``. ``echo`` is given the progress, line by line."""
-    sandbox = _sandbox()
-    if runtime is None:
-        stored = stored_settings(folder)
-        runtime = ClaudeRuntime(model=model or (stored.model if stored else None), sandbox=sandbox,
-                                timeout=timeout or (stored.timeout if stored else DEFAULTS["timeout"]))
+    runtime = runtime or default_runtime(folder, model=model, timeout=timeout)
     given = {"model": model, "tasks": tasks, "evolve_every": evolve_every, "seed": seed, "seed_config": seed_config,
              "timeout": timeout, "arm": arm}
     with open_experiment(folder, example=example, runtime=runtime, given=given, create=True) as experiment:
         settings = experiment.settings
-        curator = curator or Curator(HARNESS, model=settings.model, sandbox=sandbox)
+        curator = curator or Curator(HARNESS, model=settings.model, sandbox=_sandbox())
         order = drawn_order(experiment.suite, LEARNING_SPLIT, settings.seed)[:settings.tasks]
         steps = experiment.steps()
         sessions = {step["episode"] for step in steps if step["step"] == "session"}
