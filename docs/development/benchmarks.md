@@ -2,7 +2,7 @@
 
 Status: built. `honed.benchmark`, the Verifier's benchmark support, the benchmark recipe
 (`honed/evolve/recipes/benchmark.py`) and the LAB example (`examples/legal-bench`) are tested without model calls.
-The LAB source and the committed split were checked against harvey-labs at its pinned commit: 1,251 tasks read,
+The LAB source and the committed split were checked against harvey-labs at `38936c4`, the first pin: 1,251 tasks read,
 every split id found. One real two-case LAB round has run (`HONED_BENCHMARK_SAMPLE=2`), and the bugs it found are
 fixed. No full dev round has run with real models, so cost and gains at that scale are unmeasured.
 
@@ -86,7 +86,7 @@ check`). Results are split the same way:
 What `examples/legal-bench` commits for LAB:
 
 ```text
-benchmarks/lab/benchmark.json   harvey-labs pinned at 38936c4, paths ["tasks"], format "lab", runs, score weights
+benchmarks/lab/benchmark.json   harvey-labs pinned at d2c8fbb, lab_core and 24 areas, format "lab", runs, weights
 benchmarks/lab/split.json       the study's 24 dev and 100 test ids (MIT), so scores compare with its numbers
 benchmarks/lab/NOTICE.md        both licences
 benchmarks/evolve.py            the benchmark recipe, copied from honed/evolve/recipes/benchmark.py

@@ -1,9 +1,9 @@
 # Notices
 
-`benchmark.json` pins Harvey's Legal Agent Benchmark; its tasks are fetched from the source at that commit, never
-committed here.
+`benchmark.json` pins Harvey's Legal Agent Benchmark; its tasks, its system prompt and its skills are fetched from the
+source at that commit, never committed here.
 
-- **Source:** https://github.com/harveyai/harvey-labs at `38936c4f07aa20c84b79abff7b4ad82d1f5902a9`.
+- **Source:** https://github.com/harveyai/harvey-labs at `d2c8fbbb91f381591e27ce7ed08d2a22969b0a00`.
   MIT License, Copyright (c) 2026 Harvey AI.
 
 `split.json` holds the dev and test task ids of the harness-optimization study

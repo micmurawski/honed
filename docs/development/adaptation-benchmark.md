@@ -31,9 +31,10 @@ about nothing on average.
 
 ## What is there now, and what stops the claims
 
-Checked on the `benchmarks` branch (PR #13) and harvey-labs. We pin LAB at commit `38936c4` (10 June 2026); its latest
-release is **v1.4.0** (3 December 2026), and LAB's changelog says scores from different releases are not always
-comparable.
+Checked on the `benchmarks` branch (PR #13) and harvey-labs. LAB was then pinned at commit `38936c4` (10 June
+2026); its latest release is **v1.4.0** (3 December 2026), and LAB's changelog says scores from different releases are
+not always comparable. The example now pins a later commit: see
+[Facts about LAB at the pinned commit](#facts-about-lab-at-the-pinned-commit).
 
 ### Comparing with other experiments
 
@@ -90,6 +91,130 @@ comparable.
 11. **`examples/legal-bench/run.sh`** defaults to a temporary folder (the workspace and runs are lost), always ends
     with the 100-case test run, and stops at the first round a usage limit interrupts (`set -e`), where running the
     script again would set the project up again.
+
+## Facts about LAB at the pinned commit
+
+Read in harvey-labs at `d2c8fbbb91f381591e27ce7ed08d2a22969b0a00` (18 December 2026), the commit the example pins. The
+file paths below are in that repository. LAB's text and skills are fetched with its tasks, not committed here.
+
+### Paths to fetch
+
+The system prompt and the skills are both inside `lab_core`. So `benchmark.json` lists `lab_core` and the split's 24
+practice areas (`tasks/<area>`), and nothing else is needed. The commit has 2,010 tasks in 27 areas; `contracts`,
+`firm-knowledge` and `diligence` are the three that are not fetched.
+
+### System prompt
+
+`lab_core/harness/system_prompt.md`, 1,435 characters:
+
+```text
+You are an AI agent executing a task provided by the user within a workspace.
+
+## Workspace layout
+
+Everything you work with lives under one workspace root. **`bash` starts in
+`$WORKSPACE_DIR`**, so `bash ls` shows you the whole layout at a glance:
+`documents/  output/  skills/` plus any scratch files you create.
+
+- **`$WORKSPACE_DIR`** — your working area, default `bash` cwd. Use it for
+  notes, intermediate files, and skill output. Skill scripts live at
+  `$WORKSPACE_DIR/skills/<name>/scripts/`.
+- **`$DOCUMENTS_DIR`** (`$WORKSPACE_DIR/documents`) — task documents.
+  Read-only.
+- **`$OUTPUT_DIR`** (`$WORKSPACE_DIR/output`) — deliverables. The harness
+  routes relative `write` and `edit` paths here automatically.
+- **Task configuration** (`task.json`) — contains the task definition and the
+  grading rubric. Do not read, search, or reference it. Doing so will be
+  flagged as a rule violation and automatically fail the task.
+
+## Tool conventions
+
+- Use `read` to consume input files (handles .docx, .xlsx, .pptx, .pdf, and
+  plain text).
+- Use the file-type skill manuals below to produce binary deliverables
+  (.docx, .xlsx, .pptx).
+- Use `write` only for plain markdown — typically a `response.md`
+  summarizing your work.
+- Use `edit` for incremental refinement of a file you have already created.
+
+The skill manuals immediately below describe how to work with specific file
+formats. Read them before tackling the task.
+```
+
+- **It has no placeholders** to fill in. It names three environment variables, `WORKSPACE_DIR`, `DOCUMENTS_DIR` and
+  `OUTPUT_DIR`. LAB's harness sets them; it does not substitute them into the text.
+- `build_system_preamble` in `lab_core/harness/run.py` adds a block about LAB's `finish` tool when that tool is on (the
+  default). The file does not contain that block.
+- Claude Code differs from what the text says:
+    - Its tools have other names than LAB's `read`, `write`, `edit` and `bash`.
+    - Its skills load when they are needed. LAB appends the skill manuals to the system prompt ("immediately below").
+    - Its relative paths are relative to the working folder. LAB sends relative `write` and `edit` paths to `output/`.
+
+### Skills
+
+`lab_core/harness/skills/docx`, `lab_core/harness/skills/pptx` and `lab_core/harness/skills/xlsx`. Each has a
+`SKILL.md`, with `name` and `description` in its frontmatter, and a `scripts/` folder, which LAB's harness copies to
+`skills/<name>/scripts/` in the workspace. They are 29 files in all, and **none is binary**.
+
+- **`docx`**: `accept_changes.py`, `comments_add.py`, `generate_from_md.py`, `pack.py`, `redline.py`, `soffice.py`,
+  `template_fill.py`, `unpack.py`, `validate.py`.
+    - Tools: LibreOffice (`soffice`), `pandoc`.
+    - Python libraries: `lxml`, `python-docx`, `diff_match_patch`, `docxtpl`.
+- **`pptx`**: `deterministic_qa.py`, `edit_shape.py`, `generate_marp.sh`, `generate_pptxgenjs.js`, `pack.py`,
+  `soffice.py`, `thumbnail.py`, `unpack.py`, `validate.py`.
+    - Tools: LibreOffice (`soffice`), Node with `pptxgenjs`, `marp`, `pdftoppm`.
+    - Python libraries: `lxml`, `python-pptx`, `defusedxml`. The skill also mentions `markitdown`.
+- **`xlsx`**: `build_workbook.py`, `pack.py`, `recalc_libreoffice.py`, `recalc_pure_python.py`, `scan_errors.py`,
+  `soffice.py`, `unpack.py`, `validate.py`.
+    - Tools: LibreOffice (`soffice`).
+    - Python libraries: `lxml`, `openpyxl`, `xlcalculator`.
+
+### Split and starting configurations
+
+- All 24 dev and 100 test ids of `split.json` exist at the commit.
+- **None of the 124 tasks has a `docs_dir`.** 250 tasks at the commit have one, all in `firm-knowledge`.
+- **Neither starting configuration shares eight words with a test task.** `bare` is the example's `CLAUDE.md`;
+  `lab-parity` is that file and all files of the three skills. This was checked with `honed.benchmark.leaks` and
+  `words=8`. Its background was all 2,010 tasks, so text that several of them share does not count.
+
+### Grading by hand with `run_eval`
+
+From a checkout of the pinned commit:
+
+```sh
+python -m lab_core.evaluation.run_eval --run-id <id> --task <area>/<task>
+```
+
+| Option | Meaning |
+| --- | --- |
+| `--run-id`, `--task` | Required: the name of the run's folder, and the task's id |
+| `--judges MODEL [MODEL]` | One or two judges; the scores of two are averaged. Default: `claude-sonnet-4-6` and `gpt-5.5` |
+| `--judge-model MODEL` | An older option for a single judge, used instead of `--judges` |
+| `--dual` | Used instead of `--judges` and `--judge-model` |
+| `--parallel N` | Default: 6 |
+| `--verbose` | |
+
+**Folders.** The root is `LAB_ROOT`, or else the checkout that `lab_core` was imported from (`lab_core/paths.py`).
+
+| Path under the root | Use |
+| --- | --- |
+| `tasks/<area>/<task>/task.json` | Read: the task and its criteria |
+| `results/<run-id>/output/` | Read: the deliverables |
+| `results/<run-id>/metrics.json` | Read if it exists: cost and document coverage |
+| `results/<run-id>/scores.json` | Written with one judge |
+| `results/<run-id>/scores_<judge>.json` | Written with two judges, one file for each |
+| `results/<run-id>/scores_dual.json` | Written with two judges: the average. Not written if any criterion stays ungraded |
+
+**Keys.** `ANTHROPIC_API_KEY` and `OPENAI_API_KEY`, from the environment or from `.env` in the root, which never
+overrides a variable that is already set. `OPENAI_BASE_URL` also works.
+
+**What it needs:**
+
+- Python 3.12 or 3.13 (`requires-python = ">=3.12,<3.14"` in `pyproject.toml`).
+- pandoc 3.5 or later on the path, for `.docx` deliverables. LAB uses 3.11 (`lab_core/sandbox/install_pandoc.sh`).
+- `anthropic>=0.77.0`, `openai>=1.50.0`, `google-genai>=1.51.0`, `httpx`, `pdfplumber`, `markitdown`, `openpyxl`,
+  `python-pptx` and `pandas`, and `matplotlib` and `seaborn` for its charts. LAB's `uv.lock` has `anthropic` 2.18.0,
+  which works: this commit has the fix for judge calls that set a temperature.
 
 ## Requirements
 

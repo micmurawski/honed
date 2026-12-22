@@ -37,7 +37,7 @@ class Thread(EventSequence):
         return SessionMetadata.model_validate(self.session.metadata.model_dump())
 
     @property
-    def selected_events(self) -> tuple[Event, ...]:
+    def selected_events(self) -> tuple:
         return self.events
 
 # Retain the first public name while the thread vocabulary settles.
@@ -93,7 +93,7 @@ class ThreadFamily:
     def match(self, pattern: Any, *, exclude_root: bool | None = None) -> tuple[ThreadMatch, ...]:
         """Run a behavioral pattern separately on each selected thread's ordered events."""
         threads = self.threads if exclude_root is None else self.select(exclude_root=exclude_root)
-        matches = []
+        matches: list[ThreadMatch] = []
         for thread in threads:
             matches.extend(ThreadMatch(thread, match) for match in pattern.find_matches(list(thread.events)))
         return tuple(matches)

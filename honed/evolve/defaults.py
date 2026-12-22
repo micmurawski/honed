@@ -48,12 +48,22 @@ class Rated(BaseModel):
 class Lesson(BaseModel):
     """What the session teaches about the configuration."""
 
-    reasoning: str = Field(min_length=1, description="Concise evidence summary supporting the conclusions; do not provide private chain-of-thought.")
-    error_identification: str = Field(min_length=1, description="Observed outcome or difficulty, including when the task succeeded.")
-    root_cause_analysis: str = Field(
-        min_length=1, description="Evidence-supported cause, or state that it is unclear; distinguish agent lapse from configuration gap."
+    reasoning: str = Field(
+        min_length=1,
+        description="Concise evidence summary supporting the conclusions; do not provide private chain-of-thought.",
     )
-    correct_approach: str = Field(min_length=1, description="A concrete reusable behavior that would address the supported cause, if one exists.")
+    error_identification: str = Field(
+        min_length=1, description="Observed outcome or difficulty, including when the task succeeded."
+    )
+    root_cause_analysis: str = Field(
+        min_length=1,
+        description="Evidence-supported cause, or state that it is unclear; distinguish agent lapse from configuration "
+        "gap.",
+    )
+    correct_approach: str = Field(
+        min_length=1,
+        description="A concrete reusable behavior that would address the supported cause, if one exists.",
+    )
     key_insight: str = Field(
         min_length=1, description="Transferable lesson for future work; avoid a one-off answer or domain-specific fact."
     )

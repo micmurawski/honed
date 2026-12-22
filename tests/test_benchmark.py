@@ -27,6 +27,7 @@ from honed.benchmark import (
     leaks,
     score,
 )
+from honed.benchmark.source import FETCHED, cache_root
 from honed.cli import main
 from honed.reflection import Conversation, Runtime, TaskRun, Usage
 from honed.sandbox import Docker
@@ -38,6 +39,8 @@ from .test_evolve import make_project
 
 AREAS = {"antitrust": 3, "banking": 3, "real-estate": 2, "tax": 2}
 RECIPE = Path(__file__).resolve().parents[1] / "honed" / "evolve" / "recipes" / "benchmark.py"
+LAB_EXAMPLE = Path(__file__).resolve().parents[1] / "examples" / "legal-bench" / "project" / "benchmarks" / "lab"
+LAB_COMMIT = "d2c8fbbb91f381591e27ce7ed08d2a22969b0a00"
 
 
 def git(root, *args):
@@ -227,6 +230,27 @@ def test_the_cli_draws_a_split_and_checks_it(source, tmp_path, monkeypatch):
     checked = runner.invoke(main, ["benchmark", "check", str(folder)])
     assert checked.exit_code == 0 and "lab: 10 case(s)" in checked.output and "test: 4 case(s)" in checked.output
     assert "(held out)" in checked.output
+
+
+def test_the_lab_example_pins_one_commit_and_keeps_the_studys_split():
+    suite = Suite.load(LAB_EXAMPLE)
+    split = suite.split
+    assert split is not None
+    # Taken before the pin moved: the same ids, in the same order.
+    assert (split.fingerprint("dev"), split.fingerprint("test")) == ("010fb077f3f8", "a898aedc4507")
+    source = suite.manifest.source
+    assert source.commit == LAB_COMMIT and split.source == source.describe()
+    areas = {case_id.split("/")[0] for ids in split.splits.values() for case_id in ids}
+    assert len(areas) == 24
+    assert sorted(source.paths) == sorted(["lab_core", *(f"tasks/{area}" for area in areas)])
+
+
+def test_the_lab_examples_split_is_in_the_pinned_source():
+    if not list(cache_root().glob(f"*harvey-labs-{LAB_COMMIT[:12]}/{FETCHED}")):
+        pytest.skip("the pinned LAB source is not in the benchmark cache (honed benchmark check fetches it)")
+    suite = Suite.load(LAB_EXAMPLE)
+    assert suite.split is not None and sum(map(len, suite.split.splits.values())) == 124
+    assert suite.check() == []
 
 
 # --- a round of the benchmark recipe ------------------------------------------------------------------------------
