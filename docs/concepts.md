@@ -1060,10 +1060,21 @@ ratings. The prompt is the task's alone: nothing asks for a reflection. Reflecti
 run's own (`HONED_INDEX`), kept in the run's folder. One that was begun and not accepted when the session ends is a
 **failed reflection**, also when another one was accepted.
 
+A **group** is the learning runs between two evolutions. Its evolution is a round of `/evolve` on the experiment's
+project. It curates from the group's reflections on the installed version, with the packaged curate prompt and one more
+instruction: never write a matter's facts, names, figures or wording into the configuration. The change is checked for
+text of the test split, then released and installed at once. The group's **outcome** is recorded in
+`evolution/group-NN.json` before anything is proposed:
+
+- `candidate`: the version proposed.
+- `no change`: the curator's reason, or that there was no reflection to curate from. Then no curator is called.
+- `thrown away`: which file quotes which test task. The change stays on its candidate branch and is never released.
+
 | Concept | Python |
 | --- | --- |
 | Learning run | `experiment.session.run_session(experiment, episode, task, runtime)` → `Session` (`run`, `folder`, `failed`: the markers of failed reflections) |
 | Import into the experiment's index | `experiment.session.import_session(experiment, session, used)` → `EpisodeReflection`s (`id`, `trigger`, `revision`, `judged`: `"this"` version or `"other"` content); `experiment.session.curatable(experiment, ids)` → the `Reflection`s among them that judged the installed version |
+| A group's evolution | `experiment.evolution.evolve_group(experiment, group, reflections, curator)` → `Outcome` (`kind`, `version`, `reason`, `leaks`); `experiment.evolution.read_outcome(experiment, group)` → the recorded one, or `None` |
 | Experiment | `experiment.settings.open_experiment(folder, example=…, runtime=…, given={}, create=False)` → a context manager giving an `Experiment` (`settings`, `suite`, `project`, `index`, `learning`, `tests`, `steps()`, `finish_step(step)`) |
 | Starting configuration | `experiment.project.starting_configuration(name, suite, example)` → `AgentConfig` |
 | First version, installed version | `Experiment.first()`, `Experiment.release()` → `AgentConfig`; after learning, the installed version is the last one |
