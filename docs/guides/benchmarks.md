@@ -19,7 +19,7 @@ note](../development/benchmarks.md) explains the choices, and what the harness-o
 {
   "name": "lab",
   "source": {"git": "https://github.com/harveyai/harvey-labs",
-             "commit": "38936c4f07aa20c84b79abff7b4ad82d1f5902a9", "paths": ["tasks"], "license": "MIT"},
+             "commit": "d2c8fbbb91f381591e27ce7ed08d2a22969b0a00", "paths": ["lab_core", "tasks"], "license": "MIT"},
   "format": "lab",
   "split": "split.json",
   "runs": {"dev": 3, "test": 1},
@@ -33,6 +33,8 @@ note](../development/benchmarks.md) explains the choices, and what the harness-o
 - **`format`:**
   - `lab`: one case per `tasks/**/task.json`, with the task's `documents/` as input files. Each rubric criterion
     becomes an assertion on the deliverables it names, which the agent must save at the top level of `output/`.
+    `source.paths` must include `lab_core`, which holds LAB's own task text. A task with a `docs_dir` is refused when
+    it is selected to run.
   - `evals`: an `evals.json` in the [evaluating-skills](verification.md#evals) format, with `benchmark` in place of
     `skill_name`.
 - **`runs`:** how many times each case runs, per split. Three dev trials halve the noise of one.
@@ -51,7 +53,7 @@ note](../development/benchmarks.md) explains the choices, and what the harness-o
 ```json
 {"splits": {"dev": ["antitrust-competition/draft-pre-notification-briefing-paper", "…"], "test": ["…"]},
  "held_out": ["test"],
- "source": {"git": "https://github.com/harveyai/harvey-labs", "commit": "38936c4f07aa20c84b79abff7b4ad82d1f5902a9"},
+ "source": {"git": "https://github.com/harveyai/harvey-labs", "commit": "d2c8fbbb91f381591e27ce7ed08d2a22969b0a00"},
  "seed": 20260611}
 ```
 

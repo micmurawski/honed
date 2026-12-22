@@ -118,6 +118,12 @@ def check_isolated(runtime: Runtime, unsafe_host: bool) -> None:
                                          "unsafe_host=True to run it on this machine")
 
 
+def check_supported(case: Eval) -> None:
+    """Refuse a case that cannot run (``Eval.unsupported``), by name."""
+    if case.unsupported is not None:
+        raise ValueError(f"{case.id} cannot run: {case.unsupported}")
+
+
 def run_task(evals: Evals, case: Eval, agent: AgentConfig, runtime: Runtime, into: Path, *,
              configuration: str = WITH_SKILL, index: int = 1, setup: SetupRecord | None = None,
              keep_sessions: bool = False, unsafe_host: bool = False, prepare: Callable[[Path], None] | None = None,
@@ -132,8 +138,10 @@ def run_task(evals: Evals, case: Eval, agent: AgentConfig, runtime: Runtime, int
     (``finish_run``).
 
     A run that failed (a time limit, a harness error) is finished, with its ``error``. A usage, rate or credit limit
-    raises ``LimitReached`` and leaves the run unfinished."""
+    raises ``LimitReached`` and leaves the run unfinished. A case that cannot run (``Eval.unsupported``) raises
+    ``ValueError`` before anything is written."""
     check_isolated(runtime, unsafe_host)
+    check_supported(case)
     project = into / PROJECT
     project.mkdir(parents=True)
     evals.copy_files(case, project)

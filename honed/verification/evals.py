@@ -18,6 +18,7 @@ Fields it uses that the guide does not have:
 - ``folders``: folders, relative to the project, created empty before the run.
 - ``variables``: environment variables for the agent's process; ``{project}`` in a value is the project's path.
 - ``metadata``: anything that describes the case (its area, its size), which splits are drawn by.
+- ``unsupported``: why the case cannot run. It loads, and is refused when it is selected to run.
 """
 
 from __future__ import annotations
@@ -70,6 +71,7 @@ class Eval(BaseModel):
     files_root: str = ""  # ``files`` are relative to this folder of the evals' root, and keep that path in the project.
     folders: list[str] = Field(default_factory=list)  # Created empty in the project before the run.
     variables: dict[str, str] = Field(default_factory=dict)  # For the agent's process; see ``environment``.
+    unsupported: str | None = None  # Why the case cannot run; it still loads.
 
     @field_validator("folders")
     @classmethod

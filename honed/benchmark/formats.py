@@ -19,7 +19,8 @@ from typing import Any
 from honed.verification.evals import Assertion, Eval, Evals
 
 DOCUMENTS, OUTPUT = "documents", "output"
-SYSTEM_PROMPT = Path("lab_core/harness/system_prompt.md")
+LAB_CORE = "lab_core"
+SYSTEM_PROMPT = Path(LAB_CORE, "harness", "system_prompt.md")
 # What LAB's harness sets for its agent, and its system prompt names.
 LAB_VARIABLES = {"WORKSPACE_DIR": "{project}", "DOCUMENTS_DIR": f"{{project}}/{DOCUMENTS}",
                  "OUTPUT_DIR": f"{{project}}/{OUTPUT}"}
@@ -55,6 +56,7 @@ def lab_task(root: Path, task_json: Path) -> Eval:
         files=[path.relative_to(folder).as_posix() for path in documents],
         folders=[DOCUMENTS, OUTPUT],
         variables=dict(LAB_VARIABLES),
+        unsupported="it has a docs_dir, whose documents honed does not copy" if data.get("docs_dir") else None,
         deliverables=deliverables,
         assertions=assertions,
         metadata={
@@ -72,6 +74,9 @@ def lab_task(root: Path, task_json: Path) -> Eval:
 
 
 def lab(root: Path, name: str) -> Evals:
+    if not (root / LAB_CORE).is_dir():
+        raise ValueError(f'no {LAB_CORE} in {root}, which holds LAB\'s own task text: '
+                         f'add "{LAB_CORE}" to source.paths in benchmark.json')
     tasks = sorted((root / "tasks").rglob("task.json"))
     if not tasks:
         raise ValueError(f"no LAB tasks under {root / 'tasks'}")

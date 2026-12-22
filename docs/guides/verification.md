@@ -62,6 +62,7 @@ guide does not have:
 - `folders` on an eval: folders, relative to the project, created empty before the run.
 - `variables` on an eval: environment variables for the agent's process, name to value. `{project}` in a value is
   replaced by the project's absolute path, as in `{"OUTPUT_DIR": "{project}/output"}`.
+- `unsupported` on an eval: why it cannot run. The evals load, but verifying a selection that holds it is refused.
 
 ## What runs
 

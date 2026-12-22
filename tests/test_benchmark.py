@@ -179,6 +179,14 @@ def test_a_lab_tasks_prompt_is_labs_own_text_then_the_instructions(tmp_path):
     assert lab_task(tmp_path, task_json).prompt == wanted  # One blank line, also when the file's last line has no end.
 
 
+def test_a_lab_source_without_lab_core_says_what_to_add(tmp_path):
+    write_tasks(tmp_path / "bench" / "data")
+    shutil.rmtree(tmp_path / "bench" / "data" / "lab_core")
+    suite = Suite.load(bench_folder(tmp_path / "bench", {"path": "data"}, None))
+    with pytest.raises(ValueError, match=r'add "lab_core" to source\.paths in benchmark\.json'):
+        suite.all()
+
+
 def test_a_lab_task_runs_in_labs_layout(agent, tmp_path):
     write_tasks(tmp_path / "bench" / "data")
     folder = bench_folder(tmp_path / "bench", {"path": "data"},
@@ -210,6 +218,38 @@ def test_a_lab_task_runs_in_labs_layout(agent, tmp_path):
     assert {"documents/exhibit-0.eml", "documents/exhibit-1.eml", ".claude/skills/retry/SKILL.md"} <= started["files"]
     assert not any(name.endswith("task.json") for name in started["files"])
     assert run.setup.task_text == "sha256:" + hashlib.sha256(SYSTEM_PROMPT.encode()).hexdigest()
+
+
+def test_a_lab_task_with_a_docs_dir_loads_but_is_refused_when_selected_to_run(agent, tmp_path):
+    write_tasks(tmp_path / "bench" / "data")
+    task_json = tmp_path / "bench" / "data" / "tasks" / "tax" / "review-tax-matter-1" / "task.json"
+    task_json.write_text(json.dumps({**json.loads(task_json.read_text()), "docs_dir": "../shared"}))
+    split = {"dev": ["tax/review-tax-matter-0", "tax/review-tax-matter-1"]}
+    evals = Suite.load(bench_folder(tmp_path / "bench", {"path": "data"}, {"splits": split, "held_out": []})).evals()
+    fine, refused = evals.evals
+    assert fine.unsupported is None and "docs_dir" in refused.unsupported
+    started = []
+
+    class Counting(Runtime):
+        """Notes each run it was asked for."""
+
+        harness = "claude"
+
+        def conversation(self, *args, **kwargs):
+            raise NotImplementedError
+
+        def task(self, project, prompt, *, home=None, unsafe_host=False, env=None):
+            started.append(project)
+            return TaskRun("Done.", Usage(input=1), 1.0, "s1")
+
+    runtime = Counting()
+    with pytest.raises(ValueError, match="tax/review-tax-matter-1.*docs_dir"):
+        run_task(evals, refused, agent, runtime, tmp_path / "run", unsafe_host=True)
+    with pytest.raises(ValueError, match="tax/review-tax-matter-1.*docs_dir"):  # Before the case that could run, too.
+        Verifier(runtime=runtime, unsafe_host=True).verify(agent, evals, baseline=agent, into=tmp_path / "verify")
+    assert started == [] and not (tmp_path / "run").exists() and not (tmp_path / "verify").exists()
+    run_task(evals, fine, agent, runtime, tmp_path / "run", unsafe_host=True)
+    assert len(started) == 1
 
 
 def test_a_split_gives_dev_every_area_and_test_the_hardest_cases(tmp_path):

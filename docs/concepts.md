@@ -988,7 +988,7 @@ before and after the change have different setups.
 
 | Concept | Python |
 | --- | --- |
-| Evals | `verification.Evals.load(path)` → `Evals` (`skill_name`, `evals`: `Eval` with `prompt`, `expected_output`, `files`, `assertions`, `folders`, `variables`) |
+| Evals | `verification.Evals.load(path)` → `Evals` (`skill_name`, `evals`: `Eval` with `prompt`, `expected_output`, `files`, `assertions`, `folders`, `variables`, `unsupported`) |
 | Verifying | `verification.Verifier(harness, sandbox=…).verify(candidate, evals, into=…, baseline=None, runs=1)` → `Benchmark` (`runs`, `summary(configuration)`, `delta`, `assertions()`) |
 | A run | `Runtime.task(project, prompt, env=None)` → `TaskRun` (`answer`, `usage`, `seconds`) |
 | Task run | `verification.run_task(evals, case, agent, runtime, into, setup=None)` → `Run` without a grading (`graded`, `setup`, `error`); reading its `grading` raises `Ungraded`, and a usage limit raises `LimitReached` |
@@ -1014,6 +1014,9 @@ LAB's harness (`lab_core/harness/system_prompt.md` in the source), word for
 word, then the task's instructions. The text is not part of the configuration.
 The project holds `documents/` and an empty `output/`, and the agent finds
 their paths in `WORKSPACE_DIR` (the project), `DOCUMENTS_DIR` and `OUTPUT_DIR`.
+A source without `lab_core` does not load. A task with a `docs_dir` loads, but
+is refused by name when it is selected to run, because honed does not copy the
+documents there.
 
 | Concept | Python |
 | --- | --- |

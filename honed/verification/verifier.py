@@ -54,6 +54,7 @@ from .task import (
     LimitReached,
     Run,
     check_isolated,
+    check_supported,
     finish_run,
     limit_reached,
     load_run,
@@ -226,6 +227,8 @@ class Verifier:
         if runs < 1 or parallel < 1 or retries < 0 or (max_runs is not None and max_runs < 0):
             raise ValueError("runs and parallel must be at least 1, retries and max_runs at least 0")
         check_isolated(self.runtime, self.unsafe_host)
+        for case in evals.evals:  # All of them before the first run, so none is spent on a benchmark that cannot end.
+            check_supported(case)
         if baseline is None and evals.skill_name is None:  # Only the candidate runs (checked above).
             name, other = BASELINE, candidate
         elif baseline is None:
