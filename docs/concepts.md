@@ -1077,6 +1077,11 @@ says that it is a sample. The test is refused before learning is finished, and w
 of the first: then nothing was learned. Test runs are kept in `tests/<eval name>/<first|last>/` and listed in
 `tests/runs.jsonl`, not in the workspace's `verifications.jsonl`, whose records hold scores.
 
+A finished session is a **test result**, and so is a run that reached its time limit: what it left can be graded. A run
+that failed in another way is no result. It is tried again twice; then the test stops and names the task and the
+version. A usage, rate or credit limit stops the test at once. Runs already under way finish and are kept. The same
+command continues and makes only the missing runs.
+
 | Concept | Python |
 | --- | --- |
 | Learning run | `experiment.session.run_session(experiment, episode, task, runtime)` → `Session` (`run`, `folder`, `failed`: the markers of failed reflections) |
