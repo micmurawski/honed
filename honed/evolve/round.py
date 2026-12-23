@@ -48,6 +48,7 @@ from honed.resources.git import (
     workspace_releases,
 )
 from honed.resources.journal import Journal, load_journal
+from honed.resources.ratings import RatingScale
 from honed.resources.reflection import ReflectionSchema
 from honed.resources.workspace import JOURNAL_FILE
 from honed.sessions import Session, Sessions, Thread, default_index
@@ -344,6 +345,25 @@ def load_recipe(path: Path) -> ModuleType:
     return module
 
 
+def recipe_scales(module: ModuleType) -> list[RatingScale]:
+    """The scales a recipe rates on: its ``SCALES``, or else those at its module level, then its ``SCHEMA``'s others."""
+    if (declared := getattr(module, "SCALES", None)) is not None:
+        return list(declared)
+    scales: dict[str, RatingScale] = {}
+    for attribute, scale in vars(module).items():
+        if not isinstance(scale, RatingScale) or (other := scales.setdefault(scale.name, scale)) is scale:
+            continue
+        if scale.decays or other.decays:
+            raise ValueError(f"the recipe has two different scales named {scale.name!r}, and one decays: set SCALES "
+                             "to the scales it rates on")
+        if attribute in ("USEFULNESS", "FAILURE_MODES"):  # The names reports took their scales from before SCALES.
+            scales[scale.name] = scale
+    if (schema := getattr(module, "SCHEMA", None)) is not None:
+        for name, scale in ReflectionSchema.of(schema).scales.items():
+            scales.setdefault(name, scale)
+    return list(scales.values())
+
+
 def _changes(workspace: Path, base: str, head: str) -> tuple[Change, ...]:
     """The changes recorded between ``base`` and ``head``, with who made each."""
     commits = set(_git(workspace, "rev-list", f"{base}..{head}").decode().split())
@@ -381,8 +401,9 @@ def write_waiting_page(path: Path, message: str) -> None:
 def run(project: str | Path = ".", *, recipe: str | Path | Recipe | None = None,
         scales: Sequence[Any] = (), estimate_only: bool = False) -> Proposal:
     """Run a round (see the module): returns the proposal, or why there is none. ``recipe`` replaces the installed
-    evolve skill's ``evolve.py``: another script, or a ``propose`` function. With ``estimate_only`` the recipe stops
-    once it has estimated the round's cost (``Evolution.estimate``), before any model call."""
+    evolve skill's ``evolve.py``: another script, or a ``propose`` function. ``scales`` replace the recipe's
+    (``recipe_scales``); a function has only these. With ``estimate_only`` the recipe stops once it has estimated the
+    round's cost (``Evolution.estimate``), before any model call."""
     place = _place(project)
     root, workspace, cache = place.root, place.workspace, place.cache
     with _locked(cache):
@@ -392,6 +413,13 @@ def run(project: str | Path = ".", *, recipe: str | Path | Recipe | None = None,
             raise ValueError(f"the workspace has uncommitted edits: {_pending(workspace)}")
         if _behind_remote(workspace):
             raise ValueError(f"{_main(workspace)} is behind origin; fetch and fast-forward it first")
+        if callable(recipe):
+            module = ModuleType("honed_recipe")
+            module.propose = recipe  # type: ignore[attr-defined]
+        else:
+            module = load_recipe(Path(recipe) if recipe is not None
+                                 else recipe_folder(root, place.harness) / "evolve.py")
+        rated_on: list[RatingScale] = list(scales) or recipe_scales(module)  # Before anything is recorded.
         drift = AgentConfig.from_workspace(workspace).sync_installation(root, [place.harness])
         release = drift.agent
         base = _git(workspace, "rev-parse", "HEAD").decode().strip()
@@ -410,12 +438,6 @@ def run(project: str | Path = ".", *, recipe: str | Path | Recipe | None = None,
         folder.mkdir(parents=True, exist_ok=True)
         state_file.write_text(json.dumps({"round": round_id, "base": base}))
 
-        if callable(recipe):
-            module = ModuleType("honed_recipe")
-            module.propose = recipe  # type: ignore[attr-defined]
-        else:
-            module = load_recipe(Path(recipe) if recipe is not None
-                                 else recipe_folder(root, place.harness) / "evolve.py")
         with Sessions(default_index()) as sessions:  # Where sessions and their reflections are kept.
             evolution = Evolution(root, release, round_id, folder, sessions, place.harness,
                                   _installed_at(workspace, release), progress=progress_page(root),
@@ -449,8 +471,7 @@ def run(project: str | Path = ".", *, recipe: str | Path | Recipe | None = None,
         _finish_round(workspace, folder, state_file)
         _git(workspace, "checkout", "-q", branch_name(workspace, "proposal", version))
         report = folder / "report.html"
-        _write_report(workspace, report, list(scales) or [getattr(module, name, None)
-                                                          for name in ("USEFULNESS", "FAILURE_MODES")])
+        _write_report(workspace, report, rated_on)
         proposed = AgentConfig.from_workspace(workspace)
         diff = release.diff(proposed)
         (folder / "diff.patch").write_text(diff, encoding="utf-8")
@@ -469,10 +490,10 @@ def _finish_round(workspace: Path, folder: Path, state_file: Path) -> None:
     state_file.unlink(missing_ok=True)
 
 
-def _write_report(workspace: Path, path: Path, scales: list[Any]) -> None:
+def _write_report(workspace: Path, path: Path, scales: list[RatingScale]) -> None:
     from honed.resources.report import write_report
 
-    write_report(workspace, path, scales=[scale for scale in scales if scale is not None])
+    write_report(workspace, path, scales=scales)
 
 
 def diff(project: str | Path = ".") -> Proposal:
