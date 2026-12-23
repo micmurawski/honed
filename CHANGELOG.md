@@ -7,6 +7,18 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Experiments (`honed.experiment`, with `learn.sh` and `test.sh` in `examples/legal-bench`): a configuration learns on
+  up to 24 LAB tasks from the agent's own reflections, without a score, then its first and its last version run the same
+  held-out tasks. Run again, both scripts continue where they stopped; when `learn.sh` left a proposal open or a release
+  half made, it first gives the commands that finish or drop it. Grading the runs is done by hand with LAB's own
+  grader, as the example's README says.
+- Setup records (`honed.verification.SetupRecord`, `setup_record`, `compare_setups`): what a run was made with, a key
+  over the fields that make another setup, and the fields that keep two runs from being compared. An experiment's runs
+  have one. `Runtime.version`, `Runtime.version_of`, `Sandbox.image_id` and `Evals.provenance` supply its facts.
+- Task runs (`honed.verification.run_task`): one case run once, without grading it. An ungraded run is not a failed
+  one: what needs its grading raises `Ungraded`.
+- An eval can name `folders` to create and `variables` for the agent's process, and say why it cannot run
+  (`unsupported`). `Runtime.task` takes `env`, for Claude Code, Codex, Pi and OpenCode.
 - Benchmark budgets: `honed.benchmark.estimate_round` prices a round's runs from earlier runs of the benchmark, the
   agent's and the grader's usage (now kept in `grading.json` as `grader_usage`). `honed benchmark estimate` prints it,
   and the benchmark recipe logs it and stops before any run over `BUDGET` (USD) or `BUDGET_TOKENS`.
@@ -71,6 +83,14 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- `lab` benchmarks give the agent LAB's own system prompt, an empty `output/`, and the variables `WORKSPACE_DIR`,
+  `DOCUMENTS_DIR` and `OUTPUT_DIR`, so their scores do not compare with earlier ones. `source.paths` must include
+  `lab_core`; without it, loading fails and says what to add. A task with a `docs_dir` is refused when it is selected
+  to run.
+- `examples/legal-bench` pins LAB at `d2c8fbb`, with the same dev and test tasks. Its image has the tools of LAB's
+  `docx`, `pptx` and `xlsx` skills, a newer pandoc, a pinned Claude Code, and `honed`: build it again.
+- A benchmark's cached source notes the paths it holds, and is fetched again when it lacks one. A checkout cached by an
+  earlier honed is fetched again once.
 - The `/reflect` skill lets the agent decide when to reflect, without being asked: also when it learns something new,
   and, in a non-interactive run, before its final answer, which stays the answer to the task. A missing or different
   `honed` skips the reflection instead of stopping the work. Run `honed setup` again to update an installed skill.

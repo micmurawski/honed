@@ -66,7 +66,8 @@ after every N tasks).
 
 A learning run that failed, reached a limit or left a reflection unfinished is set aside, and the same command starts
 that task again with the same version. An evolution that failed runs again from the reflections already kept. If it
-left a proposal open or a release unfinished, `learn.sh` stops and says how to finish or discard it by hand.
+left a proposal open or a release half made, `learn.sh` stops and gives the commands that finish or drop it. A release
+that only was not installed yet is installed.
 
 At the end `learn.sh` prints honed's own measure: how many ratings were helpful and how many harmful, by episode and by
 version. It is not LAB's score.
@@ -96,8 +97,8 @@ The runs are not graded, and an ungraded run is never counted as failed.
 Every learning and test run of an experiment records its setup in its `run.json`: the configuration's content, the
 harness and its version, the model, the effort and the time limit, the task text, the benchmark's commit, the split,
 the runs per task, the image and the run protocol. honed's version and the experiment's name are recorded too, but do
-not count. `honed.verification.compare_setups` names the fields that make two runs not comparable. See
-[Setup record](../concepts.md#setup-record).
+not count. `honed.verification.compare_setups` names the fields that make two runs not comparable, and `test.sh`
+goes on from finished runs only when it names none. See [Setup record](../concepts.md#setup-record).
 
 Only an experiment's runs have one so far. The recipe's runs and those of `honed benchmark test` do not.
 
@@ -153,41 +154,9 @@ practice areas (`tasks/<area>`), and nothing else is needed. The commit has 2,01
 
 ### System prompt
 
-`lab_core/harness/system_prompt.md`, 1,435 characters:
-
-```text
-You are an AI agent executing a task provided by the user within a workspace.
-
-## Workspace layout
-
-Everything you work with lives under one workspace root. **`bash` starts in
-`$WORKSPACE_DIR`**, so `bash ls` shows you the whole layout at a glance:
-`documents/  output/  skills/` plus any scratch files you create.
-
-- **`$WORKSPACE_DIR`** — your working area, default `bash` cwd. Use it for
-  notes, intermediate files, and skill output. Skill scripts live at
-  `$WORKSPACE_DIR/skills/<name>/scripts/`.
-- **`$DOCUMENTS_DIR`** (`$WORKSPACE_DIR/documents`) — task documents.
-  Read-only.
-- **`$OUTPUT_DIR`** (`$WORKSPACE_DIR/output`) — deliverables. The harness
-  routes relative `write` and `edit` paths here automatically.
-- **Task configuration** (`task.json`) — contains the task definition and the
-  grading rubric. Do not read, search, or reference it. Doing so will be
-  flagged as a rule violation and automatically fail the task.
-
-## Tool conventions
-
-- Use `read` to consume input files (handles .docx, .xlsx, .pptx, .pdf, and
-  plain text).
-- Use the file-type skill manuals below to produce binary deliverables
-  (.docx, .xlsx, .pptx).
-- Use `write` only for plain markdown — typically a `response.md`
-  summarizing your work.
-- Use `edit` for incremental refinement of a file you have already created.
-
-The skill manuals immediately below describe how to work with specific file
-formats. Read them before tackling the task.
-```
+`lab_core/harness/system_prompt.md`, 1,435 characters. It describes the workspace (the documents, the output folder and
+the skills' scripts), forbids reading `task.json`, and says which tool to use for what. It ends by sending the agent to
+the skill manuals, which it expects right after it.
 
 - **It has no placeholders** to fill in. It names three environment variables, `WORKSPACE_DIR`, `DOCUMENTS_DIR` and
   `OUTPUT_DIR`. LAB's harness sets them; it does not substitute them into the text.
@@ -195,7 +164,7 @@ formats. Read them before tackling the task.
   default). The file does not contain that block.
 - Claude Code differs from what the text says:
     - Its tools have other names than LAB's `read`, `write`, `edit` and `bash`.
-    - Its skills load when they are needed. LAB appends the skill manuals to the system prompt ("immediately below").
+    - Its skills load when they are needed. LAB appends the skill manuals to the system prompt.
     - Its relative paths are relative to the working folder. LAB sends relative `write` and `edit` paths to `output/`.
 
 ### Skills

@@ -6,7 +6,7 @@ from __future__ import annotations
 import json
 import shutil
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -14,7 +14,7 @@ from typing import Literal
 
 from honed.reflection.runtimes import Runtime
 from honed.resources import AgentConfig
-from honed.verification import Eval, Run, run_task, setup_record
+from honed.verification import Eval, Run, SetupRecord, compare_setups, run_task, setup_record
 from honed.verification.record import same_content
 from honed.verification.task import LimitReached, check_supported, finish_run, load_run
 
@@ -68,6 +68,15 @@ def _record(experiment: Experiment, case: Eval, version: Version) -> None:
     _write(path, before + json.dumps(line) + "\n")
 
 
+def _check_setups(finished: list[TestRun], setups: Mapping[Version, SetupRecord]) -> None:
+    """Refuse to go on from finished runs made with another setup: the test would mix the two."""
+    differ = {f"{run.version} version: {field}": None for run in finished
+              for field in compare_setups(run.run.setup, setups[run.version], allow=())}
+    if differ:
+        raise ExperimentError(f"the finished test runs were made with another setup ({'; '.join(differ)}). They are "
+                              "kept. Go on with the setup they were made with, or start a new experiment")
+
+
 def run_tests(folder: Path, *, example: Path, sample: int | None = None, parallel: int = 4,
               runtime: Runtime | None = None, echo: Callable[[str], None] = print) -> Tested:
     """Run the test split's tasks once with the first and once with the last version of the experiment in ``folder``,
@@ -77,7 +86,8 @@ def run_tests(folder: Path, *, example: Path, sample: int | None = None, paralle
     A finished session and a run that reached its time limit are results, and are not made again. A run that failed
     in another way is tried again twice, then ``ExperimentError`` names it; a usage limit raises it at once. No other
     run starts then, and those under way are finished and kept. A call again, with the same or another ``sample``,
-    makes only the missing runs of the tasks it asks for, and none when every one exists.
+    makes only the missing runs of the tasks it asks for, and none when every one exists. It is refused when the
+    finished runs were made with another setup (``compare_setups``).
 
     By default Claude Code runs, with the experiment's model and time limit, in the image and with the credentials
     ``learn`` uses. ``echo`` is given the progress, line by line."""
@@ -106,7 +116,9 @@ def run_tests(folder: Path, *, example: Path, sample: int | None = None, paralle
         agents: dict[Version, AgentConfig] = {"first": first, "last": last}
         setups = {version: setup_record(agent, evals, runtime, runs=1, experiment=experiment.settings.name)
                   for version, agent in agents.items()}
-        kept = {(run.task, run.version) for run in test_runs(experiment)}
+        finished = test_runs(experiment)
+        _check_setups(finished, setups)
+        kept = {(run.task, run.version) for run in finished}
         # The versions of a task next to each other, so a change at the provider during the test affects both.
         work = [(task, version) for task in chosen for version in agents if (task, version) not in kept]
         label = f"sample of {len(chosen)} of {len(order)} tasks" if sampled else f"all {len(order)} tasks"
@@ -117,7 +129,7 @@ def run_tests(folder: Path, *, example: Path, sample: int | None = None, paralle
         echo(f"{heading}, {len(work)} new runs")
         prefix = "sample, " if sampled else ""
         lock, done = threading.Lock(), 0
-        stopped = threading.Event()  # A run raised: no other one starts, and those under way finish.
+        stopped = threading.Event()  # A run raised, or Ctrl-C: no other one starts, and those under way finish.
 
         def one(item: tuple[str, Version]) -> None:
             try:
@@ -139,7 +151,7 @@ def run_tests(folder: Path, *, example: Path, sample: int | None = None, paralle
                     run = run_task(evals, case, agents[version], runtime, into, configuration=version,
                                    setup=setups[version], keep_sessions=True, finish=False)
                 except LimitReached as exc:
-                    raise ExperimentError(f"test run of {task}, {version} version, reached a limit: {exc}. "
+                    raise ExperimentError(f"{prefix}test run of {task}, {version} version, reached a limit: {exc}. "
                                           f"{CONTINUES}") from exc
                 run.attempts = attempt
                 if run.error is None or run.error.startswith(TIME_LIMIT):
@@ -147,8 +159,8 @@ def run_tests(folder: Path, *, example: Path, sample: int | None = None, paralle
                 with lock:
                     echo(f"{prefix}{task}, {version} version: try {attempt} of {TRIES} failed: {run.error}")
             else:
-                raise ExperimentError(f"test run of {task}, {version} version, failed {TRIES} times: {run.error}. "
-                                      f"{CONTINUES}")
+                raise ExperimentError(f"{prefix}test run of {task}, {version} version, failed {TRIES} times: "
+                                      f"{run.error}. {CONTINUES}")
             finish_run(run)
             with lock:
                 _record(experiment, case, version)
@@ -157,7 +169,11 @@ def run_tests(folder: Path, *, example: Path, sample: int | None = None, paralle
                      + (f": {run.error}" if run.error is not None else ""))
 
         with ThreadPoolExecutor(parallel) as pool:
-            for _ in pool.map(one, work):  # Raises what a run raised, once those under way have finished.
-                pass
+            try:
+                for _ in pool.map(one, work):  # Raises what a run raised, once those under way have finished.
+                    pass
+            except BaseException:  # Ctrl-C too: a run under way that fails now is not tried again.
+                stopped.set()
+                raise
         echo(f"the test is finished, {label}: {done} runs made")
         return Tested(len(chosen), sampled, done)

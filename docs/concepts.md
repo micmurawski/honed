@@ -1084,7 +1084,9 @@ command continues and makes only the missing runs.
 
 Each call asks for a set of tasks: a sample, or else the whole split. It keeps every finished run, so a larger sample
 or the whole split after a sample makes only the runs still missing. It prints the number of new runs before it makes
-any. When every run of the set exists, it says so and makes none.
+any. When every run of the set exists, it says so and makes none. When a keyed field of the finished runs'
+[setup record](#setup-record) differs from the present setup, such as the last version's content or the run protocol,
+the call is refused and names the field, so one test never mixes two setups.
 
 | Concept | Python |
 | --- | --- |
@@ -1116,10 +1118,19 @@ the beginning with the same version. A run that was set aside is kept but never 
 imported.
 
 An evolution that failed or reached a usage limit stops learning too, and names the group. The same command runs it
-again from the reflections already kept, without a new session. If it stopped with its proposal open or its release
-unfinished, learning first asks you to finish or drop it by hand, with `honed evolve apply` or `honed evolve discard`
-in the experiment's project. The next call then records the version you applied, or that the proposal was discarded,
-and does not curate the group again. An evolution that is recorded never runs again.
+again from the reflections already kept, without a new session. What a stop left in the evolution workspace decides
+what comes first:
+
+- **A proposal is open:** learning stops and gives the commands that release it (`honed evolve apply`) or drop it
+  (`honed evolve discard`). If its release was half made, they also undo that half and remove the release's branch,
+  which would block every later release. The next call records the version you applied, or that the proposal was
+  discarded, and does not curate the group again.
+- **No proposal is open, but there are uncommitted changes or the branch of an unfinished release:** learning stops
+  and gives the `git` commands that remove them. The next call goes on from there. It curates the group again only if
+  its proposal was neither released nor discarded.
+- **The release is made, but not installed:** learning installs it and goes on.
+
+An evolution that is recorded never runs again.
 
 No score is involved: learning grades nothing and needs no judges' keys. After the last episode the configuration is
 **frozen**: learning again says that it is finished, gives the counts, and changes nothing.

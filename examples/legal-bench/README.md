@@ -16,8 +16,8 @@ This folder holds:
 - `project/benchmarks/lab/benchmark.json`: the benchmark, pinned to one commit of
   [harvey-labs](https://github.com/harveyai/harvey-labs) (MIT). Its tasks are fetched into a cache on first use, not
   committed.
-- `project/benchmarks/lab/split.json`: the study's 24 dev and 100 test task ids, so scores compare with its numbers.
-  See `NOTICE.md` for both licences.
+- `project/benchmarks/lab/split.json`: the study's 24 dev and 100 test task ids. See `NOTICE.md` for both
+  licences.
 - `Dockerfile`: the sandbox the agent and its grader run in. See [Build the image](#build-the-image).
 - `learn.sh`: the agent learns on the job, without a score. See [Learn](#learn).
 - `test.sh`: the first and the last version run the same held-out tasks. See [Test](#test).
@@ -115,9 +115,11 @@ sessions and at most 24 curations. A session that has to be repeated costs one m
 
 **To resume,** run the same command again. A session that failed, reached its time limit or a usage limit, or left a
 reflection unfinished starts again from the beginning, with the same version; an evolution that failed runs again
-without a new session. When a proposal was left open, the error says how to finish or discard it by hand first. An
-option left out keeps its value from the first start, and one with another value is refused. So is a rebuilt image:
-finish learning with the image and the honed version you started with.
+without a new session. When a stop left a proposal open or a release half made, the error lists the commands to run
+first, in the experiment's `project/` folder: they release the proposal, drop it, or remove what was left. A release
+that only was not installed yet is installed for you. An option left out keeps its value from the first start, and one
+with another value is refused. So is a rebuilt image: finish learning with the image and the honed version you started
+with.
 
 Exit status 0 means that learning is finished. The command then prints honed's own measure: how many ratings in the
 reflections were helpful and how many harmful, for each episode and each version. This is not LAB's score. Run again,
@@ -148,7 +150,8 @@ and is not tried again. The command prints how many new runs it will make before
 **To resume,** run the same command again. Finished runs are kept, and only the missing ones are made. So a larger
 sample, or the whole test after a sample, also costs only the runs it adds. A usage limit, or a run that failed three
 times, stops the test: no other run starts, and those under way are finished and kept. A rebuilt image is refused: test
-with the image you learned with.
+with the image you learned with. So is anything else that would make new runs differ from the finished ones, such as a
+last version you changed by hand, or a newer honed that runs tasks in another way.
 
 Exit status 0 means that every run of the set you asked for is finished. Run again, the command says so and makes none.
 It is refused before learning is finished, and when the last version has the first one's content, as nothing was learned.

@@ -13,7 +13,7 @@ from honed.reflection.runtimes import ClaudeRuntime, Runtime
 from honed.sandbox import Docker
 from honed.verification.task import LimitReached
 
-from .evolution import evolve_group, settled, unfinished
+from .evolution import evolve_group, install_release, settled, unfinished
 from .session import EpisodeReflection, import_session, run_session, set_aside
 from .settings import (
     DEFAULTS,
@@ -110,9 +110,13 @@ def _session(experiment: Experiment, number: int, task: str, runtime: Runtime, e
 
 def _evolution(experiment: Experiment, group: int, curator: BaseCurator, echo: Callable[[str], None]) -> None:
     if left := unfinished(experiment):
-        raise ExperimentError(f"evolution of group {group}: {left}. In {experiment.project}, finish it by hand with "
-                              "`honed evolve apply` or drop it with `honed evolve discard`, then run the same command "
-                              "again")
+        ways = "".join(f"\n  {way}: {', '.join(f'`{command}`' for command in commands)}"
+                       for way, commands in left.ways.items())
+        raise ExperimentError(f"evolution of group {group}: {left.what}. In {experiment.project}, run these commands "
+                              f"in order{' (choose one line)' if len(left.ways) > 1 else ''}, then the same command "
+                              f"again:{ways}")
+    if (installed := install_release(experiment)) is not None:
+        echo(f"  installed version {installed}, whose release had stopped before that")
     episodes = [episode for episode in experiment.episodes() if _group(experiment, episode.number)[0] == group]
     done = settled(experiment, group, episodes[-1].used)
     if done is None:
@@ -152,8 +156,8 @@ def learn(folder: Path, *, example: Path, model: str | None = None, tasks: int |
     A session that fails, reaches its time limit or a usage limit, or leaves a failed reflection raises
     ``ExperimentError``. The same call again sets its run aside and starts the task from the beginning. An
     evolution that fails raises it too, and the same call again runs it from the reflections already kept, without a
-    new session. One that stopped with its proposal open or its release half made is first finished or discarded by
-    hand.
+    new session. One that stopped with its proposal open or its release half made is first finished or dropped by
+    hand, with the commands the error gives; a release that only was not installed yet is installed.
 
     An option left out has its stored value, or at the first start its default (``settings.DEFAULTS``). By default
     Claude Code works on the tasks and curates, with ``model``, in the image ``HONED_BENCHMARK_IMAGE`` with the

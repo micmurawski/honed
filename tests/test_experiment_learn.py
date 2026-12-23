@@ -2,10 +2,15 @@
 learner and a scripted curator call the real tools, without a model call."""
 
 import json
+import re
+import shlex
+import subprocess
 
 import pytest
+from click.testing import CliRunner
 
 import honed.evolve
+from honed.cli import main as honed_command
 from honed.curation import Curator
 from honed.experiment.learn import learn
 from honed.experiment.settings import ExperimentError, drawn_order, open_experiment
@@ -288,30 +293,108 @@ def left_open(tmp_path, example, monkeypatch):
 
 
 def refused_by_hand(folder, go_on, log):
-    """Going on is refused with what to do by hand, and runs and records nothing."""
+    """Going on is refused with what to do by hand, and runs and records nothing. Returns the ways to go on, each with
+    its commands."""
     before, steps = list(log), (folder / "steps.jsonl").read_text()
     with pytest.raises(ExperimentError, match="evolution of group 1: ") as refused:
         go_on()
-    assert "`honed evolve apply`" in str(refused.value) and "`honed evolve discard`" in str(refused.value)
     assert log == before and (folder / "steps.jsonl").read_text() == steps
+    lines = [line.strip().split(": ", 1) for line in str(refused.value).splitlines()[1:]]
+    return {way: re.findall("`([^`]+)`", commands) for way, commands in lines}
 
 
-def test_an_open_proposal_is_finished_by_hand_first(left_open):
-    refused_by_hand(*left_open)
+def carry_out(folder, commands, monkeypatch):
+    """Run the commands in the experiment's project, as a person would."""
+    with monkeypatch.context() as patched:
+        patched.chdir(folder / "project")
+        for command in commands:
+            program, *arguments = shlex.split(command)
+            if program == "honed":
+                done = CliRunner().invoke(honed_command, arguments)
+                assert done.exit_code == 0, done.output
+            else:
+                subprocess.run([program, *arguments], check=True, capture_output=True)
 
 
-def test_an_unfinished_release_is_finished_by_hand_first(left_open, monkeypatch):
+def stop_in_release(folder, monkeypatch):
+    """Apply the open proposal, stopped once its release has a commit and a branch, but ``main`` has not moved."""
+    with monkeypatch.context() as patched, pytest.raises(KeyboardInterrupt):
+        stop(patched, AgentConfig, "release", after=True)
+        honed.evolve.apply(folder / "project")
+
+
+def workspace_git(folder, *arguments):
+    subprocess.run(["git", "-C", folder / "project" / ".honed" / "workspace", *arguments], check=True,
+                   capture_output=True)
+
+
+RELEASED = ["1.0.1", "1.0.2"]  # What both episodes made, when the first proposal was released.
+DROPPED = [None, "1.0.1"]  # When it was dropped: the second proposal gets the same number.
+
+
+def finishes(learned, made, log, curations):
+    """Learning finished with these versions made, one session per task and this many curations in all."""
+    assert learned.finished and [episode.made for episode in learned.episodes] == made
+    assert learned.versions == [version for version in made if version is not None]
+    assert (log.count("session"), log.count("curator")) == (2, curations)
+
+
+@pytest.mark.parametrize(("way", "made"), [("to release it", RELEASED), ("to drop it", DROPPED)])
+@pytest.mark.parametrize("stopped", ["before", "while its files are written", "before its branch", "before main moves"])
+def test_an_open_proposal_is_finished_by_hand_first(left_open, monkeypatch, stopped, way, made):
+    folder, go_on, log = left_open
+    if stopped == "while its files are written":
+        workspace = folder / "project" / ".honed" / "workspace"
+        (workspace / "agent.json").write_text((workspace / "agent.json").read_text().replace("1.0.0", "1.0.1"))
+        (workspace / "RATINGS.md").write_text("Half an outline.\n")
+    elif stopped != "before":
+        stop_in_release(folder, monkeypatch)
+        if stopped == "before its branch":
+            workspace_git(folder, "branch", "-D", "release/1.0.1")
+    ways = refused_by_hand(*left_open)
+    assert list(ways) == ["to release it", "to drop it"]
+    carry_out(folder, ways[way], monkeypatch)
+    finishes(go_on(), made, log, 2)
+
+
+def test_a_release_left_by_a_discarded_proposal_is_removed_by_hand_first(left_open, monkeypatch):
+    folder, go_on, log = left_open
+    stop_in_release(folder, monkeypatch)
+    honed.evolve.discard(folder / "project")
+    ways = refused_by_hand(*left_open)
+    assert list(ways) == ["to remove it"]
+    carry_out(folder, ways["to remove it"], monkeypatch)
+    finishes(go_on(), DROPPED, log, 2)
+
+
+def test_a_release_stopped_just_before_main_moved_is_removed_by_hand_and_made_again(left_open, monkeypatch):
+    folder, go_on, log = left_open
+    stop_in_release(folder, monkeypatch)
+    workspace_git(folder, "checkout", "-q", "main")
+    carry_out(folder, refused_by_hand(*left_open)["to remove it"], monkeypatch)
+    finishes(go_on(), RELEASED, log, 3)  # The proposal was never dropped, so its group is curated again.
+
+
+def test_a_release_that_was_not_installed_is_installed(left_open, monkeypatch):
+    folder, go_on, log = left_open
     with monkeypatch.context() as patched, pytest.raises(KeyboardInterrupt):
         stop(patched, AgentConfig, "install")  # The workspace has the release, the project not yet.
-        honed.evolve.apply(left_open[0] / "project")
-    refused_by_hand(*left_open)
+        honed.evolve.apply(folder / "project")
+    assert "Lesson 1." not in (folder / "project" / "CLAUDE.md").read_text()
+    finishes(go_on(), RELEASED, log, 2)
+    assert "Lesson 1." in (folder / "project" / "CLAUDE.md").read_text()
 
 
-def test_uncommitted_changes_in_the_workspace_are_finished_by_hand_first(left_open):
-    project = left_open[0] / "project"
-    honed.evolve.discard(project)
-    (project / ".honed" / "workspace" / "context" / "CLAUDE.md").write_text("Half a change.\n")
-    refused_by_hand(*left_open)
+def test_uncommitted_changes_in_the_workspace_are_undone_by_hand_first(left_open, monkeypatch):
+    folder, go_on, log = left_open
+    honed.evolve.discard(folder / "project")
+    workspace = folder / "project" / ".honed" / "workspace"
+    (workspace / "context" / "CLAUDE.md").write_text("Half a change.\n")
+    (workspace / "context" / "new.md").write_text("Another.\n")
+    ways = refused_by_hand(*left_open)
+    assert list(ways) == ["to undo them"]
+    carry_out(folder, ways["to undo them"], monkeypatch)
+    finishes(go_on(), DROPPED, log, 2)
 
 
 def test_a_proposal_applied_by_hand_is_the_version_made(left_open):

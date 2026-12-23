@@ -87,7 +87,7 @@ What `examples/legal-bench` commits for LAB:
 
 ```text
 benchmarks/lab/benchmark.json   harvey-labs pinned at d2c8fbb, lab_core and 24 areas, format "lab", runs, weights
-benchmarks/lab/split.json       the study's 24 dev and 100 test ids (MIT), so scores compare with its numbers
+benchmarks/lab/split.json       the study's 24 dev and 100 test ids (MIT)
 benchmarks/lab/NOTICE.md        both licences
 benchmarks/evolve.py            the benchmark recipe, copied from honed/evolve/recipes/benchmark.py
 ```

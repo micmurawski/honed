@@ -2,6 +2,7 @@
 stands in for the agent, without a model call."""
 
 import json
+import signal
 import threading
 
 import pytest
@@ -206,7 +207,7 @@ def test_a_run_that_always_fails_is_tried_three_times_then_named_and_only_the_mi
     examinee = Failing(lambda run: ReflectionError("runtime_failed", "claude failed: no route") if run == broken
                        else None)
     task = broken.removesuffix("/last")
-    with pytest.raises(ExperimentError, match=rf"{task}, last version.*runtime_failed: claude failed: no route"):
+    with pytest.raises(ExperimentError, match=rf"^sample, .*{task}, last version.*runtime_failed: claude failed: no"):
         testing.run_tests(folder, example=source, sample=3, parallel=1, runtime=examinee)
     assert examinee.calls == [*runs[:3], broken, broken, broken]
     assert list(results(folder, source)) == runs[:3]
@@ -236,13 +237,43 @@ def test_a_stopped_test_starts_no_other_run_and_keeps_those_under_way(finished, 
         return None
 
     examinee = Failing(fail)
-    with pytest.raises(ExperimentError, match=rf"{error}.*same command continues"):
+    with pytest.raises(ExperimentError, match=rf"^sample, .*{error}.*same command continues"):
         testing.run_tests(folder, example=source, sample=2, parallel=2, runtime=examinee)
     assert sorted(examinee.calls) == [runs[0]] + [runs[1]] * tries
     assert list(results(folder, source)) == [runs[0]]
     again = Examinee()
     assert testing.run_tests(folder, example=source, sample=2, parallel=1, runtime=again).made == 3
     assert [worked_on(project) for project in again.projects] == runs[1:]
+    with pytest.raises(ExperimentError, match=f"{error}") as whole:  # The whole split is no sample.
+        testing.run_tests(folder, example=source, parallel=1, runtime=Failing(lambda run: error))
+    assert "sample" not in str(whole.value)
+
+
+def test_an_interrupted_test_starts_no_other_try_or_run(finished, monkeypatch):
+    folder, source = finished
+    runs = drawn(source, 2)
+    under_way, leaving = threading.Barrier(2), threading.Event()
+
+    class Pool(testing.ThreadPoolExecutor):
+        def shutdown(self, *args, **kwargs):  # The interrupted main thread waits here for the runs under way.
+            leaving.set()
+            super().shutdown(*args, **kwargs)
+
+    def fail(run):
+        if not leaving.is_set() and under_way.wait(20) == 0:  # Both runs are under way; interrupted once.
+            signal.pthread_kill(threading.main_thread().ident, signal.SIGINT)
+        assert leaving.wait(20)
+        return ReflectionError("runtime_failed", "docker failed: ")
+
+    monkeypatch.setattr(testing, "ThreadPoolExecutor", Pool)
+    examinee = Failing(fail)
+    with pytest.raises(KeyboardInterrupt):
+        testing.run_tests(folder, example=source, sample=2, parallel=2, runtime=examinee)
+    assert sorted(examinee.calls) == sorted(runs[:2])
+    assert results(folder, source) == {}
+    again = Examinee()
+    assert testing.run_tests(folder, example=source, sample=2, parallel=1, runtime=again).made == 4
+    assert [worked_on(project) for project in again.projects] == runs
 
 
 def test_a_run_that_fails_twice_and_then_finishes_is_a_result_of_its_last_try(finished):
@@ -288,6 +319,21 @@ def test_a_larger_sample_and_the_full_test_make_only_the_missing_runs(tmp_path, 
         assert sorted(worked_on(project) for project in examinee.projects) == sorted(missing)
     assert contents() == before
     assert sorted(results(folder, source)) == sorted(runs)
+
+
+@pytest.mark.parametrize(("field", "value", "sample"), [("protocol", 0, 2), ("configuration", "rev_other", 1)])
+def test_finished_runs_of_another_setup_are_refused_and_named(finished, field, value, sample):
+    folder, source = finished
+    testing.run_tests(folder, example=source, sample=1, runtime=Examinee())
+    path = results(folder, source)[drawn(source, 1)[1]].folder / "run.json"
+    kept = json.loads(path.read_text())
+    path.write_text(json.dumps({**kept, "setup": {**kept["setup"], field: value}}))
+    examinee, listed = Examinee(), (folder / "tests" / "runs.jsonl").read_text()
+    with pytest.raises(ExperimentError, match=rf"another setup.*last version: {field}\b"):
+        testing.run_tests(folder, example=source, sample=sample, runtime=examinee)
+    assert examinee.projects == [] and (folder / "tests" / "runs.jsonl").read_text() == listed
+    path.write_text(json.dumps({**kept, "setup": {**kept["setup"], "honed": "0.0.1"}}))  # Only recorded.
+    assert testing.run_tests(folder, example=source, sample=2, runtime=examinee).made == 2
 
 
 def test_a_test_stopped_halfway_says_how_many_runs_are_missing_before_it_makes_them(finished):

@@ -17,7 +17,7 @@ from honed.evolve.round import _pending, _proposal_version
 from honed.evolve.setup import CACHE, WORKSPACE
 from honed.reflection import Prompt
 from honed.resources import AgentConfig, bump_version
-from honed.resources.git import _git, branch_name
+from honed.resources.git import _git, agent_at, branch_name
 from honed.resources.harness import installed_agents
 from honed.resources.journal import Kept
 from honed.verification.record import same_content
@@ -60,18 +60,51 @@ def _record(experiment: Experiment, group: int, outcome: Outcome) -> None:
     _write(path, json.dumps(asdict(outcome), indent=2) + "\n")
 
 
-def unfinished(experiment: Experiment) -> str | None:
-    """What a stopped evolution left in the project's workspace that only a person can finish or drop: an open
-    proposal, or a release not yet committed or installed. None when there is nothing."""
-    workspace, release = experiment.project / WORKSPACE, experiment.release()
-    if (version := _proposal_version(workspace)) is not None:
-        return f"proposal {version} is open"
-    if pending := _pending(workspace):
-        return f"the workspace has uncommitted changes: {pending}"
-    installed = installed_agents(experiment.project).get(release.name, {}).get(HARNESS)
-    if installed != release.version:
-        return f"the workspace's release is {release.version}, and {installed} is installed"
+@dataclass(frozen=True)
+class Unfinished:
+    """What a stopped evolution left in the project's workspace that a person has to finish or drop."""
+
+    what: str
+    ways: dict[str, list[str]]  # What each way to go on does, and its commands, run in the experiment's project.
+
+
+def unfinished(experiment: Experiment) -> Unfinished | None:
+    """An open proposal, a release stopped before ``main`` moved to it, or uncommitted changes, with commands that work
+    in that state: ``apply`` and ``discard`` only do with a proposal open, and ``apply`` only from where the release
+    began. None when there is nothing."""
+    workspace, in_workspace = experiment.project / WORKSPACE, f"git -C {WORKSPACE.as_posix()}"
+    pending, version = _pending(workspace), _proposal_version(workspace)
+    # A release's branch is made before main moves. Left behind, it blocks every later release: they get its number.
+    following = version or bump_version(experiment.release().version, "patch")
+    branch = branch_name(workspace, "release", following)
+    left = bool(_git(workspace, "branch", "--list", branch).strip())
+    remove = [f"{in_workspace} branch -D {branch}"] if left else []
+    clean = [f"{in_workspace} clean -fd"] if pending else []
+    if version is not None:
+        head = agent_at(workspace, "HEAD")
+        committed = head is not None and head.version == version  # By the release's commit, which apply makes.
+        reset = ([f"{in_workspace} reset --hard HEAD~1"] if committed
+                 else [f"{in_workspace} reset --hard"] if pending else [])
+        half = ", and its release is half made" if remove or reset else ""
+        return Unfinished(f"proposal {version} is open{half}", {
+            "to release it": [*remove, *reset, *clean, "honed evolve apply"],
+            "to drop it": ["honed evolve discard", *remove]})
+    if pending:
+        return Unfinished(f"the workspace has uncommitted changes: {pending}",
+                          {"to undo them": [f"{in_workspace} reset --hard", *clean]})
+    if left:
+        return Unfinished(f"the branch {branch} is left from a release that was not finished", {"to remove it": remove})
     return None
+
+
+def install_release(experiment: Experiment) -> str | None:
+    """Install the workspace's release when it is not the version installed: ``apply`` stopped after ``main`` had moved
+    to it. Returns its version, or None when it is installed already. Call it when nothing is ``unfinished``."""
+    release = experiment.release()
+    if installed_agents(experiment.project).get(release.name, {}).get(HARNESS) == release.version:
+        return None
+    release.install(HARNESS, experiment.project, force=True)  # As apply does.
+    return release.version
 
 
 def settled(experiment: Experiment, group: int, used: str) -> tuple[str | None, str | None] | None:
