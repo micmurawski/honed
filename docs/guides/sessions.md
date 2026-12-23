@@ -46,6 +46,33 @@ records = [r for r in sessions.list() if r.id in used]
 `match` runs behavioural patterns over complete event sequences (loops, abandoned fixes, ignored
 instructions, shell commands, skill usage). A match is a signal to inspect, not proof of a cause.
 
+## Which sections sessions use
+
+`honed sessions uses WORKSPACE` (short: `honed s u`) shows which sections of a workspace's configuration the
+project's sessions [used](../concepts.md#use):
+
+```sh
+honed sessions sync                                          # the command reads the index as it is
+honed sessions uses .honed/workspace                         # the project the workspace belongs to
+honed sessions uses ../agents/reviewer --project .           # a workspace kept elsewhere: name the project
+```
+
+It prints each session with its start, the version it ran with and the targets it used, each with the
+[signals](../concepts.md#signal) that showed the use. Then it prints each used target with its number of sessions:
+
+```text
+4be1f0c2a917  2026-02-10T10:00:00  1.0.1@rev_5d0c1f7a92be4c
+  skill:graphify  read
+  skill:graphify#Asking  read
+
+Sessions per target
+    1  skill:graphify
+    1  skill:graphify#Asking
+```
+
+A section renamed or moved since is shown at its current address, and one removed since is marked `(removed)`. The
+command calls no model and writes nothing to the workspace. Only Claude Code sessions are examined so far.
+
 ## Thread families
 
 Honed uses these terms for different boundaries:

@@ -269,6 +269,15 @@ class _Versions:
         return _Version(agent, {target: ids.get(target, target.id) for target in agent.files().targets})
 
 
+def project_of(workspace: Path) -> Path | None:
+    """The project ``workspace`` belongs to: the one that keeps it where ``honed setup`` does, or None."""
+    from honed.evolve.setup import WORKSPACE
+
+    root = Path(workspace).resolve()
+    project = root.parents[len(WORKSPACE.parts) - 1] if len(root.parents) >= len(WORKSPACE.parts) else None
+    return project if project is not None and project / WORKSPACE == root else None
+
+
 def find_uses(sessions: Sessions, project: Path, workspace: Path, *, harnesses: Sequence[str] = USE_HARNESSES,
               finder: UseFinder | None = None) -> list[SessionUses]:
     """What each session run in ``project`` or below it used of the configuration version it ran with, oldest first.

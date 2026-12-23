@@ -708,7 +708,7 @@ uses.
 | Records the index stores | `sessions.SessionMetadata`, `Run`, `Event`, `SourceConfig`, `IndexHit` |
 | Behavioral patterns | `sessions.scanner` |
 | Use; detector; what a detector is given | `sessions.Use`; `sessions.Detector`, `SkillDetector`, `ReadDetector`; `sessions.Activity`, `Call` |
-| Uses of a project's sessions | `sessions.find_uses`, `sessions.SessionUses` |
+| Uses of a project's sessions | `sessions.find_uses`, `sessions.SessionUses`, `honed s uses`; `sessions.uses.project_of(workspace)` |
 | Recorded path → target | `sessions.uses.installed_target(path, cwd, project=…, harness=…, agent=…)` |
 | Use finder | `sessions.UseFinder(detectors=…).find(activity)` → lineage ID or target → signals |
 | Export to a harness format | `session.export(format)`, `sessions.export_events` (`sessions.export`) |

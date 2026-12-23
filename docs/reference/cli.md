@@ -12,6 +12,7 @@ The index defaults to `$HONED_INDEX`, else `~/.honed/learning.sqlite`. It keeps 
 | `query QUERY [--limit N] [--offset N] [--json] [--fields]` (alias `q`) | Events, threads, sessions or reflections matching a query; see [Query language](query.md). |
 | `show EVENT_ID [--context N]` (alias `sh`) | An event with its surrounding events. |
 | `trajectories [SESSION]` (alias `t`) | A session's trajectories. |
+| `uses WORKSPACE [--project DIR]` (alias `u`) | Which sections of a workspace's configuration the project's sessions [used](../guides/sessions.md#which-sections-sessions-use), and in how many sessions. Without `--project`, the project is the one the workspace belongs to. Writes nothing. Only Claude Code sessions are examined so far. |
 | `render [SESSION] [--trajectory N] [--through] [--format F] [--best-effort]` (alias `r`) | Markdown, or a harness's transcript format. |
 | `install [REFERENCES…] --to H [--trajectory N] [--through]` (alias `i`) | Install sessions where a harness can resume or fork them. |
 | `graph COMMAND` (alias `g`) | Graph the sessions a query selected, and query the graphs (`graph query`). |
