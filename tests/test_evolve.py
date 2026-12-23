@@ -12,6 +12,7 @@ import pytest
 
 from honed import evolve
 from honed.curation import Curator
+from honed.evolve.round import load_recipe, recipe_scales
 from honed.reflection import Reflector
 from honed.resources import AgentConfig, install
 from honed.sessions.events import records
@@ -623,3 +624,93 @@ def test_a_round_sources_existing_reflections_and_reflects_only_on_the_rest(proj
     prompt_file.write_text(prompt_file.read_text().replace("version: 1", "version: 2"))  # A new question.
     evolve.run(project)
     assert sorted(native for native, _, _ in handed) == ["s1", "s2", "s3"]
+
+
+RECIPE = """
+from honed.evolve import FAILURE_MODES, SCHEMA, USEFULNESS
+from honed.resources import CategoricalScale
+from honed.resources.ratings import Decay
+
+IMPORTANCE = CategoricalScale("importance", {"low": "hardly matters", "high": "decides the outcome"})
+
+
+def usefulness(**options):
+    return CategoricalScale("usefulness", ["harmful", "helpful"], **options)
+
+
+def propose(evolution):
+    return None
+"""
+DECAY = 'usefulness(decay={"harmful": Decay(after=3)})'
+
+
+def recipe_with(folder, text):
+    path = folder / "evolve.py"
+    path.write_text(f"{RECIPE}\n{text}\n")
+    return path
+
+
+def test_a_recipe_can_name_the_scales_it_rates_on(tmp_path):
+    module = load_recipe(recipe_with(tmp_path, "SCALES = (IMPORTANCE,)"))
+    assert recipe_scales(module) == [module.IMPORTANCE]  # Exactly those: not its other scales, nor the schema's.
+
+
+def test_a_recipe_without_scales_rates_on_its_own_then_its_schemas(tmp_path):
+    module = load_recipe(recipe_with(tmp_path, f"del USEFULNESS, FAILURE_MODES\nDECAYING = {DECAY}"))
+    assert recipe_scales(module) == [module.IMPORTANCE, module.DECAYING, evolve.FAILURE_MODES]
+
+
+def test_two_scales_of_a_recipe_with_one_name_are_refused_when_either_decays(tmp_path):
+    for text in (f"DECAYING = {DECAY}", f"del USEFULNESS\nDECAYING = {DECAY}\nPLAIN = usefulness()"):
+        path = recipe_with(tmp_path, text)
+        with pytest.raises(ValueError, match="two different scales .*'usefulness'.* set SCALES"):
+            recipe_scales(load_recipe(path))
+        recipe_with(tmp_path, f"{text}\nSCALES = [DECAYING]")
+        module = load_recipe(path)
+        assert recipe_scales(module) == [module.DECAYING]
+    module = load_recipe(recipe_with(tmp_path, f"del USEFULNESS\nDECAYING = {DECAY}\nALIAS = DECAYING"))
+    assert module.DECAYING in recipe_scales(module)  # One scale under two names is no conflict.
+
+
+def test_two_scales_of_a_recipe_with_one_name_are_accepted_when_neither_decays(tmp_path):
+    module = load_recipe(recipe_with(tmp_path, "del USEFULNESS\nOLD = usefulness()\n"
+                                               "from honed.evolve import USEFULNESS"))
+    assert recipe_scales(module) == [evolve.FAILURE_MODES, module.IMPORTANCE, evolve.USEFULNESS]  # As the report did.
+
+
+def reported_scales(proposal):
+    page = Path(proposal.report).read_text()
+    data = json.loads(re.search(r'id="honed-data">(.*?)</script>', page, re.DOTALL)[1])
+    return {scale["name"]: (scale["labels"], scale["meanings"]) for scale in data["scales"]}
+
+
+def test_a_rounds_report_has_the_scales_of_its_recipe_whatever_they_are_called(project, tmp_path):
+    from honed.resources import CategoricalScale
+
+    evolve.install_evolve_skill(project, "claude")
+    path = recipe_with(tmp_path, "from tests.test_evolve import scripted_recipe\n"
+                                 "propose = scripted_recipe([('max 3', 'max 2', 'Two tries')], {})")
+    importance = (["low", "high"], {"low": "hardly matters", "high": "decides the outcome"})
+    reported = reported_scales(evolve.run(project, recipe=path))
+    assert reported["importance"] == importance and "failure_mode" in reported
+    evolve.discard(project)
+
+    given = CategoricalScale("speed", {"slow": "took long", "fast": "took no time"})
+    speed = (["slow", "fast"], {"slow": "took long", "fast": "took no time"})
+    reported = reported_scales(evolve.run(project, recipe=path, scales=[given]))
+    assert reported["speed"] == speed and "importance" not in reported  # Those given win over the recipe's.
+    evolve.discard(project)
+
+    function = scripted_recipe([("max 3", "max 2", "Two tries")], {})
+    assert set(reported_scales(evolve.run(project, recipe=function, scales=[given]))) == {"speed", "usefulness"}
+
+
+def test_a_recipe_whose_scales_conflict_stops_the_round_before_anything_is_recorded(project, tmp_path):
+    evolve.install_evolve_skill(project, "claude")
+    head = git(project / WORKSPACE, "rev-parse", "HEAD")
+    installed = project / ".claude/skills/retry/SKILL.md"
+    installed.write_text(installed.read_text().replace("ex1", "ex1, by hand"))
+    with pytest.raises(ValueError, match="set SCALES"):
+        evolve.run(project, recipe=recipe_with(tmp_path, f"DECAYING = {DECAY}"))
+    assert git(project / WORKSPACE, "rev-parse", "HEAD") == head  # Not even the hand edit.
+    assert not (project / ".honed/cache/round.json").exists() and not (project / ".honed/cache/rounds").exists()

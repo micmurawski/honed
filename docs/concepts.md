@@ -1315,6 +1315,10 @@ Evolving a project's configuration for one harness from that harness's sessions 
   `SKILL.md`, the **recipe** `evolve.py` (`propose(evolution)`; `HARNESS` and `RUNTIME` set at install), and its
   prompts in `prompts/`. It is not part of the AgentConfig, which ignores it (`skill:evolve`); it is recorded as agent
   `honed-evolve` and never evolved.
+- **Recipe's scales**: the rating scales a round knows, and its report draws. They are the recipe's `SCALES`; without
+  it, the scales at the recipe's module level, then the others of its `SCHEMA`. A module-level scale wins over the
+  schema's of the same name. Two different module-level scales with one name are an error when either decays. The
+  `scales` given to `honed.evolve.run` win over the recipe's; a recipe given as a function has only those.
 - **Workspace submodule**: the AgentConfig's workspace is a repository of its own, a git submodule of the project at
   `.honed/workspace` (`main`, `candidate/…`, `merge/…`, `release/…`, `proposal/…`), so each project commit pins the
   workspace commit its installed files came from. A project evolves one harness. (A workspace kept inside another

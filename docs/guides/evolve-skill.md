@@ -187,6 +187,24 @@ Each node writes to `evolution.log`. `evolution.track(flow, shared, logs={"name"
 A recipe may curate several candidates in parallel (`evolution.candidate("a")`, `evolution.candidate("b")`) and
 merge them with `Merger`.
 
+### The scales it rates on
+
+The round's report shows each of the recipe's scales with its labels and their meanings, whatever the scale is called.
+Name them in `SCALES`:
+
+```python
+SCALES = [IMPORTANCE, FAILURE_MODES]
+```
+
+Without `SCALES`, they are the scales defined or imported at the recipe's module level, then the others in its
+`SCHEMA`. A module-level scale replaces the schema's scale of the same name. When two different module-level scales
+have one name and either [decays](../concepts.md#decay), the round stops before it starts and asks you to set `SCALES`.
+
+`SCALES` does not change what the curator is given: pass it the same scales, `curate(..., scales=SCALES)`.
+
+From Python, `honed.evolve.run(project, recipe=..., scales=[...])` uses the scales you give instead of the recipe's.
+A recipe given as a function has only those.
+
 ## Ignored
 
 `honed evolve ignore skill:vendor-*` or `"context:CLAUDE.md#Private notes"` leaves those targets out of the
