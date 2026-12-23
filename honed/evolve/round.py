@@ -36,20 +36,30 @@ from honed.curation.curator import CurationTools
 from honed.harnesses import Harness
 from honed.reflection import Prompt, Reflection
 from honed.resources import AgentConfig, bump_version
-from honed.resources.git import GitError, _git, agent_at, branch_name, commit, commit_journal, record_commits
+from honed.resources.git import (
+    GitError,
+    _git,
+    agent_at,
+    branch_name,
+    commit,
+    commit_journal,
+    record_commits,
+    release_at,  # noqa: F401 -- callers import it from here
+    workspace_releases,
+)
 from honed.resources.journal import Journal, load_journal
 from honed.resources.reflection import ReflectionSchema
 from honed.resources.workspace import JOURNAL_FILE
 from honed.sessions import Session, Sessions, Thread, default_index
 from honed.sessions.query import quoted
 from honed.sessions.reflections import Partition
+from honed.sessions.uses import EVOLVE_COMMAND
 
 from .defaults import SCHEMA
 from .estimate import Estimate, estimate
 from .setup import CACHE, WORKSPACE, project_harness, project_root, recipe_folder, remote_of
 
 SESSION_LIMIT = 20
-EVOLVE_COMMAND = "honed evolve"
 
 
 class Batch(list[Session]):
@@ -313,31 +323,7 @@ def _installed_at(workspace: Path, release: AgentConfig) -> datetime | None:
 
 def releases(project: str | Path = ".") -> list[tuple[datetime, str]]:
     """Every release of the project's evolved configuration with when it was released, oldest first."""
-    workspace = _place(project).workspace
-    prefix = branch_name(workspace, "release", "")
-    lines = _git(workspace, "for-each-ref", "--format=%(refname:short)%00%(committerdate:iso-strict)",
-                 f"refs/heads/{prefix}").decode().split("\n")  # fmt: skip
-    found = []
-    for line in filter(None, lines):
-        name, at = line.split("\x00", 1)
-        found.append((datetime.fromisoformat(at), name.rsplit("/", 1)[-1]))
-    return sorted(found)
-
-
-def release_at(timeline: Sequence[tuple[datetime, str]], started_at: str | None) -> str | None:
-    """The release installed when a session started (``initial`` before the first release), from ``releases``."""
-    if not started_at:
-        return None
-    try:
-        at = datetime.fromisoformat(started_at)
-    except ValueError:
-        return None
-    at = at if at.tzinfo else at.replace(tzinfo=UTC)
-    current = "initial"
-    for released, version in timeline:
-        if (released if released.tzinfo else released.replace(tzinfo=UTC)) <= at:
-            current = version
-    return current
+    return workspace_releases(_place(project).workspace)
 
 
 def load_recipe(path: Path) -> ModuleType:
