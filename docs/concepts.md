@@ -657,11 +657,18 @@ never guessed.
 ### Signal
 
 What showed a use, by name. One target can have several signals in one session.
-The built-in signal, found in Claude Code sessions:
+The built-in signals, found in Claude Code sessions:
 
 | Signal | Sees | Counts as a use of |
 | --- | --- | --- |
 | `skill` | The harness's skill tool, unless the call failed, or a user typing `/<name>`, when `<name>` is a skill of the configuration | The skill's `SKILL.md` and every section in it |
+| `read` | A whole file read with the harness's file-reading tool, unless the call failed. A read with an offset or a limit is missed | The file and every section in it |
+
+A recorded path is resolved from the working folder of its call. It counts only
+in the session's project, inside the harness's skills folder or at a context
+document the harness reads. The same layout in another project or in the user's
+home is not this configuration. A path with `~`, a variable, a substitution or a
+glob is missed.
 
 ### Detector
 
@@ -684,7 +691,8 @@ hold custom ones, but every name in it must be different and not blank.
 | Session index | `sessions.SessionIndex` |
 | Records the index stores | `sessions.SessionMetadata`, `Run`, `Event`, `SourceConfig`, `IndexHit` |
 | Behavioral patterns | `sessions.scanner` |
-| Use; detector; what a detector is given | `sessions.Use`; `sessions.Detector`, `SkillDetector`; `sessions.Activity`, `Call` |
+| Use; detector; what a detector is given | `sessions.Use`; `sessions.Detector`, `SkillDetector`, `ReadDetector`; `sessions.Activity`, `Call` |
+| Recorded path → target | `sessions.uses.installed_target(path, cwd, project=…, harness=…, agent=…)` |
 | Use finder | `sessions.UseFinder(detectors=…).find(activity)` → lineage ID or target → signals |
 | Export to a harness format | `session.export(format)`, `sessions.export_events` (`sessions.export`) |
 | Session installation | `session.install(harness)`, `Sessions.install_all`, `honed s install` |
