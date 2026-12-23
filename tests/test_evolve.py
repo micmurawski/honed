@@ -883,3 +883,93 @@ def test_a_harness_without_use_detection_records_nothing_and_the_log_says_so(age
     result = evolve.run(root, recipe=lambda evolution: evolution.nothing("nothing to change"), scales=[DECAYING])
     assert "no uses recorded: they are not detected in codex sessions yet" in round_log(result)
     assert git(root / WORKSPACE, "rev-parse", "main") == head and recorded_uses(root / WORKSPACE) == []
+
+
+GUIDE = Path(__file__).resolve().parents[1] / "docs/guides/evolve-skill.md"
+
+
+def turn_decay_on_as_the_guide_says(project):
+    """Add the guide's code to the project's installed recipe, below its imports; returns the recipe's path."""
+    (code,) = [block for block in re.findall(r"```python\n(.*?)```", GUIDE.read_text(), re.DOTALL)
+               if "USEFULNESS = CategoricalScale(" in block]
+    recipe = project / ".claude/skills/evolve/evolve.py"
+    text = recipe.read_text()
+    assert text.count("\nPROMPTS = ") == 1  # The first line after the imports.
+    recipe.write_text(text.replace("\nPROMPTS = ", f"\n{code}\nPROMPTS = "))
+    return recipe
+
+
+def test_the_guides_recipe_has_a_scale_that_decays(project):
+    evolve.install_evolve_skill(project, "claude")
+    scales = {scale.name: scale for scale in recipe_scales(load_recipe(turn_decay_on_as_the_guide_says(project)))}
+    assert set(scales) == {"usefulness", "failure_mode"} and not scales["failure_mode"].decays
+    usefulness = scales["usefulness"]
+    assert [usefulness.decay_of("harmful").weight(uses) for uses in (0, 2, 3)] == [1, 1, 0]
+    assert usefulness.decay_of("neutral") is None and usefulness.decay_of("helpful") is None
+    assert usefulness.json_schema() == evolve.USEFULNESS.json_schema()  # Otherwise the packaged scale.
+
+
+@pytest.mark.parametrize("later, dropped", [(3, True), (2, False)])
+def test_with_the_guides_recipe_three_later_uses_drop_a_harmful_rating(project, monkeypatch, tmp_path, later, dropped):
+    import dataclasses
+
+    from click.testing import CliRunner
+
+    import honed.curation
+    import honed.reflection
+    from honed.cli import main
+
+    from .test_curation import files
+
+    harmful = {"ref": "skills/retry/SKILL.md#L17", "usefulness": "harmful"}  # Retry > Limits
+    helpful = {"ref": "skills/retry/SKILL.md#L13", "usefulness": "helpful"}  # Retry > Examples
+    curators, clone = [], {}
+
+    class ScriptedReflector:  # Finds the limit harmful in one session only.
+        def __init__(self, harness, **options):
+            pass
+
+        def handoff(self, prompt, session, agent, schema, *, provenance=None, focus=None, judged_from=None):
+            lesson = {"reasoning": "r", "error_identification": "e", "root_cause_analysis": "c",
+                      "correct_approach": "a", "key_insight": "k",
+                      "ratings": [harmful if session.metadata.native_id == "judged" else helpful]}
+            reflection = Reflector(runtime=Scripted([lesson])).reflect(prompt, agent, schema)
+            return dataclasses.replace(reflection, evidence={"session": session.id})
+
+    def curator(harness, **options):
+        def script(root, tool):
+            clone.update(files(root))
+            edit(root, "Use retries.", "Use few retries.")  # Neither of the rated sections.
+            assert not tool("commit_change", message="Say how many")["error"]
+            tool("finish", summary="Done.")
+
+        curators.append(ScriptedCurator(script))
+        return Curator(runtime=curators[-1])
+
+    def command(*arguments):
+        result = CliRunner().invoke(main, ["evolve", "--project", str(project), *arguments])
+        assert result.exit_code == 0, result.output
+        return json.loads(result.stdout)
+
+    monkeypatch.setattr(honed.reflection, "Reflector", ScriptedReflector)
+    monkeypatch.setattr(honed.curation, "Curator", curator)
+    evolve.install_evolve_skill(project, "claude")
+    turn_decay_on_as_the_guide_says(project)
+    write_session(tmp_path, project, "judged", "2099-01-01T11:00:00Z", READ_RETRY)  # Its own use does not count.
+    for number in range(later):
+        write_session(tmp_path, project, f"later{number}", f"2099-01-01T1{number + 2}:00:00Z", READ_RETRY)
+
+    assert command("--json")["version"] == "1.0.1"
+    (message,) = curators[0].sent
+    seen = "\n".join(clone.values())
+    assert "**helpful**" in message and '"helpful"' in seen
+    assert ("**harmful**" in message, "harmful: 1" in message, '"harmful"' in seen) == (not dropped,) * 3
+
+    assert command("apply", "--json")["version"] == "1.0.1"
+    workspace = project / WORKSPACE
+    released = Journal.load(workspace / "journal.jsonl")
+    (rating,) = [rating for rating in released.ratings() if rating.value == "harmful"]
+    assert str(rating.target) == "skill:retry#Retry > Limits"
+    assert len(released.uses) == 4 + later  # The fixture's three sessions, the judged one and the later ones.
+    ratings = (workspace / "RATINGS.md").read_text()
+    assert f"helpful: {3 + later})" in ratings and ("harmful: 1" in ratings) == (not dropped)

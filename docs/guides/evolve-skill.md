@@ -205,6 +205,61 @@ have one name and either [decays](../concepts.md#decay), the round stops before 
 From Python, `honed.evolve.run(project, recipe=..., scales=[...])` uses the scales you give instead of the recipe's.
 A recipe given as a function has only those.
 
+### Let ratings decay
+
+A harmful rating counts until its section is edited, however many later sessions use the section without trouble. A
+scale can declare that a rating loses weight with those uses instead: it [decays](../concepts.md#decay). Nothing decays
+until you turn it on. To do so, add this to `evolve.py`, below its imports:
+
+```python
+from honed.resources import CategoricalScale, Decay
+
+USEFULNESS = CategoricalScale(  # The packaged scale, with a rule for harmful ratings.
+    "usefulness", USEFULNESS.meanings, values=USEFULNESS.values, description=USEFULNESS.description,
+    decay={"harmful": Decay(after=3)},
+)
+```
+
+The recipe already gives `USEFULNESS` to its curator. A harmful rating is now dropped once three later sessions have
+used its section. The curator then sees it neither in its prompt nor in the files it edits, and `RATINGS.md` leaves it
+out. The journal keeps every rating, so removing the rule brings the dropped ones back.
+
+A rule takes one of three forms:
+
+| Rule | A rating's weight |
+| --- | --- |
+| `Decay(after=3)` | 1 until the third use, then 0: the rating is dropped |
+| `Decay(half_life=10)` | halved every 10 uses, never quite 0 |
+| `Decay(lambda uses: max(0, 1 - uses / 5))` | what your function returns for the number of uses: a finite number, 0 or more |
+
+A categorical scale takes a rule per label, and labels without one never decay. A numeric scale takes one rule for all
+its values: `NumericScale("quality", decay=Decay(half_life=10))`.
+
+`signals` names the [signals](../concepts.md#signal) that count as a use: `Decay(after=3, signals={"skill"})` counts
+only sessions that loaded the skill, not those that read its file. Without it, every signal counts except `context`,
+which only says that a context document was loaded.
+
+**When uses are recorded.** A round whose recipe has a decaying scale records the uses of the project's sessions before
+the recipe runs, as one commit on the workspace's `main`. The first such round records the earlier sessions too, back
+to the workspace's first commit. `--estimate` and a round without a decaying scale record nothing. A session recorded
+once is not examined again when the detectors that find uses change, for example with a new version of honed; only a
+session that went on since is. `honed sessions uses .honed/workspace` shows the uses without recording them (see
+[which sections sessions use](sessions.md#which-sections-sessions-use)).
+
+**Before you turn it on in a shared workspace:** earlier versions of honed refuse a journal with recorded uses.
+Everyone who shares the workspace needs this version first.
+
+The limits of this version:
+
+- Uses are found only in Claude Code sessions, and sessions whose version is unknown are not recorded.
+- Only the skill tool, a typed `/<skill>` and whole-file reads count as uses.
+- Mergers and the report ignore decay: they still show and count dropped ratings.
+- After a round run with `--recipe FILE`, `apply` uses the installed recipe's scales, so `RATINGS.md` may not have the
+  decayed counts.
+- `rollback` writes `RATINGS.md` without decay.
+- A round that stopped before decay was turned on is resumed without recording uses, so its curator can still see
+  ratings that should be dropped. Apart from that round, later rounds record uses as usual.
+
 ## Ignored
 
 `honed evolve ignore skill:vendor-*` or `"context:CLAUDE.md#Private notes"` leaves those targets out of the
