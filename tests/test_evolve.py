@@ -792,6 +792,32 @@ def test_a_round_with_a_decaying_scale_records_the_uses_of_earlier_sessions_on_m
     assert git(workspace, "rev-parse", "main") == head  # Nothing new, so no commit.
 
 
+def test_apply_writes_the_ratings_as_the_installed_recipes_scales_decay(project, tmp_path):
+    evolve.install_evolve_skill(project, "claude")
+    write_session(tmp_path, project, "reader", "2099-01-01T11:00:00Z", READ_RETRY)
+    recipe_with(project / ".claude/skills/evolve",
+                "from tests.test_evolve import scripted_recipe\n"
+                "propose = scripted_recipe([('ex1', 'ex2', 'A better example')], {})\n"  # Not the rated section.
+                "SCALES = [usefulness(decay={'harmful': Decay(half_life=1)})]")
+    assert evolve.run(project).version == "1.0.1"
+    assert evolve.apply(project).version == "1.0.1"
+    assert "] (harmful: 0.5, helpful: 0)\n" in (project / WORKSPACE / "RATINGS.md").read_text()
+
+
+@pytest.mark.parametrize("broken", [None, "raise RuntimeError('broken')", "propose = None", "not python",
+                                    f"DECAYING = {DECAY}"])
+def test_apply_without_a_recipe_that_loads_writes_every_rating(project, broken):
+    evolve.install_evolve_skill(project, "claude")
+    evolve.run(project, recipe=scripted_recipe([("ex1", "ex2", "A better example")], {}), scales=[DECAYING])
+    folder = project / ".claude/skills/evolve"
+    if broken is None:
+        (folder / "evolve.py").unlink()
+    else:
+        recipe_with(folder, broken)
+    assert evolve.apply(project).version == "1.0.1"
+    assert "] (harmful: 1)\n" in (project / WORKSPACE / "RATINGS.md").read_text()
+
+
 def test_the_packaged_recipe_and_an_estimate_record_no_uses(project):
     evolve.install_evolve_skill(project, "claude")
     workspace = project / WORKSPACE

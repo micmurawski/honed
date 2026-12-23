@@ -364,6 +364,14 @@ def recipe_scales(module: ModuleType) -> list[RatingScale]:
     return list(scales.values())
 
 
+def _installed_scales(place: Place) -> list[RatingScale]:
+    """The scales of the project's installed recipe; none when it is missing or does not load."""
+    try:
+        return recipe_scales(load_recipe(recipe_folder(place.root, place.harness) / "evolve.py"))
+    except Exception:  # noqa: BLE001 -- a recipe is the user's code: importing it can raise anything
+        return []
+
+
 def record_uses(sessions: Sessions, project: Path, workspace: Path, harness: str, *,
                 finder: UseFinder | None = None) -> int:
     """Record in ``workspace``'s journal what the project's sessions of ``harness`` used (``find_uses``), and commit it
@@ -582,7 +590,7 @@ def apply(project: str | Path = ".", *, push: bool | None = None) -> Applied:
         if push and remote is None:
             raise ValueError("the workspace has no remote to push to: run `honed evolve remote URL` first")
         proposal_branch = _current_branch(workspace)
-        AgentConfig.from_workspace(workspace).release(version, include_scales=True)
+        AgentConfig.from_workspace(workspace).release(version, include_scales=True, scales=_installed_scales(place))
         main = _main(workspace)
         _git(workspace, "checkout", "-q", main)
         try:

@@ -1024,7 +1024,11 @@ The step after merging: the merged candidate becomes the agent's next **version*
 are unchanged, so no journal entries are added; the revision changes with the
 version. With `include_scales=True`, the release also writes `RATINGS.md`: every
 section with its lineage ID and its ratings (of its current text) on every scale
-the journal's ratings use. It is a view, not configuration: reading the workspace
+the journal's ratings use. A scale that decays is passed in `scales=`: its ratings
+then count with their decayed weight, and dropped ones are left out, without a note.
+Every other scale is inferred from the ratings. `honed evolve apply` passes the
+scales of the project's installed recipe, or none when that recipe is missing or does
+not load. `RATINGS.md` is a view, not configuration: reading the workspace
 ignores it, so it changes no revision. With
 `push="origin"`, the release branch is pushed to that remote; nothing is ever
 pushed otherwise. The branch the agent is on is not otherwise moved: whether a
@@ -1036,7 +1040,7 @@ release becomes `main` or is installed is the pipeline's decision.
 | --- | --- |
 | Candidate worktree | `agent.to_worktree(path, branch=…)` → an agent bound to a new worktree on its own branch |
 | Merging | `curation.Merger(harness).merge(prompt, [candidate, …], into=…)` → `Merge` (`agent`, `branch`, `base`, `commits`, `entries`, `proposals`, `summary`) |
-| Versioning | `agent.release(version=None, part="patch", branch=None, include_scales=False, push=None)` → the agent at its new version; `resources.bump_version` |
+| Versioning | `agent.release(version=None, part="patch", branch=None, include_scales=False, scales=(), push=None)` → the agent at its new version; `resources.bump_version` |
 
 ## Verification
 
