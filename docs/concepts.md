@@ -392,6 +392,13 @@ Next to the entries, the journal keeps **whole reflections** (`journal.reflectio
 what each reflector answered, on which revision, from which session. They have no target, so they are not entries;
 `add_reflection` keeps one with its Rated entries.
 
+It also keeps **recorded uses** (`journal.uses`, lines of kind `used`): one line per session, with the session's ID,
+the revision it used (`null` when unknown), when it ended, and the lineage IDs of the targets it used, each with the
+signals that showed it. These are not entries either: they have no target and no ID. A session and its end identify a
+line, so recording that pair again (`journal.record_uses`) adds nothing. A session that went on after it was recorded
+gets another line, and readers take the one with the latest end (`journal.current_uses`). Merging two clones can leave
+two different lines for one session and end; readers then take the same one of them whatever their order in the file.
+
 Current state is derived from the journal: which targets exist and since when,
 how often each has changed, and every rating summary. Because target IDs come
 from addresses, a section keeps its history across edits; a rename gets a new

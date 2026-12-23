@@ -1,5 +1,6 @@
 import json
 import subprocess
+from datetime import UTC, datetime
 
 import pytest
 
@@ -8,11 +9,13 @@ from honed.resources import (
     AgentConfig,
     detect_changes,
     read_workspace,
+    workspace_files,
     write_workspace,
 )
 from honed.resources.git import _git
-from honed.resources.journal import Rated
+from honed.resources.journal import Rated, Used
 from honed.resources.targets import ResourceTarget, target_pattern
+from honed.resources.workspace import parse_workspace
 
 
 def test_round_trip_with_journal(agent, human, tmp_path):
@@ -253,6 +256,31 @@ def test_add_reflection_appends_to_the_workspace_journal(agent, tmp_path):
     saved = AgentConfig.from_workspace(tmp_path / "ws").journal
     assert saved.ratings() == [entry] and [r.id for r in saved.reflections] == [reflection.id]
     assert Reflection.from_dict(saved.reflections[0].model_dump(mode="json"), SCHEMA).output == reflection.output
+
+
+def test_use_lines_survive_every_way_a_workspace_is_read_and_written(agent, tmp_path):
+    def used(day, *signals):
+        return Used(session="claude:a", revision=None, ended_at=datetime(2026, 1, day, tzinfo=UTC),
+                    uses={"skill:retry": list(signals)})
+
+    root = tmp_path / "ws"
+    workspace = agent.init_workspace(root)
+    path = root / "journal.jsonl"
+    in_file, same_end, in_agent = used(1, "read"), used(1, "skill"), used(2, "read")
+    Journal.append(path, [in_file])
+    workspace.journal.uses = [same_end, in_agent]  # The agent was read before the file got its line.
+    write_workspace(workspace, root, overwrite=True)
+    saved = AgentConfig.from_workspace(root).journal
+    assert saved.uses == [in_file, same_end, in_agent] and saved.entries == workspace.journal.entries
+
+    before = path.read_bytes()
+    Journal.load(path).dump(path)
+    assert path.read_bytes() == before
+
+    agent.journal = Journal(uses=[in_file])  # A new workspace, from a journal that has nothing else.
+    write_workspace(agent, tmp_path / "new")
+    assert AgentConfig.from_workspace(tmp_path / "new").journal.uses == [in_file]
+    assert parse_workspace(workspace_files(agent))[0].journal.uses == [in_file]
 
 
 def test_a_configuration_only_workspace_appends_without_reading_the_journal(agent, tmp_path):

@@ -182,6 +182,38 @@ class Reflected(BaseModel):
         return self.evidence.get("session")
 
 
+class Used(BaseModel):
+    """Which targets one session used, and by which signals: ``uses`` maps a lineage ID to its sorted signals.
+
+    Kept in the journal file next to the entries, but not one of them: it has no target and no ID. The session and
+    its end identify it; a session that went on after it was recorded gets another line.
+    """
+
+    kind: Literal["used"] = "used"
+    session: str
+    revision: str | None  # The revision the session used; None when it is unknown.
+    ended_at: datetime
+    uses: dict[str, list[str]]
+
+    model_config = {"frozen": True, "extra": "forbid"}
+
+    @field_validator("ended_at")
+    @classmethod
+    def _utc(cls, value: datetime) -> datetime:
+        return value.astimezone(UTC) if value.tzinfo else value.replace(tzinfo=UTC)
+
+    @field_validator("uses")
+    @classmethod
+    def _sorted(cls, value: dict[str, list[str]]) -> dict[str, list[str]]:
+        return {identifier: sorted(set(signals)) for identifier, signals in sorted(value.items())}
+
+
+def _in_order(lines: Iterable[Used]) -> list[Used]:
+    """The distinct lines by end. Their text breaks ties, so the order never depends on the file's."""
+    distinct = {line.model_dump_json(): line for line in lines}
+    return [line for _, line in sorted(distinct.items(), key=lambda item: (item[1].ended_at, item[0]))]
+
+
 @dataclass(frozen=True)
 class Lineage:
     """One target's history across moves, oldest entry first. ``id`` is the ID the target had when the
@@ -204,6 +236,7 @@ class Journal(BaseModel):
     model_config = {"extra": "forbid"}
     entries: list[Entry] = Field(default_factory=list)
     reflections: list[Reflected] = Field(default_factory=list)  # Whole reflections, in the order they came.
+    uses: list[Used] = Field(default_factory=list)  # What each session used, in the order the sessions ended.
 
     def record_reflection(self, reflection: Reflected) -> bool:
         """Keep a whole reflection; False when it is already kept (by ID). Never rewritten."""
@@ -217,6 +250,22 @@ class Journal(BaseModel):
 
     def reflection(self, identifier: str) -> Reflected | None:
         return next((r for r in self.reflections if r.id == identifier), None)
+
+    def record_uses(self, *lines: Used) -> tuple[Used, ...]:
+        """Keep what sessions used; returns the lines that were new. A session already recorded with the same end
+        adds nothing, even when its uses differ."""
+        known = {(line.session, line.ended_at) for line in self.uses}
+        new = []
+        for line in lines:
+            if (line.session, line.ended_at) not in known:
+                known.add((line.session, line.ended_at))
+                new.append(line)
+        self.uses = _in_order([*self.uses, *new])
+        return tuple(new)
+
+    def current_uses(self) -> dict[str, Used]:
+        """Each session's current line, by session ID: the one with the latest end."""
+        return {line.session: line for line in _in_order(self.uses)}
 
     @property
     def curations(self) -> set[str]:
@@ -252,18 +301,18 @@ class Journal(BaseModel):
         path = Path(path)
         if not path.is_file():
             return cls()
-        entries, reflections = load_journal_records(path.read_text(encoding="utf-8"), name=path.name)
-        return cls(entries=entries, reflections=reflections)
+        entries, reflections, uses = load_journal_lines(path.read_text(encoding="utf-8"), name=path.name)
+        return cls(entries=entries, reflections=reflections, uses=uses)
 
     def dump(self, path: str | Path) -> None:
         """Write the whole journal, sorted by ID, replacing the file at once (never half-written)."""
         path = Path(path)
         temporary = path.with_name(f".{path.name}.tmp")
-        temporary.write_text(dump_journal(self.entries, self.reflections), encoding="utf-8")
+        temporary.write_text(dump_journal(self.entries, self.reflections, self.uses), encoding="utf-8")
         temporary.replace(path)
 
     @staticmethod
-    def append(path: str | Path, entries: Iterable[Entry | Reflected]) -> None:
+    def append(path: str | Path, entries: Iterable[Entry | Reflected | Used]) -> None:
         """Add entries to the end of a journal file without reading it; one write, one line per entry.
 
         Appending an entry that is already there is harmless: reading collapses repeated lines.
@@ -443,27 +492,38 @@ class Journal(BaseModel):
 
 
 _RECORD: TypeAdapter[Any] = TypeAdapter(
-    Annotated[Added | Modified | Moved | Removed | Rated | Kept | Reflected, Field(discriminator="kind")])
+    Annotated[Added | Modified | Moved | Removed | Rated | Kept | Reflected | Used, Field(discriminator="kind")])
 
 
-def dump_journal(entries: Iterable[Entry], reflections: Iterable[Reflected] = ()) -> str:
-    """One compact JSON entry per line, sorted by ID, then the whole reflections in the order they came."""
+def dump_journal(entries: Iterable[Entry], reflections: Iterable[Reflected] = (), uses: Iterable[Used] = ()) -> str:
+    """One compact JSON entry per line, sorted by ID, then the whole reflections in the order they came, then what
+    each session used in the order the sessions ended."""
     lines = [entry.model_dump_json() for entry in sorted(entries, key=lambda entry: entry.id)]
     lines += [reflection.model_dump_json() for reflection in sorted(reflections, key=lambda r: (r.at, r.id))]
+    lines += [line.model_dump_json() for line in _in_order(uses)]
     return "".join(line + "\n" for line in lines)
 
 
 def load_journal(text: str, *, name: str = "journal.jsonl") -> list[Entry]:
-    """Parse journal lines into entries (see ``load_journal_records``; whole reflections are left out)."""
-    return load_journal_records(text, name=name)[0]
+    """Parse journal lines into entries (see ``load_journal_lines``; everything else is left out)."""
+    return load_journal_lines(text, name=name)[0]
 
 
 def load_journal_records(text: str, *, name: str = "journal.jsonl") -> tuple[list[Entry], list[Reflected]]:
-    """Parse journal lines: the entries, and the whole reflections. Lines may be out of order or repeated (as after a
-    union merge or a replayed append); the same ID with different content is an error, since entries are never
-    rewritten. An unfinished last line — an append cut short — is skipped with a warning."""
+    """Parse journal lines: the entries, and the whole reflections (see ``load_journal_lines``; what sessions used is
+    left out)."""
+    entries, reflections, _ = load_journal_lines(text, name=name)
+    return entries, reflections
+
+
+def load_journal_lines(text: str, *, name: str = "journal.jsonl") -> tuple[list[Entry], list[Reflected], list[Used]]:
+    """Parse journal lines: the entries, the whole reflections, and what each session used. Lines may be out of order
+    or repeated (as after a union merge or a replayed append); the same ID with different content is an error, since
+    entries are never rewritten. Lines of kind ``used`` have no ID, so different ones for one session are all kept.
+    An unfinished last line — an append cut short — is skipped with a warning."""
     entries: dict[str, Entry] = {}
     reflections: dict[str, Reflected] = {}
+    uses: list[Used] = []
     lines = text.removesuffix("\n").split("\n")  # Not splitlines(): a JSON string may hold U+2028 and the like.
     for number, line in enumerate(lines, start=1):
         if not line.strip():
@@ -475,9 +535,13 @@ def load_journal_records(text: str, *, name: str = "journal.jsonl") -> tuple[lis
                 warnings.warn(f"{name}:{number}: skipping an unfinished last line", stacklevel=2)
                 continue
             raise ValueError(f"{name}:{number}: invalid entry: {error}") from None
+        if isinstance(record, Used):
+            uses.append(record)
+            continue
         found: dict[str, Any] = reflections if isinstance(record, Reflected) else entries
         if record.id in found and found[record.id] != record:
             raise ValueError(f"{name}:{number}: entry {record.id} differs from an earlier line")
         found[record.id] = record
     return (sorted(entries.values(), key=lambda entry: entry.id),
-            sorted(reflections.values(), key=lambda r: (r.at, r.id)))
+            sorted(reflections.values(), key=lambda r: (r.at, r.id)),
+            _in_order(uses))

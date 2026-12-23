@@ -1,14 +1,19 @@
+import json
+from datetime import UTC, datetime
+
 import pytest
 from pydantic import BaseModel, Field
 
 from honed.resources import (
     CategoricalScale,
+    Journal,
     LabelScale,
     ReflectionSchema,
     ResourceTarget,
     detect_changes,
     since_last_modification,
 )
+from honed.resources.journal import Used, load_journal, load_journal_lines, load_journal_records
 
 usefulness = CategoricalScale("usefulness", ["harmful", "neutral", "helpful"], ordered=True)
 EXAMPLES = ResourceTarget(kind="skill", name="retry", section="Retry > Examples")
@@ -179,3 +184,68 @@ def test_json_schema_exposes_every_description():
     assert item["properties"]["insight"]["description"] == "What to change."
     assert item["properties"]["rating"]["description"] == (
         "Rating on the 'usefulness' scale.\n- harmful: made it worse\n- helpful: made it better")
+
+
+# --- recorded uses ------------------------------------------------------------------------------------------------
+
+
+def used(day=1, session="claude:a", **uses):
+    return Used(session=session, revision="1.0.0@rev_1", ended_at=datetime(2026, 1, day, tzinfo=UTC),
+                uses=uses or {"skill:retry": ["skill", "read"]})
+
+
+def test_a_use_line_has_exactly_its_fields_and_is_recorded_once(tmp_path):
+    path = tmp_path / "journal.jsonl"
+    line = used()
+    Journal.append(path, [line])
+    assert json.loads(path.read_text()) == {
+        "kind": "used",
+        "session": "claude:a",
+        "revision": "1.0.0@rev_1",
+        "ended_at": "2026-01-01T00:00:00Z",
+        "uses": {"skill:retry": ["read", "skill"]},
+    }
+    before = path.read_bytes()
+    journal = Journal.load(path)
+    assert journal.uses == [line]
+    other_detectors = used(retry=["run"])  # The session and its end are recorded, whatever is found now.
+    new = journal.record_uses(line, other_detectors)
+    assert new == ()
+    Journal.append(path, new)
+    journal.dump(path)
+    assert path.read_bytes() == before
+    fresh = Journal()
+    assert fresh.record_uses(line, line) == (line,) and fresh.uses == [line]
+
+
+def test_a_resumed_session_has_one_current_line_the_latest(tmp_path):
+    path = tmp_path / "journal.jsonl"
+    first, later, other = used(day=1), used(day=3, retry=["read"]), used(day=2, session="claude:b")
+    journal = Journal()
+    assert journal.record_uses(later, first, other) == (later, first, other)
+    assert journal.current_uses() == {"claude:a": later, "claude:b": other}
+    Journal.append(path, [later, first, other])
+    assert Journal.load(path).current_uses() == {"claude:a": later, "claude:b": other}
+
+
+def test_two_lines_for_one_end_give_the_same_current_line_in_every_order(tmp_path):
+    one, two = used(retry=["read"]), used(retry=["skill"])  # As after merging two clones.
+    current = []
+    for name, lines in (("a", [one, two]), ("b", [two, one])):
+        Journal.append(tmp_path / name, lines)
+        journal = Journal.load(tmp_path / name)
+        assert len(journal.uses) == 2
+        current.append(journal.current_uses())
+    assert current[0] == current[1] and len(current[0]) == 1
+    # The order of a journal built by hand does not matter either.
+    assert Journal(uses=[one, two]).current_uses() == Journal(uses=[two, one]).current_uses() == current[0]
+
+
+def test_the_other_loaders_leave_use_lines_out(agent, tmp_path):
+    entries = detect_changes(None, agent)
+    path = tmp_path / "journal.jsonl"
+    Journal.append(path, [used(), *entries])
+    text = path.read_text()
+    assert load_journal(text) == list(entries)
+    assert load_journal_records(text) == (list(entries), [])
+    assert load_journal_lines(text) == (list(entries), [], [used()])
