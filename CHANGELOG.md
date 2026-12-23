@@ -7,6 +7,10 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `honed --help` opens with the thersi dragon mark in terminal half blocks, its tail tip green on a colour terminal
+  (`NO_COLOR` turns the colour off; piped output never has it). Subcommand help and terminals narrower than the
+  mark go without it.
+
 - Sandboxes: `Reflector`, `Curator` and `Merger` take `sandbox=` to run their harness in a throwaway Docker container
   (`honed.sandbox.Docker`), one per turn, that sees only its workspace, a home of its own and the files honed hands
   it. The `/evolve` recipe has a `SANDBOX` setting. honed's tool server also answers to `host.docker.internal`.

@@ -1,15 +1,27 @@
 """The ``honed`` command line."""
 
+import shutil
 from pathlib import Path
 
 import click
 
 from honed.evolve.cli import evolve, reflect, setup_command, skills
+from honed.logo import WIDTH, render
 from honed.sessions.cli import sessions
 from honed.utils import AliasedGroup
 
 
-@click.group(context_settings={"help_option_names": ["-h", "--help"]}, cls=AliasedGroup)
+class MainGroup(AliasedGroup):
+    """The top-level group: its help opens with the dragon mark, when the terminal is wide enough."""
+
+    def format_help(self, ctx: click.Context, formatter: click.HelpFormatter) -> None:
+        # click never reports a help width under 50, so ask the terminal itself.
+        if shutil.get_terminal_size().columns >= WIDTH + 2:
+            formatter.write(render() + "\n\n")
+        super().format_help(ctx, formatter)
+
+
+@click.group(context_settings={"help_option_names": ["-h", "--help"]}, cls=MainGroup)
 @click.version_option(package_name="honed")
 def main() -> None:
     """honed: collect agent sessions, evolve agent configurations, and see how they evolved."""
