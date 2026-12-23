@@ -12,11 +12,15 @@ import pytest
 
 from honed import evolve
 from honed.curation import Curator
-from honed.evolve.round import load_recipe, recipe_scales
+from honed.evolve.round import load_recipe, recipe_scales, record_uses
 from honed.reflection import Reflector
-from honed.resources import AgentConfig, install
+from honed.resources import AgentConfig, CategoricalScale, ResourceTarget, install
+from honed.resources.journal import Journal
+from honed.resources.ratings import Decay
+from honed.sessions import Sessions, find_uses
 from honed.sessions.events import records
 
+from .sessions.test_reflections_index import reflection as indexed_reflection
 from .test_curation import ScriptedCurator, edit
 from .test_reflection import GOOD, SCHEMA, Scripted, answer
 
@@ -714,3 +718,142 @@ def test_a_recipe_whose_scales_conflict_stops_the_round_before_anything_is_recor
         evolve.run(project, recipe=recipe_with(tmp_path, f"DECAYING = {DECAY}"))
     assert git(project / WORKSPACE, "rev-parse", "HEAD") == head  # Not even the hand edit.
     assert not (project / ".honed/cache/round.json").exists() and not (project / ".honed/cache/rounds").exists()
+
+
+DECAYING = CategoricalScale("usefulness", ["harmful", "helpful"], decay={"harmful": Decay(after=3)})
+READ_RETRY = ("Read", {"file_path": ".claude/skills/retry/SKILL.md"})
+
+
+def recorded_uses(workspace):
+    """The use lines of the journal in ``workspace``, in the order the sessions ended."""
+    return Journal.load(workspace / "journal.jsonl").uses
+
+
+def round_log(proposal):
+    return (Path(proposal.progress).parent / "round.log").read_text()
+
+
+def write_session(tmp_path, project, native, timestamp, *calls):
+    """A Claude session of ``project``: a prompt, then ``calls`` (a tool's name and arguments) with their results."""
+    common = {"sessionId": native, "cwd": str(project.resolve())}
+    if timestamp:
+        common["timestamp"] = timestamp
+    lines = [{**common, "type": "user", "message": {"role": "user", "content": "Go on"}}]
+    for number, (name, arguments) in enumerate(calls):
+        call = {"type": "tool_use", "id": f"{native}-{number}", "name": name, "input": arguments}
+        result = {"type": "tool_result", "tool_use_id": f"{native}-{number}", "content": "done"}
+        lines.append({**common, "type": "assistant", "message": {"role": "assistant", "content": [call]}})
+        lines.append({**common, "type": "user", "message": {"role": "user", "content": [result]}})
+    (store,) = (tmp_path / "claude-home/projects").iterdir()
+    (store / f"{native}.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines))
+
+
+def test_a_round_with_a_decaying_scale_records_the_uses_of_earlier_sessions_on_main(project, tmp_path):
+    evolve.install_evolve_skill(project, "claude")
+    workspace = project / WORKSPACE
+    write_session(tmp_path, project, "reader", "2099-01-01T11:00:00Z", READ_RETRY)
+    write_session(tmp_path, project, "older", "2020-01-01T10:00:00Z", READ_RETRY)  # Than the workspace: no version.
+    evolve.run(project, recipe=scripted_recipe([], {}))  # Before the recipe has a decaying scale.
+    assert recorded_uses(workspace) == []
+
+    installed = project / ".claude/skills/retry/SKILL.md"
+    installed.write_text(installed.read_text().replace("ex1", "ex1, by hand"))
+    seen = {}
+    propose = scripted_recipe([("max 3", "max 2", "Two tries")], {})
+
+    def recipe(evolution):
+        seen["release"] = evolution.release.journal.uses
+        candidate = propose(evolution)
+        seen["candidate"] = recorded_uses(candidate.workspace)
+        return candidate
+
+    proposal = evolve.run(project, recipe=recipe, scales=[DECAYING])
+    assert proposal.version == "1.0.1" and proposal.drift == ("modified skill:retry#Retry > Examples",)
+    assert git(workspace, "diff", "--name-only", "main~1", "main") == "journal.jsonl"  # After the drift's commit.
+    assert "recorded the uses of 4 session(s)" in round_log(proposal)
+    evolve.discard(project)
+    lines = recorded_uses(workspace)  # Still on main.
+    assert len({line.session for line in lines}) == len(lines) == 4  # Not the /evolve run, nor the older one.
+    assert seen["release"] == seen["candidate"] == lines
+    reader = lines[-1]
+    assert reader.ended_at.isoformat() == "2099-01-01T11:00:00+00:00"
+    assert ResourceTarget(kind="skill", name="retry").id in reader.uses
+    assert all(signals == ["read"] for signals in reader.uses.values())
+    assert all(line.uses == {} for line in lines[:3])
+    assert all(line.revision.startswith("1.0.0@rev_") for line in lines)
+
+    write_session(tmp_path, project, "next", "2099-01-01T12:00:00Z")
+    nothing = evolve.run(project, recipe=scripted_recipe([], {}), scales=[DECAYING])
+    assert nothing.version is None and "recorded the uses of 1 session(s)" in round_log(nothing)
+    assert git(workspace, "rev-parse", "--abbrev-ref", "HEAD") == "main" and len(recorded_uses(workspace)) == 5
+    head = git(workspace, "rev-parse", "main")
+    again = evolve.run(project, recipe=scripted_recipe([], {}), scales=[DECAYING])
+    assert "recorded the uses of 0 session(s)" in round_log(again)
+    assert git(workspace, "rev-parse", "main") == head  # Nothing new, so no commit.
+
+
+def test_the_packaged_recipe_and_an_estimate_record_no_uses(project):
+    evolve.install_evolve_skill(project, "claude")
+    workspace = project / WORKSPACE
+    head = git(workspace, "rev-parse", "main")
+    recipe = project / ".claude/skills/evolve/evolve.py"
+    recipe.write_text(recipe.read_text().replace("MIN_SESSIONS = 3", "MIN_SESSIONS = 9"))  # It stops there.
+    assert "9 needed" in evolve.run(project).reason
+    assert git(workspace, "rev-parse", "main") == head and recorded_uses(workspace) == []
+    estimated = evolve.run(project, scales=[DECAYING], estimate_only=True)
+    assert "recorded" not in round_log(estimated)
+    assert git(workspace, "rev-parse", "main") == head and recorded_uses(workspace) == []
+
+
+def test_a_stopped_round_with_a_decaying_scale_is_resumed_and_records_nothing_more(project, tmp_path):
+    evolve.install_evolve_skill(project, "claude")
+    workspace = project / WORKSPACE
+    seen = []
+
+    def recipe(evolution):
+        candidate = evolution.candidate()
+        if not seen:
+            candidate.add_reflection(Reflector(runtime=Scripted(answer(GOOD))).reflect("Review.", candidate, SCHEMA))
+        seen.append((evolution.round, candidate.workspace, len(candidate.reload().journal.reflections)))
+        if len(seen) == 1:
+            raise RuntimeError("stopped")
+        return evolution.nothing("nothing to change")
+
+    with pytest.raises(RuntimeError, match="stopped"):
+        evolve.run(project, recipe=recipe, scales=[DECAYING])
+    head, lines = git(workspace, "rev-parse", "main"), recorded_uses(workspace)
+    assert len(lines) == 3
+    write_session(tmp_path, project, "since", "2099-01-01T12:00:00Z")
+    evolve.run(project, recipe=recipe, scales=[DECAYING])
+    assert seen[1] == seen[0] and seen[0][2] == 1  # The same candidate, with what was recorded in it.
+    assert git(workspace, "rev-parse", "main") == head and recorded_uses(workspace) == lines
+    evolve.run(project, recipe=recipe, scales=[DECAYING])  # The next round records the session since.
+    assert seen[2][0] != seen[0][0] and len(recorded_uses(workspace)) == 4
+
+
+def test_a_session_without_a_recorded_end_is_not_recorded(project, tmp_path):
+    evolve.install_evolve_skill(project, "claude")
+    workspace = project / WORKSPACE
+    write_session(tmp_path, project, "undated", None, READ_RETRY)
+    with Sessions(tmp_path / "index.sqlite") as sessions:
+        sessions.add_harness_store("claude", project)
+        undated = sessions.get("undated").id
+        sessions.add_reflection(indexed_reflection("r1", session=undated, mode="handoff",  # So its version is known.
+                                                   revision=AgentConfig.from_workspace(workspace).revision))
+        assert undated in {item.session for item in find_uses(sessions, project, workspace)}
+        assert record_uses(sessions, project, workspace, "claude") == 3
+        assert undated not in {line.session for line in recorded_uses(workspace)}
+        assert git(workspace, "status", "--porcelain") == ""
+
+
+def test_a_harness_without_use_detection_records_nothing_and_the_log_says_so(agent, tmp_path, monkeypatch):
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex-home"))
+    root = tmp_path / "app"
+    root.mkdir()
+    git(root, "init", "-q", "-b", "main")
+    install(agent, "codex", root)
+    evolve.install_evolve_skill(root, "codex")
+    head = git(root / WORKSPACE, "rev-parse", "main")
+    result = evolve.run(root, recipe=lambda evolution: evolution.nothing("nothing to change"), scales=[DECAYING])
+    assert "no uses recorded: they are not detected in codex sessions yet" in round_log(result)
+    assert git(root / WORKSPACE, "rev-parse", "main") == head and recorded_uses(root / WORKSPACE) == []

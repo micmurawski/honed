@@ -1328,6 +1328,13 @@ Evolving a project's configuration for one harness from that harness's sessions 
 - **Round**: drift, then the recipe, then a **proposal**: a new version on `proposal/<version>`, not
   installed until it is **applied**. An **amendment** is a person's commit to an open proposal. An
   [experiment](#experiment) applies its round's proposal at once, without a person.
+- **Recording uses**: when one of its scales decays, a round indexes the project's sessions after committing drift and
+  records the [uses](#journal) of those not recorded yet, as one commit on the workspace's `main`
+  (`honed.evolve.round.record_uses`). The candidates branch from that commit, so a discarded proposal does not lose the
+  uses. A session without a known version or a recorded end is not recorded. A stopped round that is resumed records
+  nothing more; the next round records the sessions since. An estimate, and a round without a decaying scale, record
+  nothing. Uses are found only in Claude Code's sessions so far: in a project of another harness the round's log says
+  that none are recorded.
 - **Sourced reflection**: a reflection made already (in the session by `/reflect`, or by an earlier round, a stopped
   or discarded one included) that a round takes instead of paying again: same revision, and the same question (the
   same prompt text and schema, `evidence["asked"]`, or the same prompt `name@version` and schema). The session index

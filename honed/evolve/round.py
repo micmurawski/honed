@@ -47,14 +47,14 @@ from honed.resources.git import (
     release_at,  # noqa: F401 -- callers import it from here
     workspace_releases,
 )
-from honed.resources.journal import Journal, load_journal
+from honed.resources.journal import Journal, Used, load_journal
 from honed.resources.ratings import RatingScale
 from honed.resources.reflection import ReflectionSchema
 from honed.resources.workspace import JOURNAL_FILE
 from honed.sessions import Session, Sessions, Thread, default_index
 from honed.sessions.query import quoted
 from honed.sessions.reflections import Partition
-from honed.sessions.uses import EVOLVE_COMMAND
+from honed.sessions.uses import EVOLVE_COMMAND, USE_HARNESSES, UseFinder, find_uses
 
 from .defaults import SCHEMA
 from .estimate import Estimate, estimate
@@ -364,6 +364,31 @@ def recipe_scales(module: ModuleType) -> list[RatingScale]:
     return list(scales.values())
 
 
+def record_uses(sessions: Sessions, project: Path, workspace: Path, harness: str, *,
+                finder: UseFinder | None = None) -> int:
+    """Record in ``workspace``'s journal what the project's sessions of ``harness`` used (``find_uses``), and commit it
+    on the current branch; returns how many sessions were recorded, without a commit when none was. A session recorded
+    before with the same end adds nothing, and one without a recorded end is left out. The index is read as it is."""
+    found = find_uses(sessions, project, workspace, harnesses=[harness], finder=finder)
+    lines = [Used(session=item.session, revision=item.revision, ended_at=datetime.fromisoformat(item.ended_at),
+                  uses=item.uses) for item in found if item.ended_at is not None]
+    new = Journal.load(workspace / JOURNAL_FILE).record_uses(*lines)
+    if new:
+        Journal.append(workspace / JOURNAL_FILE, new)
+        commit_journal(workspace, f"Record the uses of {len(new)} session(s)")
+    return len(new)
+
+
+def _record_project_uses(place: Place) -> str:
+    """Index the project's sessions and record their uses in its workspace; returns what the round's log says."""
+    if place.harness not in USE_HARNESSES:
+        return f"no uses recorded: they are not detected in {place.harness} sessions yet"
+    with Sessions(default_index()) as sessions:
+        sessions.add_harness_store(place.harness, place.root)
+        sessions.add_reflections(place.root, workspace=place.workspace)  # They say which version a session used.
+        return f"recorded the uses of {record_uses(sessions, place.root, place.workspace, place.harness)} session(s)"
+
+
 def _changes(workspace: Path, base: str, head: str) -> tuple[Change, ...]:
     """The changes recorded between ``base`` and ``head``, with who made each."""
     commits = set(_git(workspace, "rev-list", f"{base}..{head}").decode().split())
@@ -427,8 +452,14 @@ def run(project: str | Path = ".", *, recipe: str | Path | Recipe | None = None,
         state_file = cache / "round.json"
         state = json.loads(state_file.read_text()) if state_file.is_file() else {}
         stamp = datetime.now(UTC).astimezone().strftime("%Y%m%d-%H%M%S")
-        round_id = state["round"] if state.get("base") == base else stamp
-        if round_id == stamp:  # A new round: never one an earlier round in the same second named.
+        resumed = state.get("base") == base
+        recorded = None  # What was recorded; a resumed round's candidates branched from what it recorded before.
+        if not resumed and not estimate_only and any(scale.decays for scale in rated_on):
+            recorded = _record_project_uses(place)
+            release = release.reload()
+            base = _git(workspace, "rev-parse", "HEAD").decode().strip()
+        round_id = state["round"] if resumed else stamp
+        if not resumed:  # A new round: never one an earlier round in the same second named.
             taken = _git(workspace, "branch", "--list", branch_name(workspace, "candidate", f"{stamp}*")).decode()
             suffix = 1
             while (cache / "rounds" / round_id).exists() or f"{round_id}/" in taken:
@@ -445,6 +476,8 @@ def run(project: str | Path = ".", *, recipe: str | Path | Recipe | None = None,
             evolution.log.info(f"round {round_id} on {release.name} {release.version} ({place.harness})")
             for entry in drift.entries:
                 evolution.log.info(f"hand edit committed first: {entry.kind} {entry.target}")
+            if recorded:
+                evolution.log.info(recorded)
             try:
                 result = module.propose(evolution)
             except Exception:
