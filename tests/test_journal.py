@@ -289,6 +289,24 @@ def test_a_rating_is_dropped_after_enough_uses_of_its_section(agent):
     assert journal.summaries(usefulness)[LIMITS].counts["harmful"] == 1
 
 
+def test_the_readable_journal_lacks_dropped_ratings_their_reflections_and_all_uses(agent):
+    journal = agent.journal
+    dropped, live = judge(agent, "a", 13, 17)
+    (other,) = judge(agent, "b", 17)
+    journal.record_uses(*(used(day, f"e{day}", **{EXAMPLES.id: ["read"]}) for day in (21, 22, 23)))
+    complete = journal.model_copy(deep=True)
+
+    readable = journal.readable([decaying])
+    assert {rating.id for rating in readable.ratings()} == {live.id, other.id}  # A live one outlives its reflection.
+    assert [reflection.id for reflection in readable.reflections] == ["reflection-b"]
+    assert readable.uses == [] and readable.changes() == journal.changes()
+
+    undecayed = journal.readable()
+    assert {rating.id for rating in undecayed.ratings()} == {dropped.id, live.id, other.id}
+    assert undecayed.reflections == journal.reflections and undecayed.uses == []
+    assert journal == complete
+
+
 def test_uses_count_from_the_judged_sessions_end_not_from_the_reflection(agent):
     journal = agent.journal
     journal.record_uses(*(used(day, name, **{LIMITS.id: ["read"]}) for day, name in enumerate("abcd", start=1)))

@@ -4,14 +4,18 @@ import json
 import subprocess
 import urllib.request
 from contextlib import contextmanager
+from datetime import UTC, datetime
 
 import pytest
 
-from honed.curation import CurationError, Curator
+from honed.curation import CurationError, Curator, ProceduralCurator
+from honed.curation.procedural import apply_edit
 from honed.reflection import Conversation, Reflector, Runtime
 from honed.reflection import runtimes as runtime_module
 from honed.reflection.runtimes import ToolEndpoint
-from honed.resources import AgentConfig
+from honed.resources import AgentConfig, CategoricalScale, Decay, Journal
+from honed.resources.git import commit_journal
+from honed.resources.journal import Used, load_journal_lines
 
 from .test_reflection import GOOD, SCHEMA, Scripted, answer, usefulness
 
@@ -206,6 +210,148 @@ def test_protected_files_unparseable_edits_and_unfinished_work_are_refused(revie
 
     curation = Curator(runtime=ScriptedCurator(script)).curate("Fix it.", [reflection], workspace)
     assert len(curation.commits) == 1
+
+
+decaying = CategoricalScale("usefulness", ["harmful", "neutral", "helpful"], decay={"harmful": Decay(after=1)})
+
+
+@pytest.fixture
+def decayed(reviewed):
+    """``reviewed`` released with its ``RATINGS.md``, then used once more: on ``decaying`` its rating is dropped."""
+    workspace, reflection = reviewed
+    root = workspace.release(include_scales=True).workspace
+    (rating,) = workspace.journal.ratings()
+    identifier = workspace.journal.ids()[rating.target]
+    Journal.append(root / "journal.jsonl", [Used(session="codex:later", revision=None, uses={identifier: ["read"]},
+                                                 ended_at=datetime(2100, 1, 1, tzinfo=UTC))])
+    commit_journal(root, "Record uses")
+    return AgentConfig.from_workspace(root), reflection, rating
+
+
+def show(root, ref, path):
+    return subprocess.run(["git", "-C", str(root), "show", f"{ref}:{path}"], check=True, capture_output=True,
+                          text=True).stdout
+
+
+def files(root):
+    return {path.relative_to(root).as_posix(): path.read_text() for path in root.rglob("*")
+            if path.is_file() and ".git" not in path.relative_to(root).parts}
+
+
+def assert_history_is_whole(root, curation):
+    """Every commit of the branch has each journal line of its base, and the base's ``RATINGS.md``."""
+    base = set(show(root, curation.base, "journal.jsonl").splitlines())
+    commits = subprocess.run(["git", "-C", str(root), "rev-list", f"{curation.base}..{curation.branch}"], check=True,
+                             capture_output=True, text=True).stdout.split()
+    assert commits
+    for sha in commits:
+        assert base <= set(show(root, sha, "journal.jsonl").splitlines())
+        assert show(root, sha, "RATINGS.md") == show(root, curation.base, "RATINGS.md")
+
+
+def test_a_curator_finds_a_dropped_rating_in_no_file_and_the_branch_keeps_it(decayed):
+    workspace, reflection, rating = decayed
+    seen = {}
+
+    def script(root, tool):
+        seen.update(files(root))
+        edit(root, "max 3", "max 2")
+        assert not tool("commit_change", message="Lower the limit")["error"]
+        assert files(root)["journal.jsonl"] == seen["journal.jsonl"] and not (root / "RATINGS.md").exists()
+        assert not tool("finish", summary="Lowered the limit.")["error"]
+
+    curation = Curator(runtime=ScriptedCurator(script)).curate("Fix it.", [], workspace, scales=[decaying])
+    text = "\n".join(seen.values())
+    assert '"added"' in seen["journal.jsonl"] and "RATINGS.md" not in seen
+    assert not [trace for trace in (rating.id, reflection.id, "harmful", "codex:later") if trace in text]
+
+    root = workspace.workspace
+    (change,) = curation.commits
+    assert change.changed == ("Modified skill:retry#Retry > Limits",)
+    assert_history_is_whole(root, curation)
+    entries, reflections, uses = load_journal_lines(show(root, curation.branch, "journal.jsonl"))
+    assert rating in entries and curation.entries[0] in entries
+    assert [kept.id for kept in reflections] == [reflection.id] and uses == workspace.journal.uses
+
+
+def test_edits_to_the_readable_view_are_undone_to_the_view(decayed):
+    workspace, reflection, rating = decayed
+
+    def script(root, tool):
+        view = (root / "journal.jsonl").read_text()
+
+        def spoil():
+            (root / "journal.jsonl").write_text("")
+            (root / "RATINGS.md").write_text("Mine.\n")
+
+        def assert_viewed():
+            assert (root / "journal.jsonl").read_text() == view and not (root / "RATINGS.md").exists()
+
+        spoil()
+        reply = tool("commit_change", message="Wipe the history")
+        assert reply["error"] and "journal.jsonl, RATINGS.md may not be edited" in reply["text"]
+        assert "no edits" in reply["text"]
+        assert_viewed()
+        (root / "journal.jsonl").unlink()
+        edit(root, "max 3", "max 2")
+        reply = tool("commit_change", message="Lower the limit")
+        assert not reply["error"] and "journal.jsonl may not be edited" in reply["text"]
+        assert_viewed()
+        spoil()
+        assert not tool("finish", summary="Lowered the limit.")["error"]
+        assert_viewed()
+        spoil()  # After finishing, nothing undoes it before the run is recorded.
+
+    curation = Curator(runtime=ScriptedCurator(script)).curate("Fix it.", [], workspace, scales=[decaying])
+    assert len(curation.commits) == 1
+    assert_history_is_whole(workspace.workspace, curation)
+
+
+def test_without_a_decaying_scale_only_use_lines_are_left_out(decayed):
+    workspace, reflection, rating = decayed
+    seen = {}
+
+    def script(root, tool):
+        seen.update(files(root))
+        tool("finish", summary="Nothing to change.")
+
+    curation = Curator(runtime=ScriptedCurator(script)).curate("Fix it.", [reflection], workspace, scales=usefulness)
+    root = workspace.workspace
+    entries, reflections, uses = load_journal_lines(seen["journal.jsonl"])
+    assert rating in entries and [kept.id for kept in reflections] == [reflection.id] and uses == []
+    assert seen["RATINGS.md"] == show(root, curation.base, "RATINGS.md")
+    assert_history_is_whole(root, curation)
+
+
+def test_without_decay_or_use_lines_the_clone_has_the_files_of_its_base(reviewed):
+    workspace, reflection = reviewed
+    released = workspace.release(include_scales=True)
+    seen = {}
+
+    def script(root, tool):
+        seen.update(files(root))
+        (root / "RATINGS.md").write_text("Mine.\n")
+        assert not tool("commit_change", message="Note the ratings")["error"]
+        tool("finish", summary="Noted.")
+
+    curation = Curator(runtime=ScriptedCurator(script)).curate("Fix it.", [reflection], released, scales=[usefulness])
+    assert seen == files(released.workspace)
+    assert show(released.workspace, curation.branch, "RATINGS.md") == "Mine.\n"
+
+
+def test_a_procedural_curator_whose_edit_is_refused_still_has_the_view(decayed):
+    workspace, reflection, rating = decayed
+    seen = []
+
+    def procedure(context):
+        seen.append(files(context.clone))
+        assert apply_edit(context, {"path": "agent.json", "old": '"name"', "new": '"nom"', "reason": "Rename."})
+        seen.append(files(context.clone))
+        return "Nothing to change."
+
+    curation = ProceduralCurator(procedure).curate("Fix it.", [reflection], workspace, scales=[decaying])
+    assert seen[0] == seen[1] and rating.id not in seen[1]["journal.jsonl"] and "RATINGS.md" not in seen[1]
+    assert_history_is_whole(workspace.workspace, curation)
 
 
 def test_a_curator_that_never_finishes_fails(reviewed):

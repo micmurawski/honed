@@ -479,6 +479,11 @@ learning cycle may see, and when its entries are committed:
 | Curation | Yes — history and ratings guide changes | Added / Modified / Moved / Removed entries, with the changed content |
 | Merging | Yes | Every candidate's Rated entries, plus Added / Modified / Moved / Removed entries for the merger's own commits |
 
+A curator reads the journal **without dropped ratings**, the whole reflections
+that contain one, and the recorded uses. This readable view exists only in the
+files of its clone, never in a commit: the resulting branch has the complete
+journal.
+
 Several **candidates** can be developed in parallel, each by its own pipeline
 (reflections, then curation) on a branch from the same base. The **merger**
 combines them into one (see Merging).
@@ -858,6 +863,13 @@ works in its own clone of the workspace at `B`, whose markers give every section
 lineage ID; its prompt lists each section's ratings so far by that ID, so it can
 weigh them against the text it decides to keep, rewrite, or delete. It edits files but runs no commands; it commits and finishes
 through honed's tools (see Curation tools). Codex, Claude, and Pi can curate.
+
+The files of its clone are a **readable view**. `journal.jsonl` lacks the
+ratings dropped on the curation's scales, the whole reflections that contain
+one, and all recorded uses. When a scale decays there is no `RATINGS.md` either,
+because the last release's may show a rating dropped since. An edit to a file of
+the view is discarded and the view restored. The candidate branch keeps the
+complete journal and its `RATINGS.md`.
 
 ### Curation prompt
 

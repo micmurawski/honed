@@ -12,10 +12,11 @@ entries, when there are none) extends the journal; the candidate lands in the wo
 
 from __future__ import annotations
 
+import shutil
 import tempfile
 import uuid
 from abc import abstractmethod
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -24,11 +25,11 @@ from typing import Any
 from honed.reflection import Reflection
 from honed.reflection.mcp import ToolSpec, serve
 from honed.reflection.runtimes import RUNTIMES, ReflectionError, Runtime
-from honed.resources.agent import AgentConfig
+from honed.resources.agent import RATINGS_FILE, AgentConfig
 from honed.resources.changes import detect_changes, frozen_changes
 from honed.resources.files import AgentFiles
 from honed.resources.git import _git, agent_at, branch_name, commit, commit_journal, is_worktree, record_commits
-from honed.resources.journal import Entry, Journal, Kept
+from honed.resources.journal import Entry, Journal, Kept, dump_journal
 from honed.resources.ratings import RatingPolicy, RatingScale, since_last_modification
 from honed.resources.reflection import ReflectionItem
 from honed.resources.targets import STRUCTURED_KINDS, ResourceTarget
@@ -108,24 +109,74 @@ class Curation:
         return agent
 
 
+def readable_files(journal: Journal, scales: Sequence[RatingScale]) -> dict[str, str | None]:
+    """The files an agent's clone shows differently from its commits, as the ``view`` of ``CurationTools``: the journal
+    when ``Journal.readable`` leaves something out; and no ``RATINGS.md`` when a scale decays, since the last
+    release's may show a rating dropped since. Empty when nothing differs."""
+    view: dict[str, str | None] = {}
+    readable = journal.readable(scales)
+    if readable != journal:
+        view[JOURNAL_FILE] = dump_journal(readable.entries, readable.reflections, readable.uses)
+    if any(scale.decays for scale in scales):
+        view[RATINGS_FILE] = None
+    return view
+
+
 class CurationTools:
     """``commit_change`` and ``finish``, acting on the curator's clone. A person amending a workspace uses them too,
-    with ``frozen_allowed``: frozen parts are only kept from curators and mergers."""
+    with ``frozen_allowed``: frozen parts are only kept from curators and mergers.
 
-    def __init__(self, clone: Path, author: str, *, email: str = "curator@honed.local", frozen_allowed: bool = False):
+    ``view`` gives files that the clone shows differently from its commits: the text of each, or ``None`` for one that
+    must be absent. They are written now and kept that way until ``end_view``; git is told to skip them, so every
+    commit has them as its parent does."""
+
+    def __init__(self, clone: Path, author: str, *, email: str = "curator@honed.local", frozen_allowed: bool = False,
+                 view: Mapping[str, str | None] | None = None):
         self.clone, self.author, self.email, self.frozen_allowed = clone, author, email, frozen_allowed
+        self.view = dict(view or {})
         self.commits: list[Commit] = []
         self.summary: str | None = None
+        self._skipped = _git(clone, "ls-files", "--", *self.view).decode().splitlines() if self.view else []
+        if self._skipped:
+            _git(clone, "update-index", "--skip-worktree", "--", *self._skipped)
+        self._restore_view()
+
+    def _restore_view(self) -> list[str]:
+        """Write the viewed files that are not as in the view; returns their paths."""
+        restored = []
+        for path, text in self.view.items():
+            file = self.clone / path
+            if file.is_dir() and not file.is_symlink():
+                shutil.rmtree(file)
+            elif file.is_file() and text is not None and file.read_bytes() == text.encode():
+                continue
+            elif file.exists() or file.is_symlink():
+                file.unlink()
+            elif text is None:
+                continue
+            if text is not None:
+                file.write_bytes(text.encode())
+            restored.append(path)
+        return restored
+
+    def end_view(self) -> None:
+        """Put the committed files back in place of the view, once the agent's work is over."""
+        self._restore_view()
+        if self._skipped:
+            _git(self.clone, "update-index", "--no-skip-worktree", "--", *self._skipped)
+            _git(self.clone, "checkout", "-q", "HEAD", "--", *self._skipped)
+        self.view, self._skipped = {}, []
 
     def _pending(self) -> list[str]:
         status = _git(self.clone, "status", "--porcelain", "-uall").decode()
         return [line[3:].split(" -> ")[-1].strip('"') for line in status.splitlines() if line.strip()]
 
     def _discard_protected(self) -> list[str]:
+        restored = self._restore_view()
         touched = [path for path in self._pending() if path in PROTECTED]
         for path in touched:
             _git(self.clone, "checkout", "-q", "HEAD", "--", path)
-        return touched
+        return restored + touched
 
     def _discard_frozen(self) -> list[str]:
         """Restore the files of frozen resources the edits touched; refuse edits to frozen sections of other files."""
@@ -258,8 +309,9 @@ class BaseCurator(Role):
         """Curate ``agent``'s workspace in response to ``reflections`` (already added to its journal).
 
         With ``scales``, the prompt lists every section with its ratings so far on them (under
-        ``policy``, default ``since_last_modification``). Uncommitted journal entries are committed,
-        so the curator reads the current journal. ``extra`` is stored on every entry.
+        ``policy``, default ``since_last_modification``), and the clone's files show no rating dropped by
+        their decay (``readable_files``). Uncommitted journal entries are committed, so the curator reads
+        the current journal. ``extra`` is stored on every entry.
         """
         root = agent.checked_workspace("curate")
         policy = policy or since_last_modification
@@ -277,12 +329,14 @@ class BaseCurator(Role):
             clone = Path(directory).resolve() / "agent"
             _git(Path(directory), "clone", "-q", "--no-checkout", str(root), str(clone))
             _git(clone, "checkout", "-q", "-b", branch, base)
-            tools = CurationTools(clone, self.author)
+            view = readable_files(journal, [scales] if isinstance(scales, RatingScale) else scales)
+            tools = CurationTools(clone, self.author, view=view)
             context = CurationContext(prompt, agent, reflections, items, clone, tools, outline, agent.frozen)
             summary, record = self.work(context)
             if summary is None:
                 raise CurationError("no_finish", f"The curator ended without calling finish "
                                     f"({len(tools.commits)} commit(s) made)")
+            tools.end_view()
             if record.get("usage"):  # On every entry; the curation's ID tells readers to count it once.
                 stamp["usage"] = record["usage"]
             recorded: list[Entry] = list(record_commits(clone, journal, since=base, **stamp))
