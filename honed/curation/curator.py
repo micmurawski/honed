@@ -12,12 +12,14 @@ entries, when there are none) extends the journal; the candidate lands in the wo
 
 from __future__ import annotations
 
+import copy
+import re
 import shutil
 import tempfile
 import uuid
 from abc import abstractmethod
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -31,7 +33,7 @@ from honed.resources.files import AgentFiles
 from honed.resources.git import _git, agent_at, branch_name, commit, commit_journal, is_worktree, record_commits
 from honed.resources.journal import Entry, Journal, Kept, dump_journal
 from honed.resources.ratings import RatingPolicy, RatingScale, since_last_modification
-from honed.resources.reflection import ReflectionItem
+from honed.resources.reflection import REFERENCE_PATTERN, ReflectionItem
 from honed.resources.targets import STRUCTURED_KINDS, ResourceTarget
 from honed.resources.views import agent_outline
 from honed.resources.workspace import JOURNAL_FILE, MANIFEST, mark_new_targets, read_workspace
@@ -309,9 +311,9 @@ class BaseCurator(Role):
         """Curate ``agent``'s workspace in response to ``reflections`` (already added to its journal).
 
         With ``scales``, the prompt lists every section with its ratings so far on them (under
-        ``policy``, default ``since_last_modification``), and the clone's files show no rating dropped by
-        their decay (``readable_files``). Uncommitted journal entries are committed, so the curator reads
-        the current journal. ``extra`` is stored on every entry.
+        ``policy``, default ``since_last_modification``), and neither the reflections (``shown``) nor the
+        clone's files (``readable_files``) show a rating dropped by their decay. Uncommitted
+        journal entries are committed, so the curator reads the current journal. ``extra`` is stored on every entry.
         """
         root = agent.checked_workspace("curate")
         policy = policy or since_last_modification
@@ -321,7 +323,8 @@ class BaseCurator(Role):
             raise ValueError(f"commit or undo the workspace's pending edits first: {dirty}")
         base = _git(root, "rev-parse", "HEAD").decode().strip()
         journal = Journal.load(root / JOURNAL_FILE)
-        items = _items(reflections, journal)
+        rated_on = [scales] if isinstance(scales, RatingScale) else scales
+        given, items = shown(reflections, _items(reflections, journal), journal, rated_on)
         identifier = "curation_" + uuid.uuid4().hex
         branch = branch_name(root, "curation", identifier.removeprefix("curation_")[:12])
         stamp = {"curation": identifier, **self.stamp(), **extra}
@@ -329,9 +332,8 @@ class BaseCurator(Role):
             clone = Path(directory).resolve() / "agent"
             _git(Path(directory), "clone", "-q", "--no-checkout", str(root), str(clone))
             _git(clone, "checkout", "-q", "-b", branch, base)
-            view = readable_files(journal, [scales] if isinstance(scales, RatingScale) else scales)
-            tools = CurationTools(clone, self.author, view=view)
-            context = CurationContext(prompt, agent, reflections, items, clone, tools, outline, agent.frozen)
+            tools = CurationTools(clone, self.author, view=readable_files(journal, rated_on))
+            context = CurationContext(prompt, agent, given, items, clone, tools, outline, agent.frozen)
             summary, record = self.work(context)
             if summary is None:
                 raise CurationError("no_finish", f"The curator ended without calling finish "
@@ -426,6 +428,81 @@ def _items(reflections: Sequence[Reflection], journal: Journal) -> list[_Item]:
                 raise ValueError(f"{reflection.id} is not in the journal; add it with agent.add_reflection first")
             items.append(_Item(reflection, item, tuple(dict.fromkeys(targets))))
     return items
+
+
+def shown(reflections: Sequence[Reflection], items: Sequence[_Item], journal: Journal,
+          scales: Sequence[RatingScale]) -> tuple[list[Reflection], list[_Item]]:
+    """The reflections and items a curator is given: without the ratings dropped on ``scales``.
+
+    A rating still counted on some of its sections keeps only those; one dropped on all of them is taken out of its
+    reflection's output. A reflection whose ratings are all gone is left out. Items keep their IDs."""
+    dropped = journal.dropped(scales)
+    if not dropped:
+        return list(reflections), list(items)
+    counted = {(entry.item_id, entry.scale, lineage.id) for lineage in journal.lineages() for entry in lineage.entries
+               if entry.kind == "rated" and entry.id not in dropped}
+    left: list[Reflection] = []
+    left_items: list[_Item] = []
+    for reflection in reflections:
+        targets = [(entry.item, tuple(target for target in entry.targets if
+                                      (reflection.item_id(entry.item), entry.item.scale, target[1]) in counted))
+                   for entry in items if entry.reflection is reflection]
+        live = [(item, landed) for item, landed in targets if landed]
+        if targets and not live:
+            continue
+        if len(live) < len(targets):
+            reflection = _without(reflection, [item for item, landed in targets if not landed])
+            live = list(zip(reflection.items, (landed for _, landed in live), strict=True))
+        left.append(reflection)
+        left_items += [_Item(reflection, item, landed) for item, landed in live]
+    return left, left_items
+
+
+def _without(reflection: Reflection, hidden: Sequence[ReflectionItem]) -> Reflection:
+    """``reflection`` without the ``hidden`` ratings. Their object goes too, unless it holds another rating: then
+    only the value goes, and the reference when that other rating is further inside."""
+    output = copy.deepcopy(reflection.output)
+    kept = [item for item in reflection.items if not any(item is other for other in hidden)]
+    # Found before anything is removed, while the items' paths are still positions in the output.
+    found = {item.path: _locate(output, item.path) for item in reflection.items}
+    for path in dict.fromkeys(item.path for item in hidden):
+        holder, held = found[path]
+        beside = any(item.path == path for item in kept)
+        if beside or any(item.path.startswith(f"{path}/") for item in kept):
+            here = [item for item in reflection.items if item.path == path]
+            # The fields that are no metadata: the reference, and the ratings in the order of their items.
+            fields = [key for key, value in held.items() if key not in here[0].metadata and value is not None]
+            reference = next(key for key in fields if re.match(REFERENCE_PATTERN, str(held[key])))
+            fields.remove(reference)
+            for key, item in zip(fields, here, strict=False):
+                if any(item is other for other in hidden):
+                    del held[key]
+            if not beside:
+                del held[reference]
+        elif isinstance(holder, list):
+            holder[:] = [element for element in holder if element is not held]
+        else:
+            for key in [key for key, value in holder.items() if value is held]:
+                del holder[key]
+    # An item's metadata may hold rated objects itself, so it is read again from what is left.
+    items = tuple(replace(item, metadata={key: found[item.path][1][key] for key in item.metadata
+                                          if key in found[item.path][1]}) for item in kept)
+    return replace(reflection, output=output, items=items)
+
+
+def _locate(output: Any, path: str) -> tuple[Any, Any]:
+    """The value at a JSON pointer, and the list or object that holds it (``None`` for the output itself)."""
+    holder: Any = None
+    value = output
+    for part in path.split("/")[1:]:
+        key = part.replace("~1", "/").replace("~0", "~")
+        if isinstance(value, list) and key.isdigit():
+            holder, value = value, value[int(key)]
+        elif isinstance(value, dict) and key in value:
+            holder, value = value, value[key]
+        elif key != "root":  # A Pydantic root model's field, which its JSON does not have.
+            raise ValueError(f"the reflection's output has nothing at {path}")
+    return holder, value
 
 
 def _kept_targets(items: list[_Item], journal: Journal) -> list[ResourceTarget]:

@@ -890,6 +890,14 @@ ratings it answers (`reflection_…#/ratings/2`). The reflections must be in the
 journal (`agent.add_reflection`) so their ratings can be followed to where their
 sections are now.
 
+A rating dropped on every section it landed on is **not shown**, and nothing says
+that one was dropped. Its value is taken out of the output, and its whole object
+with it when that holds no other rating. A rating that still counts on some of
+its sections is shown with only those. The other ratings keep their item IDs. A
+reflection whose ratings are all dropped is left out; one that never had any is
+shown. A reduced weight shows only in the list of ratings so far, as it counts.
+Procedural curators are given the same reflections and items.
+
 ### Curation tools
 
 The two tools honed connects to the curator's run, as for the reflector's
@@ -925,7 +933,8 @@ target's changes can be counted by ID. Knowing `B` is what identifies the
 curation's commits.
 A curation that changes nothing is recorded too, as a **Kept** entry for each
 target its reflections' ratings landed on, with the curator's reason, so "the
-curator looked and kept it" differs from "nobody looked". Every entry carries
+curator looked and kept it" differs from "nobody looked". A target whose ratings
+were all dropped, and so not shown, gets none. Every entry carries
 the curation's ID and the curator's harness and model.
 
 ### In code

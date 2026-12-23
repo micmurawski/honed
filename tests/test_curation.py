@@ -7,13 +7,14 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 
 import pytest
+from pydantic import BaseModel
 
 from honed.curation import CurationError, Curator, ProceduralCurator
 from honed.curation.procedural import apply_edit
 from honed.reflection import Conversation, Reflector, Runtime
 from honed.reflection import runtimes as runtime_module
 from honed.reflection.runtimes import ToolEndpoint
-from honed.resources import AgentConfig, CategoricalScale, Decay, Journal
+from honed.resources import AgentConfig, CategoricalScale, Decay, Journal, NumericScale, Ref
 from honed.resources.git import commit_journal
 from honed.resources.journal import Used, load_journal_lines
 
@@ -347,11 +348,160 @@ def test_a_procedural_curator_whose_edit_is_refused_still_has_the_view(decayed):
         seen.append(files(context.clone))
         assert apply_edit(context, {"path": "agent.json", "old": '"name"', "new": '"nom"', "reason": "Rename."})
         seen.append(files(context.clone))
-        return "Nothing to change."
+        edit(context.clone, "max 3", "max 2")
+        context.tools.commit_change("Lower the limit")
+        return "Lowered the limit."
 
     curation = ProceduralCurator(procedure).curate("Fix it.", [reflection], workspace, scales=[decaying])
     assert seen[0] == seen[1] and rating.id not in seen[1]["journal.jsonl"] and "RATINGS.md" not in seen[1]
     assert_history_is_whole(workspace.workspace, curation)
+
+
+class Judged(BaseModel):
+    ref: Ref
+    usefulness: usefulness.field()
+    sure: NumericScale("sure", minimum=0, maximum=1).field() | None = None
+    why: str
+
+
+class Review(BaseModel):
+    analysis: str
+    ratings: list[Judged]
+
+
+LIMITS, STYLE = "skills/retry/SKILL.md#L17", "rules/style.md#L3"
+
+
+def judged(ref, usefulness, why, **fields):
+    return {"ref": ref, "usefulness": usefulness, "why": why, **fields}
+
+
+def review(workspace, output, schema=Review):
+    reflection = Reflector(runtime=Scripted([output])).reflect("Review.", workspace, schema)
+    workspace.add_reflection(reflection)
+    return reflection
+
+
+def use(workspace, *sections):
+    """Record a later session that used ``sections``; returns the workspace as it is then."""
+    ids = {target.section: identifier for target, identifier in workspace.journal.ids().items()}
+    Journal.append(workspace.workspace / "journal.jsonl", [
+        Used(session="codex:later", revision=None, uses={ids[section]: ["read"] for section in sections},
+             ended_at=datetime(2100, 1, 1, tzinfo=UTC))])
+    commit_journal(workspace.workspace, "Record uses")
+    return AgentConfig.from_workspace(workspace.workspace)
+
+
+def curate_unchanged(workspace, reflections, scale):
+    """The prompt of a curator that changes nothing, and its curation."""
+    runtime = ScriptedCurator(lambda root, tool: tool("finish", summary="Nothing to change."))
+    curation = Curator(runtime=runtime).curate("Fix it.", reflections, workspace, scales=scale)
+    return runtime.sent[0], curation
+
+
+def reflections_in(prompt):
+    return prompt.split("## Reflections\n")[1].split("## The configuration\n")[0]
+
+
+def test_the_prompt_shows_a_reflection_without_its_dropped_ratings(agent, tmp_path):
+    workspace = agent.init_workspace(tmp_path / "ws")
+    mixed = review(workspace, {"analysis": "It retried forever.", "ratings": [
+        judged(LIMITS, "harmful", "The limit looped."), judged(STYLE, "helpful", "Plain text.")]})
+    gone = review(workspace, {"analysis": "It ran again.", "ratings": [judged(LIMITS, "harmful", "Still looping.")]})
+    unrated = review(workspace, {"analysis": "Nothing to rate.", "ratings": []})
+    workspace = use(workspace, "Retry > Limits")
+
+    prompt, curation = curate_unchanged(workspace, [mixed, gone, unrated], [decaying])
+    style = {target.section: i for target, i in workspace.journal.ids().items()}["Style"]
+    shown = reflections_in(prompt)
+    assert "It retried forever." in shown and "Nothing to rate." in shown
+    assert f"- `{mixed.id}#/ratings/1` usefulness **helpful** (`{STYLE}`): {style} rule:style.md#Style" in shown
+    assert f"| `{STYLE}` | helpful | — | Plain text. |" in shown
+    for trace in ("harmful", LIMITS, "looped", "looping", f"{mixed.id}#/ratings/0", gone.id, "It ran again."):
+        assert trace not in shown
+    assert "harmful: 1" not in prompt and "dropped" not in prompt
+    assert [entry.target.section for entry in curation.entries] == ["Style"]  # Kept: only what was shown.
+
+
+def test_a_rating_dropped_on_some_of_its_sections_is_shown_with_the_others(agent, tmp_path):
+    workspace = agent.init_workspace(tmp_path / "ws")
+    both = review(workspace, {"analysis": "It retried forever.", "ratings": [
+        judged("skills/retry/SKILL.md#L13-L17", "harmful", "Both misled it.")]})
+    workspace = use(workspace, "Retry > Limits")
+    prompt, curation = curate_unchanged(workspace, [both], decaying)
+    examples = {target.section: i for target, i in workspace.journal.ids().items()}["Retry > Examples"]
+    assert (f"- `{both.id}#/ratings/0` usefulness **harmful** (`skills/retry/SKILL.md#L13-L17`): "
+            f"{examples} skill:retry#Retry > Examples\n") in prompt
+    assert [entry.target.section for entry in curation.entries] == ["Retry > Examples"]
+
+
+def test_an_object_with_another_rating_loses_only_the_dropped_value(agent, tmp_path):
+    workspace = agent.init_workspace(tmp_path / "ws")
+    reflection = review(workspace, {"analysis": "It retried forever.", "ratings": [
+        judged(STYLE, "helpful", "Plain text."), judged(LIMITS, "harmful", "The limit looped.", sure=0.5)]})
+    prompt, _ = curate_unchanged(use(workspace, "Retry > Limits"), [reflection], decaying)
+    shown = reflections_in(prompt)
+    assert "harmful" not in shown and "The limit looped." in shown
+    assert f"- `{reflection.id}#/ratings/1` sure **0.5** (`{LIMITS}`)" in shown
+
+
+class Outer(BaseModel):
+    ref: Ref
+    usefulness: usefulness.field()
+    analysis: str
+    main: Judged
+    others: list[Judged]
+
+
+@pytest.mark.parametrize("used", ["Style", "Retry > Limits"])
+def test_a_dropped_rating_leaves_the_ratings_inside_and_around_its_object(agent, tmp_path, used):
+    workspace = agent.init_workspace(tmp_path / "ws")
+    limits, style = judged(LIMITS, "harmful", "The limit looped."), judged(STYLE, "harmful", "Too plain.")
+    reflection = review(workspace, {"ref": STYLE, "usefulness": "harmful", "analysis": "It retried forever.",
+                                    "main": limits, "others": [style, limits]}, Outer)
+    contexts = []
+
+    def procedure(context):
+        contexts.append(context)
+        return "Nothing to change."
+
+    ProceduralCurator(procedure).curate("Fix it.", [reflection], use(workspace, used), scales=[decaying])
+    (given,), items = contexts[0].reflections, contexts[0].items
+    limits, style = {**limits, "sure": None}, {**style, "sure": None}
+    if used == "Style":
+        assert given.output == {"analysis": "It retried forever.", "main": limits, "others": [limits]}
+        assert [entry.item.path for entry in items] == ["/main", "/others/1"]
+    else:
+        assert given.output == {"ref": STYLE, "usefulness": "harmful", "analysis": "It retried forever.",
+                                "others": [style]}
+        assert [entry.item.path for entry in items] == ["/others/0", ""]
+        assert items[1].item.metadata == {"analysis": "It retried forever.", "others": [style]}
+    assert [entry.item for entry in items] == list(given) and all(entry.reflection is given for entry in items)
+    assert reflection.output["main"] == limits  # The caller's reflection is as it was.
+
+
+def test_a_reduced_weight_is_counted_in_the_ratings_list_without_a_note(reviewed):
+    workspace, reflection = reviewed
+    before, _ = curate_unchanged(workspace, [reflection], usefulness)
+    halved = CategoricalScale("usefulness", ["harmful", "neutral", "helpful"], decay={"harmful": Decay(half_life=1)})
+    prompt, curation = curate_unchanged(use(workspace, "Retry > Limits"), [reflection], halved)
+    assert "(harmful: 0.5, neutral: 0, helpful: 0)" in prompt
+    assert reflections_in(prompt) == reflections_in(before)
+    assert [entry.target.section for entry in curation.entries] == ["Retry > Limits"]
+
+
+def test_without_a_decaying_scale_uses_change_nothing_in_the_prompt(reviewed):
+    workspace, reflection = reviewed
+    prompts = []
+
+    def procedure(context):
+        prompts.append(context.message().replace(str(context.clone), "CLONE"))
+        assert context.reflections[0] is reflection
+        return "Nothing to change."
+
+    for current in (workspace, use(workspace, "Retry > Limits")):
+        ProceduralCurator(procedure).curate("Fix it.", [reflection], current, scales=[usefulness])
+    assert prompts[0] == prompts[1] and "**harmful**" in prompts[0]
 
 
 def test_a_curator_that_never_finishes_fails(reviewed):
