@@ -300,6 +300,36 @@ is still counted, so "three reflections called this section `outdated`" is a
 summary like any other. A label scale may normalise values (e.g. lowercase,
 trimmed) so that the same label is not counted under two spellings.
 
+A scale may also declare how its ratings decay (see Decay). Reflectors never see
+that: a scale's JSON Schema is the same with and without it.
+
+### Decay
+
+**Decay** is a rule, declared on a rating scale, that gives a rating's weight
+from the number of uses of its section since. A categorical or label scale takes
+one rule per label, and labels without a rule never decay; a numeric scale takes
+one rule for all its values. `honed` declares none by itself.
+
+```python
+CategoricalScale("usefulness", ["harmful", "neutral", "helpful"], ordered=True,
+                 decay={"harmful": Decay(after=3), "helpful": Decay(half_life=10, signals={"skill", "read"})})
+NumericScale("quality", decay=Decay(lambda uses: 1 / (1 + uses)))
+```
+
+| Rule | Weight after a number of uses |
+| --- | --- |
+| `Decay(after=N)` | 1 below N uses, 0 from N on |
+| `Decay(half_life=H)` | 0.5 ** (uses / H) |
+| `Decay(function)` | what the function returns for the number of uses: finite, 0 or more |
+
+A use has signals, the names of what saw it, such as `read`. `signals` names
+those a rule counts; without it, every signal counts except `context`, which only
+says that a context document was loaded.
+
+A **dropped rating** is one whose decay weight is 0. A **decaying scale** is a
+scale with at least one decay rule. A scale only declares its rules, and does not
+count uses itself.
+
 ### Hierarchy
 
 Sections nest by heading level, so a resource holds its sections and a section
