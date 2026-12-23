@@ -6,18 +6,19 @@ from pathlib import Path
 import click
 
 from honed.evolve.cli import evolve, reflect, setup_command, skills
-from honed.logo import WIDTH, render
+from honed.logo import render
 from honed.sessions.cli import sessions
 from honed.utils import AliasedGroup
 
 
 class MainGroup(AliasedGroup):
-    """The top-level group: its help opens with the dragon mark, when the terminal is wide enough."""
+    """The top-level group: its help opens with the thersi lockup, sized to the terminal."""
 
     def format_help(self, ctx: click.Context, formatter: click.HelpFormatter) -> None:
         # click never reports a help width under 50, so ask the terminal itself.
-        if shutil.get_terminal_size().columns >= WIDTH + 2:
-            formatter.write(render() + "\n\n")
+        lockup = render(shutil.get_terminal_size().columns)
+        if lockup:
+            formatter.write(lockup + "\n\n")
         super().format_help(ctx, formatter)
 
 
