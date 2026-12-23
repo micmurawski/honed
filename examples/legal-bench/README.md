@@ -93,7 +93,7 @@ fit, and from those reflections honed makes the configuration's next version, wh
 graded. Give it a folder for the experiment, outside this repository, and the model to use:
 
 ```sh
-bash examples/legal-bench/learn.sh /tmp/legal-experiment --model claude-sonnet-5 --tasks 3
+bash examples/legal-bench/learn.sh /tmp/legal-experiment --model claude-sonnet-5-6 --tasks 3
 ```
 
 It needs Docker, the image above (`HONED_BENCHMARK_IMAGE`, default `honed-legal`), the credentials file above
