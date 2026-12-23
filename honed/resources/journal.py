@@ -45,6 +45,10 @@ def _now() -> datetime:
     return datetime.now(UTC)
 
 
+def _utc(value: datetime) -> datetime:
+    return value.astimezone(UTC) if value.tzinfo else value.replace(tzinfo=UTC)
+
+
 class _Entry(BaseModel):
     """Common fields. ``extra`` holds whatever the caller passed as keyword arguments
     (e.g. who caused the entry, or the session a rating came from); it must be JSON."""
@@ -199,8 +203,8 @@ class Used(BaseModel):
 
     @field_validator("ended_at")
     @classmethod
-    def _utc(cls, value: datetime) -> datetime:
-        return value.astimezone(UTC) if value.tzinfo else value.replace(tzinfo=UTC)
+    def _ended_at_utc(cls, value: datetime) -> datetime:
+        return _utc(value)
 
     @field_validator("uses")
     @classmethod
@@ -212,6 +216,14 @@ def _in_order(lines: Iterable[Used]) -> list[Used]:
     """The distinct lines by end. Their text breaks ties, so the order never depends on the file's."""
     distinct = {line.model_dump_json(): line for line in lines}
     return [line for _, line in sorted(distinct.items(), key=lambda item: (item[1].ended_at, item[0]))]
+
+
+@dataclass(frozen=True)
+class Decayed:
+    """What a rating weighs by its scale's decay, and the number of uses of its section since that it follows from."""
+
+    uses: int
+    weight: float
 
 
 @dataclass(frozen=True)
@@ -476,15 +488,45 @@ class Journal(BaseModel):
     def ratings(self, scale: str | None = None) -> list[Rated]:
         return [entry for entry in self.entries if entry.kind == "rated" and scale in {None, entry.scale}]
 
+    def decayed(self, scale: RatingScale) -> dict[str, Decayed]:
+        """The uses since and the weight of each rating on ``scale`` that has a decay rule, by entry ID.
+
+        A session counts when it ended after the judged one and used the rating's section by a signal of the rule.
+        """
+        result: dict[str, Decayed] = {}
+        if not scale.decays:
+            return result
+        current = self.current_uses()
+        for lineage in self.lineages():
+            lines = [line for line in current.values() if lineage.id in line.uses]
+            for entry in lineage.entries:
+                if entry.kind != "rated" or entry.scale != scale.name or (rule := scale.decay_of(entry.value)) is None:
+                    continue
+                reflection = self.reflection(entry.extra.get("reflection", ""))
+                judged = current.get(reflection.session) if reflection and reflection.session else None
+                since = judged.ended_at if judged else _utc(entry.at)  # Its own end is not after it: never counted.
+                uses = sum(line.ended_at > since and rule.counts(line.uses[lineage.id]) for line in lines)
+                result[entry.id] = Decayed(uses, rule.weight(uses))
+        return result
+
+    def dropped(self, scales: Iterable[RatingScale]) -> set[str]:
+        """The IDs of the ratings whose decay weight on one of ``scales`` is 0, whatever the policy."""
+        return {identifier for scale in scales for identifier, decayed in self.decayed(scale).items()
+                if decayed.weight == 0}
+
     def summaries(self, scale: RatingScale, policy: RatingPolicy = count_all) -> dict[ResourceTarget, Summary]:
-        """Summary per live target for ``scale``; targets with no counted ratings have none."""
+        """Summary per live target for ``scale``; targets with no counted ratings have none.
+
+        The weight ``policy`` gives a rating is multiplied by its decay weight; a dropped rating is left out."""
         result = {}
+        decay = {identifier: decayed.weight for identifier, decayed in self.decayed(scale).items()}
         live = {lineage.target: lineage for lineage in self.lineages() if not lineage.removed}
         # Enclosing sections may hold no entries themselves, yet a roll-up policy gives them a summary.
         for ancestor in {a for target in live for a in target.ancestors()} - live.keys():
             live[ancestor] = Lineage(ancestor, (), removed=False, id=ancestor.id)
         for lineage in live.values():
-            weighted = ((rated.value, weight) for rated, weight in policy(lineage, self) if rated.scale == scale.name)
+            weighted = ((rated.value, weight * decay.get(rated.id, 1.0)) for rated, weight in policy(lineage, self)
+                        if rated.scale == scale.name and decay.get(rated.id) != 0)
             summary = scale.summarize(weighted)
             if summary is not None:
                 result[lineage.target] = summary

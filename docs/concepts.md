@@ -353,9 +353,19 @@ which differs from a summary of zero counts.
 
 The journal keeps every rating; which of them a summary counts is decided by a
 **rating policy** chosen by the operator of a pipeline, not by the AgentConfig.
-Examples: count all ratings, drop ratings given before the target's last
-modification, or decay older ratings. Policies only read the journal, so
-switching policy never loses history.
+Examples: count all ratings, or drop ratings given before the target's last
+modification. Policies only read the journal, so switching policy never loses
+history.
+
+The policy gives each rating it counts a weight, and the scale's decay
+multiplies it. The number of **uses since a rating** comes from the recorded
+uses: a session counts when it used the rating's section, by a signal of the
+rule, and ended after the session the rating's reflection judged. When that
+session's end is not recorded, the rating's own time stands in. A dropped rating
+is left out, so a section whose counted ratings are all dropped has no summary.
+Weights are computed when read and never stored: `journal.decayed(scale)` gives
+each rating's uses and weight, and `journal.dropped(scales)` the dropped ratings,
+whatever the policy.
 
 A scale also defines how a summary renders next to a target (for example the
 heading suffix `(harmful: 1, neutral: 0, helpful: 3)`). Rendering is a
