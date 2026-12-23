@@ -680,6 +680,22 @@ A **use finder** runs a list of detectors, extends each use to the sections
 inside, and combines the signals. The list can leave out built-in detectors and
 hold custom ones, but every name in it must be different and not blank.
 
+### Uses of a project's sessions
+
+The uses of a project are found in its indexed Claude Code sessions: those run
+in the project or below it that did not run `honed evolve`. A subagent's calls
+count as its session's; the turns of an in-session reflection do not. Each
+session is matched with the configuration version it used, whatever is
+installed now:
+
+1. the revision its latest reflection judged, when the workspace holds it;
+2. else the release that was current when the session started, or the
+   workspace's first commit before the first release.
+
+A session that started before the workspace's first commit is skipped, and so
+is one whose version is unknown. A session that used nothing is kept, with no
+uses.
+
 ### In code
 
 | Concept | `honed` |
@@ -692,6 +708,7 @@ hold custom ones, but every name in it must be different and not blank.
 | Records the index stores | `sessions.SessionMetadata`, `Run`, `Event`, `SourceConfig`, `IndexHit` |
 | Behavioral patterns | `sessions.scanner` |
 | Use; detector; what a detector is given | `sessions.Use`; `sessions.Detector`, `SkillDetector`, `ReadDetector`; `sessions.Activity`, `Call` |
+| Uses of a project's sessions | `sessions.find_uses`, `sessions.SessionUses` |
 | Recorded path → target | `sessions.uses.installed_target(path, cwd, project=…, harness=…, agent=…)` |
 | Use finder | `sessions.UseFinder(detectors=…).find(activity)` → lineage ID or target → signals |
 | Export to a harness format | `session.export(format)`, `sessions.export_events` (`sessions.export`) |
