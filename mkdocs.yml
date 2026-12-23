@@ -62,3 +62,4 @@ nav:
       - "Design: sandboxes and the Verifier": development/sandbox-and-verifier.md
       - "Design: benchmarks in the repository": development/benchmarks.md
       - "Design: proving adaptation from experience": development/adaptation-benchmark.md
+      - "Design: rating measures and decay": development/rating-measures-and-decay.md
