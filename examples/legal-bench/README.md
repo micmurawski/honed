@@ -12,6 +12,8 @@ better by a margin.
   See `NOTICE.md` for both licences.
 - `Dockerfile`: the sandbox the agent and its grader run in. See [Build the image](#build-the-image).
 - `learn.sh`: the agent learns on the job, without a score. See [Learn](#learn).
+- `test.sh`: the first and the last version run the same held-out tasks. See [Test](#test).
+- `needs.sh`: the checks `learn.sh` and `test.sh` start with.
 - `run.sh`: setup, a few rounds with the benchmark recipe (`honed/evolve/recipes/benchmark.py`), and the test report.
 
 ## Build the image
@@ -79,6 +81,35 @@ finish learning with the image and the honed version you started with.
 Exit status 0 means that learning is finished. The command then prints honed's own measure: how many ratings in the
 reflections were helpful and how many harmful, for each episode and each version. This is not LAB's score. Run again,
 it prints the same and changes nothing.
+
+## Test
+
+`test.sh` compares what the agent started with and what it learned: the first and the last version each run the same
+held-out tasks once, without the reflect skill and without learning. The runs are kept in the experiment's folder, in
+`tests/`, and are not graded. Give it the folder of an experiment whose learning is finished, and try a sample first:
+
+```sh
+bash examples/legal-bench/test.sh /tmp/legal-experiment --sample 3
+```
+
+It needs what `learn.sh` needs, and lists whatever is missing. The model and the time limit are the experiment's.
+
+| Option | Meaning | Default |
+| --- | --- | --- |
+| `--sample N` | Run only N tasks, the same ones for both versions; a larger sample contains a smaller one | all 100 tasks |
+| `--parallel N` | How many runs are made at once | 4 |
+
+It costs two agent sessions per task, one for each version: 200 sessions for the whole test, 6 for `--sample 3`. A run
+that fails is tried again, at most twice, and each try costs one more. One that reaches its time limit is a result,
+and is not tried again. The command prints how many new runs it will make before it starts.
+
+**To resume,** run the same command again. Finished runs are kept, and only the missing ones are made. So a larger
+sample, or the whole test after a sample, also costs only the runs it adds. A usage limit, or a run that failed three
+times, stops the test: no other run starts, and those under way are finished and kept. A rebuilt image is refused: test
+with the image you learned with.
+
+Exit status 0 means that every run of the set you asked for is finished. Run again, the command says so and makes none.
+It is refused before learning is finished, and when the last version has the first one's content, as nothing was learned.
 
 ## Run it
 

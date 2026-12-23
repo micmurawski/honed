@@ -1,8 +1,10 @@
-"""What the example's scripts call: ``python -m honed.experiment learn``."""
+"""What the example's scripts call: ``python -m honed.experiment learn`` and ``test``."""
 
 from __future__ import annotations
 
 import shlex
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import click
@@ -15,11 +17,25 @@ from .learn import _sandbox, default_runtime, learn, learned
 from .measure import measure
 from .project import STARTING
 from .settings import ExperimentError, Settings, open_experiment, stored_settings
+from .testing import run_tests
 
 
 @click.group(context_settings={"help_option_names": ["-h", "--help"]})
 def main() -> None:
-    """Run an experiment: a configuration learns on a benchmark's tasks."""
+    """Run an experiment: a configuration learns on a benchmark's tasks, then its first and last version are tested."""
+
+
+@contextmanager
+def _failures_told(step: str) -> Iterator[None]:
+    """End the command with what failed in ``step``, and how to go on."""
+    try:
+        yield
+    except ExperimentError as error:  # It says itself what to do next.
+        raise click.ClickException(f"{step}: {error}") from error
+    except (RuntimeError, OSError, ValueError, LimitReached) as error:
+        raise click.ClickException(f"{step}: {error}. The same command continues") from error
+    except KeyboardInterrupt:
+        raise click.ClickException(f"{step}: interrupted. The same command continues") from None
 
 
 def _check_honed(runtime: Runtime, example: Path, started: Settings | None) -> None:
@@ -55,7 +71,7 @@ def learn_command(folder: Path, example: Path, model: str | None, tasks: int | N
     shows the result of one that is finished. An option left out keeps its value from the first start."""
     given = {"model": model, "tasks": tasks, "evolve_every": evolve_every, "seed": seed, "seed_config": seed_config,
              "timeout": timeout, "arm": arm}
-    try:
+    with _failures_told(f"learning in {folder}"):
         runtime = default_runtime(folder, model=model, timeout=timeout)
         started = stored_settings(folder)
         if started is None:  # Before the experiment is made: it keeps the image it starts with.
@@ -70,12 +86,19 @@ def learn_command(folder: Path, example: Path, model: str | None, tasks: int | N
         learn(folder, example=example, runtime=runtime, echo=click.echo)
         with open_experiment(folder, example=example, runtime=runtime) as experiment:
             click.echo(f"\nhoned's own measure (not the benchmark's score):\n\n{measure(experiment)}")
-    except ExperimentError as error:  # It says itself what to do next.
-        raise click.ClickException(f"learning in {folder}: {error}") from error
-    except (RuntimeError, OSError, ValueError, LimitReached) as error:
-        raise click.ClickException(f"learning in {folder}: {error}. The same command continues") from error
-    except KeyboardInterrupt:
-        raise click.ClickException(f"learning in {folder}: interrupted. The same command continues") from None
+
+
+@main.command("test")
+@click.argument("folder", type=click.Path(file_okay=False, path_type=Path))
+@click.option("--example", required=True, type=click.Path(exists=True, file_okay=False, path_type=Path),
+              help="The example's folder, the one the experiment learned with.")
+@click.option("--sample", type=int, help="Run only the first N tasks of the drawn order (default: all of them).")
+@click.option("--parallel", type=int, default=4, show_default=True, help="How many runs are made at once.")
+def test_command(folder: Path, example: Path, sample: int | None, parallel: int) -> None:
+    """Run the held-out tasks with the first and the last version of the experiment in FOLDER, whose learning is
+    finished. The same command continues a test that stopped: it makes only the missing runs."""
+    with _failures_told(f"testing in {folder}"):
+        run_tests(folder, example=example, sample=sample, parallel=parallel, echo=click.echo)
 
 
 if __name__ == "__main__":
