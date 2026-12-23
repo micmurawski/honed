@@ -514,6 +514,14 @@ class Journal(BaseModel):
         return {identifier for scale in scales for identifier, decayed in self.decayed(scale).items()
                 if decayed.weight == 0}
 
+    def readable(self, scales: Iterable[RatingScale] = ()) -> Journal:
+        """What an agent working on the configuration may read: the journal without the ratings dropped on
+        ``scales``, the whole reflections that contain one, and what sessions used."""
+        dropped = self.dropped(scales)
+        hidden = {rating.extra.get("reflection") for rating in self.ratings() if rating.id in dropped}
+        return Journal(entries=[entry for entry in self.entries if entry.id not in dropped],
+                       reflections=[reflection for reflection in self.reflections if reflection.id not in hidden])
+
     def summaries(self, scale: RatingScale, policy: RatingPolicy = count_all) -> dict[ResourceTarget, Summary]:
         """Summary per live target for ``scale``; targets with no counted ratings have none.
 
