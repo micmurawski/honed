@@ -11,14 +11,18 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
-from honed.resources.agent import AgentConfig
+from honed.resources.agent import SKILL_FILE, AgentConfig
+from honed.resources.harness import HARNESSES
 from honed.resources.targets import ResourceTarget
 from honed.sessions.models import Event
 from honed.sessions.scanner import SkillUsage
+from honed.sessions.scanner.skills import _absolute, _arguments, _normalize, _resolve
 
 # How Claude Code records a typed command. Only at the start of a message: further in, it is quoted text.
 _TYPED_COMMAND = re.compile(
     r"\s*(?:<command-message>[^<]*</command-message>\s*)?<command-name>\s*/([^<]+?)\s*</command-name>")
+# The home folder, variables, substitutions and globs: what they stood for is not recorded.
+_NOT_LITERAL = re.compile(r"[~$`*?\[]")
 
 
 @dataclass(frozen=True)
@@ -86,11 +90,59 @@ class SkillDetector:
                 yield Use(ResourceTarget(kind="skill", name=typed[1]))
 
 
+class ReadDetector:
+    """Files of the configuration read whole with Claude Code's ``Read`` tool; a read of some lines is missed."""
+
+    name = "read"
+
+    def find(self, activity: Activity) -> Iterable[Use]:
+        for call in activity.calls:
+            if call.event.tool_name != "Read" or call.failed:
+                continue
+            arguments = _arguments(call.event)
+            path = arguments.get("file_path")
+            if not isinstance(path, str) or any(arguments.get(key) is not None for key in ("offset", "limit")):
+                continue
+            target = activity.resolve(path, call.cwd)
+            if target is not None:
+                yield Use(target)
+
+
+def installed_target(path: str, cwd: str | None, *, project: Path, harness: str,
+                     agent: AgentConfig | None) -> ResourceTarget | None:
+    """The target of ``agent`` that ``harness`` has installed in ``project`` at a recorded path, relative to ``cwd``.
+
+    None for a path outside the harness's skills folder that is not one of its context documents, and for one that is
+    not literal. The file system is not consulted.
+    """
+    layout = HARNESSES.get(harness)
+    root = _normalize(str(project)) + "/"
+    # The project's own folder may have such characters in its name.
+    if agent is None or layout is None or _NOT_LITERAL.search(path.removeprefix(root)):
+        return None
+    resolved = _resolve(path, cwd)
+    if not _absolute(resolved) or not resolved.startswith(root):
+        return None
+    installed = resolved.removeprefix(root)
+    if installed in layout.context_files and installed in agent.context:
+        return ResourceTarget(kind="context", name=installed)
+    skills = layout.location("skills") + "/"
+    if not installed.startswith(skills):
+        return None
+    name, _, file = installed.removeprefix(skills).partition("/")
+    if name not in agent.skills:
+        return None
+    if file == SKILL_FILE:
+        return ResourceTarget(kind="skill", name=name)
+    return ResourceTarget(kind="skill_file", name=f"{name}/{file}") if file in agent.skills[name].files else None
+
+
 class UseFinder:
     """Runs detectors over a session's activity and combines their signals; by default, the built-in detectors."""
 
     def __init__(self, detectors: Iterable[Detector] | None = None):
-        self.detectors: tuple[Detector, ...] = (SkillDetector(),) if detectors is None else tuple(detectors)
+        self.detectors: tuple[Detector, ...] = (
+            (SkillDetector(), ReadDetector()) if detectors is None else tuple(detectors))
         names: set[str] = set()
         for detector in self.detectors:
             if not detector.name.strip():

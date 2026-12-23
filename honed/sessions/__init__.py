@@ -36,7 +36,7 @@ from .session import EventSequence, Results, SearchHit, Session, SessionView, Tr
 from .sessions import Sessions, default_index, detect_harness
 from .threads import AgentThread, Thread, ThreadFamily, ThreadMatch
 from .trajectories import split_trajectories
-from .uses import Activity, Call, Detector, SkillDetector, Use, UseFinder
+from .uses import Activity, Call, Detector, ReadDetector, SkillDetector, Use, UseFinder
 
 __all__ = [
     "FORMATS",
@@ -51,6 +51,7 @@ __all__ = [
     "Export",
     "IndexHit",
     "InstalledSession",
+    "ReadDetector",
     "Results",
     "Run",
     "RunTrace",
