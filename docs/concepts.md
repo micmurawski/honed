@@ -641,6 +641,33 @@ The agent environment that records sessions and runs an AgentConfig: `claude`,
 them; installation supports `claude`, `codex`, `antigravity`, and `pi`. A
 harness's **layout** is where installed configuration goes in a project.
 
+### Use
+
+A **use** says that a session used a resource target of the configuration it ran
+with. It is read from the recorded activity, without a model. A use of a target
+is a use of every section inside it. A use of a skill covers its `SKILL.md`, not
+the skill's other files. What cannot be worked out from the recording is missed,
+never guessed.
+
+### Signal
+
+What showed a use, by name. One target can have several signals in one session.
+The built-in signal, found in Claude Code sessions:
+
+| Signal | Sees | Counts as a use of |
+| --- | --- | --- |
+| `skill` | The harness's skill tool, unless the call failed, or a user typing `/<name>`, when `<name>` is a skill of the configuration | The skill's `SKILL.md` and every section in it |
+
+### Detector
+
+What finds the uses of one signal; its name is the signal. A detector is given a
+session's **activity** and returns the uses it saw. The activity holds the
+events, the tool calls with their results, the harness, the project folder and
+the configuration used, if known. A detector reads no files and calls no model.
+A **use finder** runs a list of detectors, extends each use to the sections
+inside, and combines the signals. The list can leave out built-in detectors and
+hold custom ones, but every name in it must be different and not blank.
+
 ### In code
 
 | Concept | `honed` |
@@ -652,6 +679,8 @@ harness's **layout** is where installed configuration goes in a project.
 | Session index | `sessions.SessionIndex` |
 | Records the index stores | `sessions.SessionMetadata`, `Run`, `Event`, `SourceConfig`, `IndexHit` |
 | Behavioral patterns | `sessions.scanner` |
+| Use; detector; what a detector is given | `sessions.Use`; `sessions.Detector`, `SkillDetector`; `sessions.Activity`, `Call` |
+| Use finder | `sessions.UseFinder(detectors=…).find(activity)` → lineage ID or target → signals |
 | Export to a harness format | `session.export(format)`, `sessions.export_events` (`sessions.export`) |
 | Session installation | `session.install(harness)`, `Sessions.install_all`, `honed s install` |
 | Harness names; installation layout | `harnesses.Harness`; `resources.HarnessLayout` |
