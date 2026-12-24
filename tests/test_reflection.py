@@ -308,7 +308,7 @@ def test_cli_runtimes_connect_only_the_submit_tool(commands, tmp_path):
     assert json.loads(claude[claude.index("--mcp-config") + 1]) == {
         "mcpServers": {"honed": {"type": "http", "url": TOOL.url}}
     }
-    assert claude[claude.index("--allowedTools") + 1] == "mcp__honed__submit_reflection"
+    assert claude[claude.index("--allowedTools") + 1] == "Read,Grep,Glob,mcp__honed__submit_reflection"
     assert claude[claude.index("--tools") + 1] == "Read,Grep,Glob"
     assert pi[pi.index("--tools") + 1] == "read,grep,find,ls,mcp__honed__submit_reflection"
 

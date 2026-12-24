@@ -44,6 +44,19 @@ def test_self_evolve_installs_the_reflect_skill(project):
 
 
 
+def test_the_reflect_skill_lets_the_agent_decide_when():
+    from honed.evolve.setup import REFLECT_HARNESSES, reflect_skill
+
+    for harness in REFLECT_HARNESSES:
+        skill = reflect_skill(harness)
+        assert len(skill.description) <= 1024  # The Agent Skills limit: a longer one may not load.
+        # The description is all an agent sees before it opens the skill, so every trigger is in it.
+        for trigger in ("do not wait to be asked", "mistake", "learn or notice", "work is finished", "compacted",
+                        "non-interactive run", "before your final answer", "/reflect"):
+            assert trigger in skill.description, trigger
+        assert "leave that line out of your final answer" in " ".join(skill.instructions.split())
+
+
 @pytest.mark.parametrize("harness", ["codex", "pi", "opencode"])
 def test_self_evolve_installs_the_reflect_skill_for_every_harness(agent, tmp_path, harness):
     from honed.resources.harness import get_harness

@@ -13,6 +13,8 @@ call the real MCP tools. Live checks are the cookbook scripts.
 
 - [Concepts](../concepts.md) (`docs/concepts.md`) defines every concept — AgentConfig, journal, markers,
   reflection, curation, merging — and is updated together with the code.
+- Design notes: [sandboxes and the Verifier](sandbox-and-verifier.md) and
+  [benchmarks in the repository](benchmarks.md) say what was built, what was not, and why.
 
 ## Layout
 
@@ -21,8 +23,12 @@ call the real MCP tools. Live checks are the cookbook scripts.
 | `honed.resources` | AgentConfig, resources, workspace, journal, ratings, markers, git, installation |
 | `honed.sessions` | Transcript indexing and selection; `analysis/` contains graph and pattern views, `scanner/` behavioural matching, and `export/` harness conversions |
 | `honed.reflection` | Reflector, harness runtimes, the MCP tool server, Markdown rendering |
-| `honed.curation` | Curator and Merger |
-| `honed.evolve` | The `/evolve` skill: setup, rounds, and its recipe |
+| `honed.curation` | Curator and Merger, and mechanisms (hooks) a curator can install |
+| `honed.roles` | Base classes for the reflector, curator, merger and grader, agentic and procedural |
+| `honed.sandbox` | Where agents run: `Host`, `Docker` |
+| `honed.verification` | Evals, the Verifier, grading, replay, and `verifications.jsonl` records |
+| `honed.benchmark` | Benchmarks kept in a repository: sources, splits, scores, statistics, budgets, the held-out guard |
+| `honed.evolve` | The `/evolve` skill: setup, rounds, and its recipes (default and benchmark) |
 | `honed.flow` | Flow tracking and its visualisation |
 
 Session analysis APIs are available from `honed.sessions.analysis` (and the supported

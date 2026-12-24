@@ -26,9 +26,11 @@ UNION_MERGE = f"{VERIFICATIONS_FILE} merge=union"
 
 def verification_record(benchmark: Benchmark, candidate: AgentConfig, baseline: AgentConfig | None, *,
                         harness: str, model: str | None, sandbox: str, isolated: bool, runs: int,
-                        at: datetime | None = None) -> dict[str, Any]:
+                        at: datetime | None = None, grader: dict[str, Any] | None = None,
+                        suite: dict[str, Any] | None = None) -> dict[str, Any]:
     """One line of ``verifications.jsonl`` for ``benchmark``, which verified ``candidate`` against ``baseline``
-    (None: the candidate without the skill)."""
+    (None: the candidate without the skill). ``suite``: the benchmark kept in the repository it ran
+    (``Suite.labels``), if any."""
     at = at or datetime.now(UTC)
     summary = benchmark.to_dict()
     tokens = sum(run.usage.total for run in benchmark.runs)
@@ -45,6 +47,8 @@ def verification_record(benchmark: Benchmark, candidate: AgentConfig, baseline: 
                      "version": baseline.version if baseline is not None else None},
         "harness": harness, "model": model, "sandbox": sandbox, "isolated": isolated,
         "runs": runs, "evals": len({str(run.eval_id) for run in benchmark.runs}),
+        **({"grader": grader} if grader else {}),
+        **({"benchmark": suite} if suite else {}),
         "run_summary": summary["run_summary"], "assertions": summary["assertions"], "errors": summary["errors"],
         "usage": {"tokens": tokens, **({"cost": round(sum(costs), 6)} if costs else {})},
     }
@@ -72,6 +76,21 @@ def record_verification(agent: AgentConfig, record: dict[str, Any], *, commit_it
 
 
 WITH = "with_skill"
+
+
+def all_verifications(agent: AgentConfig) -> list[dict[str, Any]]:
+    """Every verification recorded in ``agent``'s workspace, on any branch or in the working copy, oldest first."""
+    from honed.resources.evolution import _branches, _verifications
+
+    if agent.workspace is None:
+        return []
+    root = Path(agent.workspace)
+    return _verifications(root, _branches(root))
+
+
+def same_content(revision: str | None, other: str | None) -> bool:
+    """Whether two revisions (``version@rev_<hash>``) are the same configuration, whatever their versions say."""
+    return bool(revision and other) and str(revision).rsplit("@", 1)[-1] == str(other).rsplit("@", 1)[-1]
 
 
 def load_verifications(text: str) -> list[dict[str, Any]]:

@@ -53,6 +53,17 @@ class InstalledSession:
     transformations: tuple[str, ...] = ()
 
 
+# Where each harness keeps its store, under a user's home: a sandboxed harness's home holds it there.
+IN_HOME = {"claude": ".claude", "codex": ".codex", "pi": ".pi/agent", "opencode": ".local/share/opencode"}
+
+
+def store_home(harness: str, user_home: str | Path) -> Path:
+    """The ``home`` to install ``harness``'s sessions with for a harness whose HOME is ``user_home``."""
+    if harness not in IN_HOME:
+        raise ValueError(f"cannot install sessions into {harness!r}; installable: {', '.join(INSTALLABLE)}")
+    return Path(user_home) / IN_HOME[harness]
+
+
 def default_home(harness: str) -> Path:
     if harness == "codex":
         return Path(os.environ.get("CODEX_HOME") or "~/.codex").expanduser()
@@ -84,7 +95,9 @@ def _encode_pi_cwd(cwd: str) -> str:
 
 
 def _claude_project(cwd: str) -> str:
-    return "".join(char if char.isalnum() else "-" for char in cwd)
+    from .stores import claude_project_folder
+
+    return claude_project_folder(cwd)
 
 
 def _locate(export: Export, home: Path) -> tuple[Path, list[Path], str, bool]:

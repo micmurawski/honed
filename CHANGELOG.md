@@ -7,6 +7,41 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Benchmark budgets: `honed.benchmark.estimate_round` prices a round's runs from earlier runs of the benchmark, the
+  agent's and the grader's usage (now kept in `grading.json` as `grader_usage`). `honed benchmark estimate` prints it,
+  and the benchmark recipe logs it and stops before any run over `BUDGET` (USD) or `BUDGET_TOKENS`.
+- Paired comparisons for benchmarks: `honed.benchmark.paired` compares two configurations' per-case pass rates, with
+  wins, losses and ties, a bootstrap interval of the mean gain, and a one-sided sign test. The recipe's decision
+  records it, and `score.significance` in `benchmark.json` promotes only a gain that holds case by case.
+- Causal replay: `honed.verification.replay` (and `honed benchmark replay`) copies kept runs' projects, applies a fix
+  (a shell command in the sandbox, or a function), grades them again, and compares the result with the originals,
+  without running the agent.
+- Pi and OpenCode run tasks (`Runtime.task`), so the Verifier, benchmarks and the benchmark recipe's `HARNESS` can
+  test configurations on the models they reach. Each runs with the project's own setup, and Pi's sessions are kept
+  for reflection.
+- Mechanisms as code (`honed.curation.mechanisms`):
+  - the curate prompts prefer a hook or script for mechanical failures (`/evolve`'s `curate.md` is now version 2;
+    the benchmark recipe adds `MECHANISMS`);
+  - `deliverables_gate` is a Stop hook that refuses to finish until the deliverables are in `output/`;
+  - `install_mechanism`, `failures_named` and `add_hook` let a procedural curator add a hook when the reflections show
+    the failure it prevents.
+- Several candidates per benchmark round: the recipe's `CANDIDATES` curates that many, each from its share of the
+  reflections, and runs each on dev. When more than one beats the release, `MERGER` (agentic by default, or a
+  `ProceduralMerger`) merges them, the merge runs too, and the best-scoring winner is proposed.
+- The report's Lineage view is benchmark-aware:
+  - a benchmark run records its benchmark, split and score weights (`Suite.labels`, `Verifier.verify(suite=)`);
+  - the view places nodes by the loop's blended dev score, or by the pooled or all-pass rate;
+  - it marks held-out test runs without placing nodes by them;
+  - each node's detail lists its benchmark runs.
+- Agentic and procedural roles (`honed.roles`, `docs/guides/roles.md`). The reflector, curator, merger and grader
+  each have a base class (`BaseReflector`, `BaseCurator`, `BaseMerger`, `BaseGrader`) and two kinds:
+  - **agentic**: `Reflector`, `Curator` and `Merger` as before, and `AgenticGrader`;
+  - **procedural**: `ProceduralReflector`, `ProceduralCurator` (with `prune_harmful` or `.with_model`),
+    `ProceduralMerger` (merges file by file with git; conflicts by policy or `.with_model`) and `ProceduralGrader`.
+  `ProceduralGrader` makes one cached call per criterion: the cheaper judge for rubric benchmarks (the recipe's
+  `JUDGE`, `honed benchmark test --judge`). Procedural roles call `honed.models.AnthropicModel`; install it with
+  `pip install 'honed[api]'`. Assertions can be `contains` or `pattern`, checked in code. `Verifier(grader=)`
+  takes any grader, and its record names it.
 - Sandboxes: `Reflector`, `Curator` and `Merger` take `sandbox=` to run their harness in a throwaway Docker container
   (`honed.sandbox.Docker`), one per turn, that sees only its workspace, a home of its own and the files honed hands
   it. The `/evolve` recipe has a `SANDBOX` setting. honed's tool server also answers to `host.docker.internal`.
@@ -20,6 +55,34 @@ versions follow [Semantic Versioning](https://semver.org/).
 - The report has a **Lineage** view: every candidate, merge and release by round and by its verified score, best on
   top, joined to what it came from, with the best lineage drawn thick; a node shows its verification per skill and
   links its branch on GitHub when it is pushed.
+- Benchmarks kept in the repository (`honed.benchmark`): `benchmark.json` pins a source (a git commit, fetched
+  shallow and sparse into a cache, or a committed folder) and its format (`lab`: Harvey's Legal Agent Benchmark, or
+  `evals`), and `split.json` lists the dev and held-out test case ids. Splits are drawn as the harness-optimization
+  study drew LAB's; the held-out split is refused to a loop, run once per release (`honed benchmark test`), and a
+  configuration quoting its cases is refused. `honed benchmark check | split | test`.
+- A benchmark recipe (`honed/evolve/recipes/benchmark.py`, for `honed evolve --recipe`): the release's dev runs, a
+  reflection on each of its worst runs with how it was graded, one curated change, a leakage guard, the change's dev
+  runs, and a proposal only when its blended score beats the release's by a margin. `examples/legal-bench` runs it on
+  LAB.
+- The Verifier tests whole configurations (`Evals.benchmark` with a `baseline`), fails an assertion whose deliverable
+  is missing without asking the grader, reports pooled and all-pass rates per trial and per-eval pass rates, and runs
+  in parallel, retries harness failures, runs only the candidate when asked, and keeps each run's session for
+  reflection (`keep_sessions`; `Evolution.run_sessions`). `Benchmark.load` reads a verification back.
+
+### Changed
+
+- The `/reflect` skill lets the agent decide when to reflect, without being asked: also when it learns something new,
+  and, in a non-interactive run, before its final answer, which stays the answer to the task. A missing or different
+  `honed` skips the reflection instead of stopping the work. Run `honed setup` again to update an installed skill.
+
+### Fixed
+
+- `honed.benchmark.decide` compares the rounded margin: a candidate exactly `min_delta` ahead (0.03 against 0.02) was
+  refused by float error.
+- The benchmark recipe tells an unchanged candidate by its content, not its version string.
+- The benchmark recipe's several candidates are decided case by case when the score asks for `significance`, and its
+  budget estimate counts every candidate (and uses the dev sample, with `HONED_BENCHMARK_SAMPLE`).
+- Replayed runs keep their project in `project/`, like verified ones.
 
 ## 0.4.0
 

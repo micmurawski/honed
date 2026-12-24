@@ -46,6 +46,8 @@ nav:
       - Curate changes: guides/curation.md
       - Merge candidates: guides/merging.md
       - Verify skills: guides/verification.md
+      - Agentic and procedural roles: guides/roles.md
+      - Evolve against a benchmark: guides/benchmarks.md
       - See how an agent evolved: guides/report.md
       - Evolve a project with /evolve: guides/evolve-skill.md
       - Cookbook: examples/index.md
@@ -58,3 +60,4 @@ nav:
       - Package releases: development/releases.md
       - Maintain these docs: development/documentation.md
       - "Design: sandboxes and the Verifier": development/sandbox-and-verifier.md
+      - "Design: benchmarks in the repository": development/benchmarks.md

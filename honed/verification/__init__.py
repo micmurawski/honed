@@ -4,28 +4,61 @@ See ``docs/development/sandbox-and-verifier.md`` and https://agentskills.io/skil
 """
 
 from .evals import Assertion, Eval, Evals
-from .grading import GRADING_TOOL, AssertionResult, Grading, GradingSubmission, grade, run_script
+from .grading import (
+    GRADING_TOOL,
+    AgenticGrader,
+    AssertionResult,
+    BaseGrader,
+    Grading,
+    GradingSubmission,
+    ProceduralGrader,
+    document_text,
+    grade,
+    missing_deliverables,
+    run_script,
+)
 from .record import VERIFICATIONS_FILE, load_verifications, record_verification, verification_record
-from .verifier import OLD_SKILL, WITH_SKILL, WITHOUT_SKILL, Benchmark, Run, Verifier
+from .replay import REPLAYED, replay
+from .verifier import (
+    BASELINE,
+    OLD_SKILL,
+    WITH_SKILL,
+    WITHOUT_SKILL,
+    Benchmark,
+    Incomplete,
+    Run,
+    Verifier,
+    limit_reached,
+)
 
 __all__ = [
+    "BASELINE",
     "GRADING_TOOL",
     "OLD_SKILL",
+    "REPLAYED",
     "VERIFICATIONS_FILE",
     "WITHOUT_SKILL",
     "WITH_SKILL",
+    "AgenticGrader",
     "Assertion",
     "AssertionResult",
+    "BaseGrader",
     "Benchmark",
     "Eval",
     "Evals",
     "Grading",
     "GradingSubmission",
+    "Incomplete",
+    "ProceduralGrader",
     "Run",
     "Verifier",
+    "document_text",
     "grade",
+    "limit_reached",
     "load_verifications",
+    "missing_deliverables",
     "record_verification",
+    "replay",
     "run_script",
     "verification_record",
 ]
