@@ -1,10 +1,9 @@
 """The thersi lockup, the dragon mark and its caption in terminal half blocks, for ``honed --help``.
 
-The dragon's body is sampled from the website's logo (a dragon swept along a figure eight, its
-mouth closing on its own tail tip). The head is redrawn by hand, since at this size sampling
-loses it: a horn, an eye notch, and open jaws holding the tail tip. A ``*`` before a character
-marks the tail tip, drawn in the accent colour when colour is on. The caption is "thersi" in the
-5×7 pixel font of the logo studies.
+The dragon is sampled from the website's logo (a dragon swept along a figure eight, its mouth
+closing on its own tail tip). A ``*`` before a character marks the tail tip, drawn in the
+accent colour when colour is on. The caption is "thersi" in the 5×7 pixel font of the logo
+studies.
 """
 
 import os
@@ -12,10 +11,10 @@ import os
 import click
 
 ART = (
-    "      ▄▄▄▄▄▄▄          ▀█▄▄▄▄▄▄▄▄",
-    "    ▄█████████▄▄     ▄███████▄▄████▄▄",
-    "   ████▀▀  ▀▀████▄  ▀████████▄▄*▀*▀▀▀▀▀▀▄",
-    "  ████        ▀███▄ █████▀▀▀▀       ▄▀▀",
+    "      ▄▄▄▄▄▄▄            ▄▄█ ▄▄▄",
+    "    ▄█████████▄▄    ▄▄███████*▀*█▀█▄",
+    "   ████▀▀  ▀▀████▄    ████████▀   ▀▄",
+    "  ████        ▀███▄ ▄████▀▀        ▀█",
     " ▄███           ▀█▀ ████▀           █",
     " ████            ▄▄▄▀█▀             █",
     " ████           ████  ▄             █",
