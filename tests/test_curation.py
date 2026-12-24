@@ -235,7 +235,7 @@ def test_cli_runtimes_can_edit_when_asked(monkeypatch, tmp_path):
     claude, pi = calls
     assert claude[claude.index("--tools") + 1] == "Read,Grep,Glob,Edit,Write"
     assert claude[claude.index("--allowedTools") + 1] == (
-        "mcp__honed__commit_change,mcp__honed__finish,Edit,Write")
+        "Read,Grep,Glob,mcp__honed__commit_change,mcp__honed__finish,Edit,Write")
     assert pi[pi.index("--tools") + 1] == (
         "read,grep,find,ls,edit,write,mcp__honed__commit_change,mcp__honed__finish")
 

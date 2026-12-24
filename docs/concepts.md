@@ -927,10 +927,13 @@ changes nothing: what it makes is a **benchmark**.
 
 ### Grading
 
-A run's assertions are graded by **script** (a shell command that exits with 0)
-or by a **grader**: an agent that reads the run's project read-only and hands in
-every assertion, passed or failed, with its **evidence**, through
-`submit_grading`, which refuses a grading that is incomplete or unsupported.
+Code checks a run's assertions first. An assertion whose deliverable is missing fails. A **script** passes when the
+shell command exits with 0. A **contains** or **pattern** assertion is matched against the deliverables. A **grader**
+judges the rest and gives each assertion, passed or failed, its **evidence**:
+
+- The agentic grader reads the run's project read-only and hands in through `submit_grading`, which refuses a grading
+  that is incomplete or unsupported.
+- The procedural grader reads the deliverables as text, and asks a model one cached call per criterion.
 
 ### Benchmark
 
@@ -949,7 +952,44 @@ that names the revision verified and the sandbox it ran in; the report's
 | Evals | `verification.Evals.load(path)` → `Evals` (`skill_name`, `evals`: `Eval` with `prompt`, `expected_output`, `files`, `assertions`) |
 | Verifying | `verification.Verifier(harness, sandbox=…).verify(candidate, evals, into=…, baseline=None, runs=1)` → `Benchmark` (`runs`, `summary(configuration)`, `delta`, `assertions()`) |
 | A run | `Runtime.task(project, prompt)` → `TaskRun` (`answer`, `usage`, `seconds`) |
+| Replay | `verification.replay(benchmark, evals, fix, grader, into=…)` → `Benchmark` of the runs after `fix` against the originals, graded again without running the agent |
 | Recording | `verification.record_verification(agent, verification_record(benchmark, …))` → a line of the workspace's `verifications.jsonl`, committed; `Verifier.verify` does it for a workspace's candidate |
+
+### Benchmark suite
+
+A benchmark kept in the project's repository (see `docs/guides/benchmarks.md`):
+`benchmark.json` pins its **source** (a git repository at one commit, fetched
+into a cache, or a committed folder) and its **format**; `split.json` lists
+the case ids of each **split**. The loop learns from **dev**; **held-out**
+splits (test) are only reported on, once per release, and a **leakage** scan
+refuses a configuration that quotes their cases. A **score** blends the pooled
+and all-pass rates with tokens, and a candidate is promoted only when it beats
+the release by a margin.
+
+| Concept | Python |
+| --- | --- |
+| Suite | `benchmark.Suite.load(folder)` → `evals("dev")`, `held_out("test", agent=…)`, `leaks(agent, split)`, `check()` |
+| Split | `benchmark.build(cases, by=…, test=…, harder=…, balance=…)` → ids; `benchmark.Split` is `split.json` |
+| Score | `benchmark.score(summary, weights)`; `benchmark.decide(candidate, incumbent, weights)` → `Decision` |
+| A round | `honed/evolve/recipes/benchmark.py`, run with `honed evolve --recipe` |
+
+## Roles
+
+The reflector, curator, merger and grader are **roles**, and each comes in two **kinds** (see
+`docs/guides/roles.md`):
+
+- **Agentic:** an agent in a harness, working with its own tools, in a sandbox if given.
+- **Procedural:** honed's code, which calls a **model** directly, one request at a time, only where judgement is
+  needed, or not at all.
+
+Both kinds hand in the same records, through the same checks, and each record names the kind that made it.
+
+| Concept | Python |
+| --- | --- |
+| A role | `roles.Role` (`kind`, `describe()`); `BaseReflector`, `BaseCurator`, `BaseMerger`, `verification.BaseGrader` |
+| Agentic | `Reflector`, `Curator`, `Merger` (also `Agentic…`), `verification.AgenticGrader(runtime)` |
+| Procedural | `reflection.ProceduralReflector(model)`, `curation.ProceduralCurator(procedure)` (`prune_harmful`, `.with_model`), `curation.ProceduralMerger(policy)` (`.with_model`), `verification.ProceduralGrader(model)` |
+| A model | `models.AnthropicModel(id, effort=…)`, `models.ScriptedModel(function)`: `complete(prompt, system=, context=, schema=)` → `Completion` (`text`, `usage`) |
 
 ## /evolve
 
