@@ -2,7 +2,7 @@
 name: factory
 description: Run honed's software factory, a mickro-factory recipe with three lines - an interview (from scratch or a GitHub issue) through spec, plan, test-first tasks, hardening and review to a branch with a pull request description; a GitHub pull request reviewed, improved, pushed until CI is green and commented on; and a release. Use when the user wants to build a feature or fix with the factory, have the factory review, improve or finish a pull request, run, check, watch, resume or adapt the factory or its prompts, open a pull request from a finished run, or prepare a honed release.
 metadata:
-  version: 0.3.0
+  version: 0.4.0
   mickro-factory: 0.3.2
 ---
 
@@ -59,12 +59,15 @@ journal there before guessing.
 
 ## Open the pull request
 
-After `approve-pr`, the change is on `factory/<id>/main` and the user's checkout is untouched. When the user asks
-for the pull request (pushing and opening it is outward facing: confirm first):
+Approving `approve-pr` opens it: the `open-pr` step pushes the branch `<run-id>` without `.factory/` and opens the
+pull request against `BASE`. If that step failed (read `fac watch --id <id> open-pr`), fix the cause and
+`fac retry --id <id> open-pr`. For a run made with an older recipe, which ends at `approve-pr`:
 
-1. `git switch -c <branch-name> factory/<id>/main` in a worktree or a clean checkout.
+1. `git switch -c <branch-name> factory/<id>/main` in a worktree or a clean checkout, and commit what the run's
+   `main` worktree left uncommitted there.
 2. Keep `.factory/PR.md` as the body (copy it out), then `git rm -r .factory` and commit "Drop factory documents".
-3. Push and `gh pr create --body-file <copied PR.md>`, ending the body with the attribution lines this session uses.
+3. Push and `gh pr create --base <BASE> --body-file <copied PR.md>`, ending the body with the attribution lines this
+   session uses.
 
 ## Review, improve and finish a pull request
 

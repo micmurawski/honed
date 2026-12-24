@@ -26,7 +26,7 @@ The file defines four flows, so name one after the `:`.
 
 ```text
 interview >> spec * review * approve >> plan * review * approve >> each task
-  >> hardening >> pull request * approve
+  >> hardening >> pull request * approve >> open-pr
 ```
 
 ### Milestones
@@ -50,8 +50,11 @@ FACTORY_MILESTONES=2 fac run .claude/skills/factory/factory.py:milestone --id <s
 It checks that the earlier milestones are built, writes `tasks.md` for the next one, and goes on as `factory` does
 from the plan's approval.
 
-After `approve-pr` the run ends with the change on `factory/<run-id>/main`. Opening the pull request is outward
-facing, so it is not in the recipe: the skill (`SKILL.md`) does it when you ask, and drops `.factory/` first.
+Approving `approve-pr` is your consent to publish: `open-pr` then commits what the last steps left, without
+`.factory/` and without nested git repositories (a source a builder cloned to read; submodules keep the commit HEAD
+records), pushes it as the branch `<run-id>` (`FACTORY_PR_BRANCH` overrides) and opens the pull request against
+`BASE` with `.factory/PR.md` as its body, titled after the spec (`FACTORY_PR_TITLE` overrides). Run again, it updates
+the branch and the open pull request. `factory/<run-id>/main` keeps `.factory/` for the next milestone.
 
 ## `pr`: review, improve and finish a pull request
 

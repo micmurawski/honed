@@ -66,7 +66,7 @@ PY, RUFF, MYPY = (shlex.quote(str(BIN / name)) for name in ("python", "ruff", "m
 TESTS = f"{PY} -m pytest -q -x"  # the whole suite, ~2 minutes; scripted runtimes, no model calls
 FULL_TESTS = f"(git submodule update --init --quiet tests/fastapi || true) && {PY} -m pytest -q"  # + Graphify fixtures
 LINT = f"{RUFF} check honed && {MYPY}"  # what ./lint.sh runs
-DOCS = f'{PY} -m mkdocs build --strict -q -d "$(mktemp -d)"'
+DOCS = f"{PY} -m mkdocs build --strict -q -d site"  # site/ is ignored; no $(...), which agents may not run
 COMMANDS = [f"Bash({PY} -m pytest*)", f"Bash({RUFF} *)", f"Bash({MYPY}*)", f"Bash({PY} -m mkdocs *)"]
 # Builders may read public sources, such as a benchmark at a pinned commit: fetching, never pushing or posting.
 FETCH = [
@@ -304,6 +304,59 @@ def milestone_plan(check) -> list[str]:
     return problems
 
 
+def _nested_repositories(cwd: Path) -> list[str]:
+    """Untracked folders that are git repositories of their own, such as a source a builder cloned to read.
+    `git add -A` would record them as embedded repositories (a gitlink nobody can check out), so they stay out.
+    Submodules are tracked and keep whatever commit HEAD records."""
+    listed = _run(cwd, "git", "ls-files", "--others", "--exclude-standard", "--directory", "-z")
+    return [path.rstrip("/") for path in listed.split("\0") if path.endswith("/") and (cwd / path / ".git").exists()]
+
+
+def open_pull_request(turn: Turn) -> Reply:
+    """After approve-pr: commit what the last steps left, without .factory/ and nested repositories, on a branch
+    named after the run, push it and open the pull request against BASE with .factory/PR.md as its body."""
+    cwd = turn.cwd
+    body_file = cwd / ".factory" / "PR.md"
+    if not body_file.exists():
+        return Reply("blocked", summary="There is no .factory/PR.md to open the pull request with.")
+    run_branch = _run(cwd, "git", "branch", "--show-current")
+    branch = os.environ.get("FACTORY_PR_BRANCH") or run_branch.removeprefix("factory/").removesuffix("/main")
+    branch = branch.replace("/", "-") or "factory-change"
+    nested = _nested_repositories(cwd)
+    with tempfile.TemporaryDirectory() as scratch:
+        index = {**os.environ, "GIT_INDEX_FILE": str(Path(scratch) / "index")}
+
+        def git(*args: str) -> str:
+            return subprocess.run(
+                ["git", *args], cwd=cwd, env=index, capture_output=True, text=True, check=True
+            ).stdout.strip()
+
+        git("read-tree", "HEAD")
+        git("add", "-A", "--", ".", *(f":(exclude){path}" for path in nested))
+        git("rm", "-r", "-q", "--cached", "--ignore-unmatch", ".factory")
+        tree = git("write-tree")
+        message = f"Drop factory documents and commit the pull request's last changes\n\n{TRAILER}\n"
+        commit = git("commit-tree", tree, "-p", "HEAD", "-m", message)
+    spec = cwd / ".factory" / "SPEC.md"
+    heading = next((line for line in spec.read_text(encoding="utf-8").splitlines() if line.startswith("# ")), "")
+    title = os.environ.get("FACTORY_PR_TITLE") or heading.removeprefix("# ").removeprefix("Spec: ").strip()
+    body = (
+        body_file.read_text(encoding="utf-8").rstrip()
+        + "\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n"
+    )
+    _run(cwd, "git", "push", "--force-with-lease", "origin", f"{commit}:refs/heads/{branch}")
+    existing = _run(cwd, "gh", "pr", "list", "--head", branch, "--state", "open", "--json", "url", "-q", ".[0].url")
+    if existing:
+        url = existing
+        _run(cwd, "gh", "pr", "edit", url, "--body", body)
+    else:
+        url = _run(
+            cwd, "gh", "pr", "create", "--base", BASE, "--head", branch, "--title", title or branch, "--body", body
+        )
+    left_out = f" Left out nested repositories: {', '.join(nested)}." if nested else ""
+    return Reply("done", summary=f"Pushed {commit[:10]} to {branch} and opened {url}.{left_out}")
+
+
 Tests = Check("tests", TESTS)
 FullTests = Check("full-tests", FULL_TESTS)
 Lint = Check("lint", LINT)
@@ -346,7 +399,9 @@ Carry = Step(  # the next milestone of a plan an earlier run made, on the branch
 Code = Step("code", builder, brief(prompts.code), inputs=["task", "spec"])
 TaskReview = Step("task-review", reader, brief(prompts.task_review), inputs=["task", "spec"])
 Harden = Step("harden", fixer, brief(prompts.harden), inputs=["spec"])
-BranchReview = Step("branch-review", claude("code-review"), brief(prompts.branch_review), inputs=["spec"])
+BranchReview = Step(
+    "branch-review", claude("code-review", runs=READS + COMMANDS), brief(prompts.branch_review), inputs=["spec"]
+)
 PullRequest = Step(
     "pull-request",
     claude("pr", runs=BUILDS),
@@ -376,7 +431,12 @@ Built = each(
     model=SliceTask,
 )
 Hardened = (Harden * FullTests * Lint * Docs * Packaged * Private * BranchReview).limit(3)
-Proposed = PullRequest * Human("approve-pr", "Read .factory/PR.md and the diff. Approve, and Claude opens the PR.")
+OpenPR = Step("open-pr", Scripted(open_pull_request), "Push the branch and open the pull request.")
+Proposed = (
+    PullRequest
+    * Human("approve-pr", f"Read .factory/PR.md and the diff. Approve, and the run opens the PR against {BASE}.")
+    >> OpenPR
+)
 
 factory = Flow(
     Interview >> Specified >> Planned >> Built >> Hardened >> Proposed,
