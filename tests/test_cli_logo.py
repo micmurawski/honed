@@ -44,9 +44,25 @@ def test_narrow_terminal_has_no_lockup(monkeypatch):
     assert render(WIDTH + 1) == ""
 
 
-def test_tail_tip_is_coloured_unless_no_color(monkeypatch):
+def test_design_colours_unless_no_color(monkeypatch):
     monkeypatch.delenv("NO_COLOR", raising=False)
-    assert "\x1b[32m" in render()
+    monkeypatch.delenv("COLORTERM", raising=False)
+    monkeypatch.delenv("COLORFGBG", raising=False)
+    art = render()
+    assert "\x1b[38;5;114m" in art and "\x1b[38;5;222m" in art  # green dragon, yellow tail tip (256 colours)
+    monkeypatch.setenv("COLORTERM", "truecolor")
+    art = render()
+    assert "\x1b[38;2;127;216;143m" in art and "\x1b[38;2;232;211;122m" in art  # #7fd88f, #e8d37a
+
+
+def test_light_terminals_get_the_paper_palette(monkeypatch):
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    monkeypatch.setenv("COLORTERM", "truecolor")
+    monkeypatch.setenv("COLORFGBG", "0;15")  # black on white
+    art = render()
+    assert "\x1b[38;2;24;29;22m" in art and "\x1b[38;2;31;122;51m" in art  # #181d16, #1f7a33
+    monkeypatch.setenv("COLORFGBG", "15;0")  # white on black
+    assert "\x1b[38;2;127;216;143m" in render()
     monkeypatch.setenv("NO_COLOR", "1")
     plain = render()
     assert "\x1b[" not in plain and "*" not in plain
