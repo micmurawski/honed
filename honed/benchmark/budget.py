@@ -13,7 +13,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from statistics import fmean
 
-from honed.verification import WITH_SKILL, Benchmark, Evals
+from honed.reflection.runtimes import Usage
+from honed.verification import WITH_SKILL, Benchmark, Evals, Run
 
 
 @dataclass(frozen=True)
@@ -51,6 +52,11 @@ def judged_criteria(evals: Evals) -> int:
                if assertion.script is None and assertion.contains is None and assertion.pattern is None)
 
 
+def _grading_usage(run: Run) -> Usage:
+    """What grading ``run`` used; nothing when it has no result to grade."""
+    return Usage() if run.no_result and not run.graded else run.grading.usage
+
+
 def estimate_round(evals: Evals, runs: int, history: Sequence[Benchmark], *, candidates: int = 1,
                    configuration: str = WITH_SKILL) -> RoundEstimate:
     """The cost of running ``evals`` ``runs`` times for each of ``candidates``, priced from the ``configuration``
@@ -60,13 +66,13 @@ def estimate_round(evals: Evals, runs: int, history: Sequence[Benchmark], *, can
     done = [run for benchmark in history for run in benchmark.runs if run.configuration == configuration]
     if not done:
         return RoundEstimate(count, criteria, None, None, "no earlier runs yet: the next round is priced from this one")
-    tokens = round(fmean(run.usage.total + run.grading.usage.total for run in done) * count)
+    tokens = round(fmean(run.usage.total + _grading_usage(run).total for run in done) * count)
     costed = [run for run in done if run.usage.cost is not None]
     basis = f"from {len(done)} earlier run(s)"
     if not costed:
         return RoundEstimate(count, criteria, tokens, None, basis + ", without costs (the harness reported none)")
-    per_run = fmean((run.usage.cost or 0.0) + (run.grading.usage.cost or 0.0) for run in costed)
-    graded = [run for run in costed if run.grading.usage.cost is not None]
+    per_run = fmean((run.usage.cost or 0.0) + (_grading_usage(run).cost or 0.0) for run in costed)
+    graded = [run for run in costed if _grading_usage(run).cost is not None]
     if not graded:
         basis += ", grading not included (its cost was not reported)"
     return RoundEstimate(count, criteria, tokens, per_run * count, basis)

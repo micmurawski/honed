@@ -40,7 +40,7 @@ def replay(source: Benchmark, evals: Evals, fix: Fix, grader: BaseGrader, *, int
     """``source``'s ``configuration`` runs (as ``Benchmark.load`` reads them) against the same runs after ``fix``,
     graded by ``grader``, written into ``into``: the fixed runs, and ``benchmark.json`` comparing both. A string
     ``fix`` runs with ``sh -c`` in ``sandbox`` (default: the grader's), in the project, writable. A run that failed
-    is kept as failed: there is nothing to fix."""
+    or has no result is kept as it is: there is nothing to fix."""
     into = Path(into)
     cases = {str(case.id): case for case in evals.evals}
     box = sandbox or grader.sandbox
@@ -51,10 +51,11 @@ def replay(source: Benchmark, evals: Evals, fix: Fix, grader: BaseGrader, *, int
         if case is None:
             raise ValueError(f"{run.eval_id} is not among the evals given")
         folder = into / f"eval-{run.eval_id}" / REPLAYED / f"run-{run.index}"
-        copy = Run(run.eval_id, configuration, run.index, run.folder, run.grading, run.usage, run.seconds, run.error,
+        grading = run._grading if run.no_result else run.grading  # Refuses an ungraded run before any grading.
+        copy = Run(run.eval_id, configuration, run.index, run.folder, grading, run.usage, run.seconds, run.error,
                    run.session_id, run.store, run.attempts, run.setup)
         original.append(copy)
-        again = Run(run.eval_id, REPLAYED, run.index, folder, run.grading, run.usage, run.seconds, run.error,
+        again = Run(run.eval_id, REPLAYED, run.index, folder, grading, run.usage, run.seconds, run.error,
                     run.session_id, None, run.attempts)
         if run.error is None and run.project.is_dir():
             if folder.exists():
@@ -69,7 +70,8 @@ def replay(source: Benchmark, evals: Evals, fix: Fix, grader: BaseGrader, *, int
         folder.mkdir(parents=True, exist_ok=True)
         (folder / "run.json").write_text(json.dumps(again.to_dict(), indent=2) + "\n", encoding="utf-8")
         (folder / "timing.json").write_text(json.dumps(again.timing(), indent=2) + "\n", encoding="utf-8")
-        (folder / "grading.json").write_text(json.dumps(again.grading.to_dict(), indent=2) + "\n", encoding="utf-8")
+        if again.graded:
+            (folder / "grading.json").write_text(json.dumps(again.grading.to_dict(), indent=2) + "\n", encoding="utf-8")
         fixed.append(again)
     result = Benchmark(source.skill, [*fixed, *original], (REPLAYED, configuration))
     into.mkdir(parents=True, exist_ok=True)

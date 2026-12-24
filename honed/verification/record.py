@@ -50,6 +50,7 @@ def verification_record(benchmark: Benchmark, candidate: AgentConfig, baseline: 
         **({"grader": grader} if grader else {}),
         **({"benchmark": suite} if suite else {}),
         "run_summary": summary["run_summary"], "assertions": summary["assertions"], "errors": summary["errors"],
+        **({"no_result": benchmark.no_result} if any(benchmark.no_result.values()) else {}),
         "usage": {"tokens": tokens, **({"cost": round(sum(costs), 6)} if costs else {})},
     }
 
@@ -72,7 +73,9 @@ def record_verification(agent: AgentConfig, record: dict[str, Any], *, commit_it
         return None
     _git(root, "add", "--", VERIFICATIONS_FILE, GITATTRIBUTES)
     pass_rate = record["run_summary"][WITH]["pass_rate"]["mean"]
-    return commit(root, f"Verify {record['skill']}: pass rate {pass_rate:.0%} over {record['runs']} run(s)")
+    missing = sum(record.get("no_result", {}).values())
+    return commit(root, f"Verify {record['skill']}: pass rate {pass_rate:.0%} over {record['runs']} run(s)"
+                  + (f", {missing} without a result" if missing else ""))
 
 
 WITH = "with_skill"

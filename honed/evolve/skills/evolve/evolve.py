@@ -237,6 +237,8 @@ def verify(evolution: Evolution, proposal: AgentConfig | None = None):
         delta = benchmark.delta
         evolution.log.info(f"  {evals.skill_name}: pass rate {delta['pass_rate']:+.0%} against the release, "
                            f"{delta['time_seconds']:+.0f}s, {delta['tokens']:+.0f} tokens ({into / 'benchmark.json'})")
+        if missing := sum(benchmark.no_result.values()):
+            evolution.log.warning(f"  {evals.skill_name}: {missing} run(s) have no result and are not in these rates")
 
 
 def provenance(evolution, session):

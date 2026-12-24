@@ -1141,8 +1141,10 @@ a.ln-btn:hover { background: var(--accent); color: var(--accent-ink); }
     }).join("");
     const rows = n.verified.filter((v) => !v.benchmark).map((v) => {
       const mine = v.run_summary?.with_skill || {}, d = v.run_summary?.delta?.pass_rate ?? 0;
+      const missing = Object.values(v.no_result || {}).reduce((a, b) => a + b, 0), failed = (v.errors?.length ?? 0) - missing;
       const flags = (v.assertions?.flaky?.length ? ` <span class="chip bad" title="${esc(v.assertions.flaky.map((a) => a.text).join("\n"))}">${v.assertions.flaky.length} flaky</span>` : "")
-        + (v.errors?.length ? ` <span class="chip bad">${v.errors.length} failed run${v.errors.length > 1 ? "s" : ""}</span>` : "");
+        + (failed > 0 ? ` <span class="chip bad">${failed} failed run${failed > 1 ? "s" : ""}</span>` : "")
+        + (missing ? ` <span class="chip bad" title="Not in the rates">${missing} without a result</span>` : "");
       return `<tr><th scope="row">${esc(v.skill)}${flags}</th><td>${Math.round((mine.pass_rate?.mean ?? 0) * 100)}%<span class="muted"> ±${Math.round((mine.pass_rate?.stddev ?? 0) * 100)}</span></td>`
         + `<td style="color:${d >= 0 ? "var(--good)" : "var(--bad)"}">${d >= 0 ? "+" : "−"}${Math.abs(Math.round(d * 100))}</td><td class="muted">${esc(v.baseline?.version || v.baseline?.configuration || "")}</td></tr>`;
     }).join("");

@@ -62,7 +62,8 @@ from .task import (
 )
 
 TRANSIENT = ("runtime_failed",)  # A harness that exits without output: a provider or container hiccup, worth a retry.
-GRADING_LIMIT = "grading limit"  # A run.json error: the agent finished, the grader hit a limit. Graded on resume.
+GRADING_FAILED = "grading "  # A run.json error starts so when only the grader failed. Graded on resume.
+GRADING_LIMIT = GRADING_FAILED + "limit"  # The grader hit a usage, rate or credit limit.
 TASK_HARNESSES = ("claude", "codex", "pi", "opencode")  # Harnesses that can run a task (``Runtime.task``).
 
 
@@ -91,10 +92,20 @@ class Benchmark:
     def of(self, configuration: str) -> list[Run]:
         return [run for run in self.runs if run.configuration == configuration]
 
+    def scored(self, configuration: str) -> list[Run]:
+        """The runs of ``configuration`` that have a result: what its rates and means are over."""
+        return [run for run in self.of(configuration) if not run.no_result]
+
+    @property
+    def no_result(self) -> dict[str, int]:
+        """How many runs of each configuration have no result (``Run.no_result``). Above 0, the configurations may be
+        scored on different cases, so their means do not compare safely."""
+        return {name: sum(run.no_result for run in self.of(name)) for name in self.configurations}
+
     def summary(self, configuration: str) -> dict[str, dict[str, float]]:
-        """Means and standard deviations over the runs: ``pass_rate`` per run; ``pooled_pass_rate`` and
+        """Means and standard deviations over the runs with a result: ``pass_rate`` per run; ``pooled_pass_rate`` and
         ``all_pass_rate`` per trial (the n-th run of every case), so their spread is the spread between trials."""
-        runs = self.of(configuration)
+        runs = self.scored(configuration)
         trials: dict[int, list[Run]] = {}
         for run in runs:
             trials.setdefault(run.index, []).append(run)
@@ -110,9 +121,10 @@ class Benchmark:
                 "tokens": _spread([float(run.usage.total) for run in runs])}
 
     def per_eval(self, configuration: str) -> dict[str, float]:
-        """Each eval's mean pass rate over its runs in ``configuration``: where a change helped, where it hurt."""
+        """Each eval's mean pass rate over its runs in ``configuration`` that have a result: where a change helped,
+        where it hurt."""
         found: dict[str, list[float]] = {}
-        for run in self.of(configuration):
+        for run in self.scored(configuration):
             found.setdefault(str(run.eval_id), []).append(run.grading.pass_rate)
         return {eval_id: round(statistics.fmean(rates), 4) for eval_id, rates in found.items()}
 
@@ -128,6 +140,8 @@ class Benchmark:
         of one configuration and fail in others (flaky)."""
         outcomes: dict[tuple[str, str], dict[str, list[bool]]] = {}
         for run in self.runs:
+            if run.no_result:
+                continue
             results = run.grading.results  # Read first: an ungraded run is refused, even one that failed.
             if run.error is not None:
                 continue  # A run that did not finish says nothing about its assertions.
@@ -163,7 +177,7 @@ class Benchmark:
         return {"skill_name": self.skill,
                 "run_summary": {**{name: self.summary(name) for name in self.configurations}, "delta": self.delta},
                 "per_eval": {name: self.per_eval(name) for name in self.configurations},
-                "assertions": self.assertions(),
+                "assertions": self.assertions(), "no_result": self.no_result,
                 "errors": [{"eval": run.eval_id, "configuration": run.configuration, "run": run.index,
                             "error": run.error} for run in self.runs if run.error is not None]}
 
@@ -249,7 +263,7 @@ class Verifier:
             nonlocal started
             case, configuration, _, index = item
             kept = self._kept(folder / case.name / configuration / f"run-{index}", resume)
-            regrade = kept is not None and (not kept.graded or (kept.error or "").startswith(GRADING_LIMIT))
+            regrade = kept is not None and (not kept.graded or kept.no_result)  # ``_kept`` keeps no other failure.
             if kept is not None and not regrade:
                 return kept  # Finished in an earlier call.
             with lock:
@@ -295,7 +309,7 @@ class Verifier:
     @staticmethod
     def _kept(run_folder: Path, resume: bool) -> Run | None:
         """The run an earlier call finished in ``run_folder``, to keep (or only grade again). A run it left halfway,
-        or one that failed on a hiccup, is removed, to be made again."""
+        or one without a result, is removed, to be made again; when only its grading failed, it is kept."""
         if not run_folder.exists():
             return None
         if not resume:
@@ -303,7 +317,7 @@ class Verifier:
         meta = run_folder / "run.json"
         if meta.is_file():
             run = load_run(meta)
-            if run.error is None or not run.error.startswith(TRANSIENT):
+            if not run.no_result or str(run.error).startswith(GRADING_FAILED):
                 return run
         shutil.rmtree(run_folder)
         return None
@@ -321,33 +335,32 @@ class Verifier:
         return self._grade(case, run)
 
     def _regrade(self, case: Eval, run: Run) -> Run:
-        """Grade a finished run that has no grading, because a limit kept it from being graded or it was made without
-        one."""
-        if (run.error or "").startswith(GRADING_LIMIT):
+        """Grade a finished run that has no grading, because its grading failed or it was made without one."""
+        if (run.error or "").startswith(GRADING_FAILED):
             run.error = None
         return self._grade(case, run)
 
     def _grade(self, case: Eval, run: Run) -> Run:
-        """Grade a task run and finish it. One that failed fails every assertion. A limit the grader hits stops the
-        verification."""
+        """Grade a task run and finish it. One that reached its time limit fails every assertion; one without a result
+        (``Run.no_result``) gets no grading. A limit the grader hits stops the verification."""
         limit: str | None = None
-        if run.error is not None:
+        if run.error is not None and not run.no_result:
             run.grading = Grading.failed(case, f"the run did not finish ({run.error.split(':')[0]})")
-        else:
+        elif run.error is None:
             try:
                 run.grading = self.grader.grade(case, run.project.resolve(), (run.project / ANSWER).resolve())
             except Exception as exc:  # An API client's own errors (a rate limit) are not ReflectionErrors.
                 if limit_reached(exc):
                     run.error = limit = f"{GRADING_LIMIT}: {exc}"
-                    run.grading = Grading.failed(case, "not graded yet: a limit was hit")
                 elif isinstance(exc, ReflectionError):
-                    run.error = f"grading {exc.code}: {exc}"
-                    if not run.graded:
-                        run.grading = Grading.failed(case, "the run did not finish")
+                    run.error = f"{GRADING_FAILED}{exc.code}: {exc}"
                 else:
                     raise
-        (run.folder / "grading.json").write_text(json.dumps(run.grading.to_dict(), indent=2) + "\n",
-                                                 encoding="utf-8")
+        graded = run.folder / "grading.json"
+        if run.no_result:
+            graded.unlink(missing_ok=True)  # A grading from an earlier try, or an older honed's "all failed".
+        else:
+            graded.write_text(json.dumps(run.grading.to_dict(), indent=2) + "\n", encoding="utf-8")
         finish_run(run)
         if limit is not None:
             raise LimitReached(limit)
