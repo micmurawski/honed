@@ -22,6 +22,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
+UNKNOWN = "unknown"  # Stands for a fact about a run that applies, but that honed cannot tell.
+
 
 class SandboxError(RuntimeError):
     """The sandbox cannot be used as configured."""
@@ -59,6 +61,10 @@ class Sandbox(ABC):
         """A short name for where things ran, as recorded with a verification (e.g. ``docker:honed-agent``)."""
         return type(self).__name__.lower()
 
+    def image_id(self) -> str | None:
+        """Which image things run in: ``None`` without one, ``"unknown"`` when it cannot be told."""
+        return UNKNOWN
+
     def check(self) -> None:
         """Raise ``SandboxError`` if the sandbox cannot work, before anything runs in it."""
 
@@ -85,6 +91,9 @@ class Host(Sandbox):
     @property
     def isolated(self) -> bool:
         return False
+
+    def image_id(self) -> str | None:
+        return None
 
     def wrap(self, command: Sequence[str], room: Room, *, env: Mapping[str, str], name: str) -> list[str]:
         return list(command)
@@ -129,6 +138,15 @@ class Docker(Sandbox):
 
     def describe(self) -> str:
         return f"docker:{self.image}" + ("" if self.network == "bridge" else f" network={self.network}")
+
+    def image_id(self) -> str | None:
+        """The local image's ID: an image built on this machine has no registry digest."""
+        try:
+            result = subprocess.run(["docker", "image", "inspect", "--format", "{{.Id}}", self.image],
+                                    capture_output=True, text=True, timeout=60, check=False)
+        except (OSError, subprocess.TimeoutExpired):
+            return UNKNOWN
+        return (result.stdout.strip() if result.returncode == 0 else "") or UNKNOWN
 
     def check(self) -> None:
         for path in (self.env_file, self.home, *self.read_only):

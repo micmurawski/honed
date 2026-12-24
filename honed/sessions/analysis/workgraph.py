@@ -15,12 +15,16 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from itertools import pairwise
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
+from ..immutable import Record
 from ..models import Event
 from ..scanner.patterns import FrustrationSpike, StubbornToolLoop
 from ..session import EventSequence, Trajectory
 from ..trajectories import _stream
+
+if TYPE_CHECKING:
+    from honed.reflection.mcp import ToolSpec
 
 
 @dataclass(frozen=True)
@@ -194,7 +198,7 @@ class WorkGraph:
     @classmethod
     def from_events(
         cls,
-        events: Sequence[Event | Mapping[str, Any]],
+        events: Sequence[Event | Record | Mapping[str, Any]],
         *,
         trajectory_id: str | None = None,
         session_id: str | None = None,
@@ -510,7 +514,7 @@ class WorkGraph:
         selected = []
         for event_id in event_ids:
             event = self._source_events[event_id]
-            data = {key: event.get(key) for key in (
+            data: dict[str, Any] = {key: event.get(key) for key in (
                 "id", "timestamp", "kind", "role", "tool_name", "action_kind", "call_id", "status",
                 "native_type", "native_id", "parent_native_id", "run_id",
             ) if event.get(key) is not None}
@@ -543,7 +547,7 @@ class WorkGraph:
             raise ValueError("expanded events exceed max_chars; request fewer events or a larger bound")
         return result
 
-    def expansion_tool(self):
+    def expansion_tool(self) -> ToolSpec:
         """An MCP tool spec for bounded event lookup; imports MCP only when requested."""
         from honed.reflection.mcp import ToolSpec
 

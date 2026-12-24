@@ -19,7 +19,7 @@ note](../development/benchmarks.md) explains the choices, and what the harness-o
 {
   "name": "lab",
   "source": {"git": "https://github.com/harveyai/harvey-labs",
-             "commit": "38936c4f07aa20c84b79abff7b4ad82d1f5902a9", "paths": ["tasks"], "license": "MIT"},
+             "commit": "d2c8fbbb91f381591e27ce7ed08d2a22969b0a00", "paths": ["lab_core", "tasks"], "license": "MIT"},
   "format": "lab",
   "split": "split.json",
   "runs": {"dev": 3, "test": 1},
@@ -28,11 +28,13 @@ note](../development/benchmarks.md) explains the choices, and what the harness-o
 ```
 
 - **`source`:** a git repository pinned to a full commit hash. On first use, only that commit and only `paths` are
-  fetched, into `~/.cache/honed/benchmarks` (or `HONED_BENCHMARK_CACHE`). Alternatively, `{"path": "data"}` points to
-  a folder committed beside the manifest.
+  fetched, into `~/.cache/honed/benchmarks` (or `HONED_BENCHMARK_CACHE`). If you add a path later, the source is
+  fetched again. Alternatively, `{"path": "data"}` points to a folder committed beside the manifest.
 - **`format`:**
   - `lab`: one case per `tasks/**/task.json`, with the task's `documents/` as input files. Each rubric criterion
     becomes an assertion on the deliverables it names, which the agent must save at the top level of `output/`.
+    `source.paths` must include `lab_core`, which holds LAB's own task text. A task with a `docs_dir` is refused when
+    it is selected to run.
   - `evals`: an `evals.json` in the [evaluating-skills](verification.md#evals) format, with `benchmark` in place of
     `skill_name`.
 - **`runs`:** how many times each case runs, per split. Three dev trials halve the noise of one.
@@ -51,7 +53,7 @@ note](../development/benchmarks.md) explains the choices, and what the harness-o
 ```json
 {"splits": {"dev": ["antitrust-competition/draft-pre-notification-briefing-paper", "…"], "test": ["…"]},
  "held_out": ["test"],
- "source": {"git": "https://github.com/harveyai/harvey-labs", "commit": "38936c4f07aa20c84b79abff7b4ad82d1f5902a9"},
+ "source": {"git": "https://github.com/harveyai/harvey-labs", "commit": "d2c8fbbb91f381591e27ce7ed08d2a22969b0a00"},
  "seed": 20260611}
 ```
 
@@ -108,6 +110,10 @@ reflections (the i-th takes every N-th), so they differ. Each runs on dev, and t
 - The merge runs on dev too, and the best-scoring winner is proposed. On a tie, the first wins: the smallest change.
 - `decision.json` lists every decision.
 - Each candidate costs a dev run of the split. Price the round with `honed benchmark estimate --candidates`.
+
+A run without a result (the harness, sandbox, provider or grader failed; see
+[Verification](verification.md#what-runs)) is in no score. While the release or a candidate has one, nothing is
+promoted: a hard case missing from one side would raise its score. The next round makes only those runs again.
 
 What is recorded:
 - **Committed:** every dev run's summary, to the configuration's `verifications.jsonl`. The report's [Lineage

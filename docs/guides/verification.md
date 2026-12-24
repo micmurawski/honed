@@ -59,6 +59,10 @@ guide does not have:
   files.
 - `id` on an assertion (a rubric's criterion id), `metadata` on an eval (what splits are drawn by), and `files_root`:
   the folder of the source an eval's `files` are relative to, and keep their path under in the project.
+- `folders` on an eval: folders, relative to the project, created empty before the run.
+- `variables` on an eval: environment variables for the agent's process, name to value. `{project}` in a value is
+  replaced by the project's absolute path, as in `{"OUTPUT_DIR": "{project}/output"}`.
+- `unsupported` on an eval: why it cannot run. The evals load, but verifying a selection that holds it is refused.
 
 ## What runs
 
@@ -72,7 +76,12 @@ For every eval, in each configuration, `runs` times:
    read-only and hands in every other assertion with `submit_grading`. The tool refuses a grading that leaves one
    out, answers one twice, or gives no evidence.
 
-A run that fails (a timeout, a crash) counts as failing every assertion, and is listed under `errors`.
+A run that reaches its time limit counts as failing every assertion. A run stopped by anything else (the harness, the
+sandbox, the provider or the grader failed) has **no result**: it is not graded and not in any rate or mean, since it
+says nothing about the configuration. Both are listed under `errors`, and `no_result` counts the second kind for each
+configuration. While it is above 0, the two configurations may be scored on different cases, so do not trust the
+delta: fix the cause and verify again with `resume=True`, which makes only those runs (or only grades them, when it
+was the grader that failed).
 
 Options for many runs:
 
@@ -105,7 +114,7 @@ eval-1/with_skill/run-1/project/       the project after the run; the agent's an
                         grading.json   {"assertion_results": [{"text", "passed", "evidence"}], "summary": {...}}
                         run.json       the session's ID, its kept store (keep_sessions), attempts, the error if any
 benchmark.json                         run_summary (mean and stddev per configuration, delta), per_eval, assertions,
-                                       errors
+                                       errors, no_result
 ```
 
 Claude Code, Codex, Pi and OpenCode can run tasks, each with the project's own setup and no permission prompts (the

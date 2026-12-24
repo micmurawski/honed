@@ -1,260 +1,288 @@
 # Design: proving that a configuration adapts from experience
 
-Status: proposed. Nothing here is built yet. It builds on the benchmark support described in
-[benchmarks in the repository](benchmarks.md) and the Verifier in [sandboxes and the Verifier](sandbox-and-verifier.md).
+Status: milestone 1 is built: an experiment learns on up to 24 tasks without a score, then its first and its last
+version run the same held-out tasks. It is in `honed.experiment`, with `learn.sh` and `test.sh` in
+`examples/legal-bench`, and is tested without model calls. Grading those runs is done by hand with LAB's own grader,
+outside honed. [Milestone 2](#not-built-milestone-2) and [what comes after it](#not-built-left-for-later) are not
+built.
+
+It builds on [benchmarks in the repository](benchmarks.md) and the Verifier in
+[sandboxes and the Verifier](sandbox-and-verifier.md). [Concepts](../concepts.md#experiment) defines the terms used
+here, and the example's README (`examples/legal-bench/README.md`) says how to run an experiment.
 
 ## Goal
 
 Show, on Harvey's Legal Agent Benchmark (LAB), that honed makes an agent's configuration **adapt from its own
-experience**: episodes it ran, reflected on by the agent itself without seeing a score, turned into changes that
-help on tasks it has never seen. The result has to compare reliably with other experiments: our
-own variants, and others' results on the same LAB release and judges.
+experience**: the agent works on tasks, reflects on its work without seeing a score, and those reflections become
+changes that help on tasks it has never seen.
 
-The framework should also make the space of context-evolution designs cheap to explore. Each design choice is a
-switch, each experiment is a named point in that space, and every point is scored the same way.
+The benchmark recipe (`honed/evolve/recipes/benchmark.py`) cannot show this:
+
+- A score on the dev split decides which changes are kept, and the recipe reflects on runs of the same split. So dev
+  is both the lesson and the exam.
+- A separate reflector reviews the worst runs. The agent that did the work never reflects on it.
+- Its grader is honed's, not LAB's: another prompt, other judges and another way to read the deliverables.
+- It finds earlier runs by the configuration's content alone, so runs made with another model or judge are reused.
+
+An experiment avoids all four. The recipe and `honed benchmark test` still work this way.
 
 ### The claims, and the evidence each needs
 
-| # | Claim | Evidence |
-| --- | --- | --- |
-| C1 | The evolved configuration is better | A paired gain on the held-out test split over the seed configuration |
-| C2 | The gain comes from experience, not from editing as such | It beats a placebo curator (no or shuffled reflections) and a static expert prompt, at the same spend |
-| C3 | It keeps learning | A learning curve on a fixed monitor set that rises over rounds |
-| C4 | It generalises | A gain on areas it never learned from: `contracts` and `firm-knowledge`, new in LAB v1.4.0 |
-| C5 | It is honest | No dev-vs-test gap, no leaked case text, the test split run once per arm |
-| C6 | It is worth it | Cost per point of gain |
+| # | Claim | Evidence | Today |
+| --- | --- | --- | --- |
+| C1 | The evolved configuration is better | A gain on the held-out test split over the starting configuration | The runs are made; grading is by hand |
+| C2 | The gain comes from experience, not from editing as such | It beats a placebo curator (no or shuffled reflections) and a static expert prompt, at the same spend | Not built |
+| C3 | It keeps learning | A learning curve on a fixed monitor set that rises | Not built |
+| C4 | It generalises | A gain on areas it never learned from, such as `contracts` and `firm-knowledge` | Not built |
+| C5 | It is honest | Learning sees no score, and a change that quotes a test task is thrown away | Built |
+| C6 | It is worth it | Cost per point of gain | Not built; each run keeps its usage |
 
 The literature sets this bar: learn on a train set, select on a validation set, report once on an untouched test set
 (ExpeL, GEPA, ACE), show curves over experience (Agent Workflow Memory, StreamBench, Dynamic Cheatsheet), and beat
 no-learning and static-prompt baselines. The prior to beat is sceptical: SkillsBench found self-generated skills add
 about nothing on average.
 
-## What is there now, and what stops the claims
+## What is built: milestone 1
 
-Checked on the `benchmarks` branch (PR #13) and harvey-labs. We pin LAB at commit `38936c4` (10 June 2026); its latest
-release is **v1.4.0** (3 December 2026), and LAB's changelog says scores from different releases are not always
-comparable.
+### Learning without a score
 
-### Comparing with other experiments
+`learn.sh` works through the dev split's 24 tasks, or the first `--tasks N` of them, in an order drawn from a seed.
+Each task is an **episode**: a new session with the installed version, then an evolution (with `--evolve-every N`,
+after every N tasks).
 
-1. **Cached runs ignore the setup.** The recipe keeps a configuration's dev runs in
-   `.honed/cache/benchmarks/<subject>/<content hash>/` (`_runs_folder`, `honed/evolve/recipes/benchmark.py`), and
-   `honed benchmark test` does the same. The key is the configuration's content only. Change `MODEL`, `JUDGE`, the
-   harness or the runs per case, and later rounds silently reuse runs made under the old setup and compare them as if
-   they were new.
-2. **Our judge is not LAB's, and LAB's has changed.** LAB grades one call per criterion, at temperature 0, with the
-   prompt `rubric_criterion.txt` (task description, agent output, criterion title and `match_criteria`; reasoning,
-   then a pass or fail verdict). Since August its default is **two judges**, `claude-sonnet-4-6` and `gpt-5.5`, whose
-   scores are averaged (profile `lab-standard-dual-v1`). `ProceduralGrader` uses its own `JUDGE` prompt, and
-   `AnthropicModel` cannot set a temperature.
-3. **Our grader reads deliverables differently.**
-   - LAB matches each expected deliverable to the output files by exact name, then by extension, then by a fuzzy
-     match of the name, then by asking a model (`lab_core/evaluation/scoring.py`, `_match_deliverables`). honed fails an
-     assertion outright when its file is not at the exact path (`missing_deliverables`). A misnamed file scores 0
-     with us and may score fully with LAB. This bears directly on the study's largest gain (a gate that puts
-     deliverables where the judge reads them).
-   - LAB extracts text with pandoc (`.docx`), pandas (`.xlsx`), markitdown (`.pptx`) and pdfplumber (`.pdf`).
-     honed uses pandoc, openpyxl, python-pptx and pdftotext. LAB also shows the judge a `.docx` file's tracked
-     changes and comments, and records an unreadable file as a grading error instead of a failure.
-4. **Our task is not LAB's task.** LAB's harness prepends a system prompt (`lab_core/harness/system_prompt.md`: the
-   workspace layout, `documents/` read-only, `output/` for deliverables, `task.json` off limits) and loads its
-   `docx`, `pptx` and `xlsx` skills by default. honed appends its own instruction to every task (`LAB_CONTRACT`,
-   `honed/benchmark/formats.py`) and the seed configuration has no skills. Our baseline starts from a different
-   place, and a "gain" may only win back what LAB's harness gives for free. LAB's harness also has a `finish` tool,
-   on by default since September, that checks the deliverables exist before a run ends.
-5. **Records miss parts of the setup.** `verifications.jsonl` records the harness, model, sandbox, grader and the
-   benchmark's labels, but not the image digest, honed's version, the judge prompt, the task contract, the document
-   extractor or the split's fingerprint.
+- **The agent decides when to reflect.** A learning run's project has the reflect skill, and `honed` is in the image.
+  Neither the prompt nor a hook asks for a reflection, because a forced one invites filler, which the curator would
+  take as evidence. No separate reflector fills the gap when a session has none.
+- **The agent sees no earlier ratings.** The project has no evolution workspace, whose journal holds them. Each run
+  writes to a session index of its own (`HONED_INDEX`), which honed copies into the experiment's index when the session
+  has finished.
+- **An evolution is one `/evolve` round** with a recipe of the experiment's. It curates from the group's reflections on
+  the installed version, then releases and installs the change at once, without a person.
+- **No score is involved.** Nothing is graded and no judge's key is needed. The project holds no `task.json`. The
+  curator runs in the sandbox, because on the host its read tools could reach the cached tasks and their criteria.
+- **A change that quotes a test task is thrown away.** The curator is told never to write a matter's facts, names,
+  figures or wording into the configuration, and each change is checked for text of the test split. The starting
+  configuration is checked too, before the first run.
 
-### Learning from experience
+A learning run that failed, reached a limit or left a reflection unfinished is set aside, and the same command starts
+that task again with the same version. An evolution that failed runs again from the reflections already kept. If it
+left a proposal open or a release half made, `learn.sh` stops and gives the commands that finish or drop it. A release
+that only was not installed yet is installed.
 
-6. **Dev is both the lesson and the exam.** The recipe reflects on the release's worst dev runs (`reflect`) and gates
-   candidates on the same dev runs (`verify`). What is learned from 24 cases is judged on those 24 cases.
-7. **Reflection is not the agent's own.** A separate reflector, started by the recipe, reviews the worst runs. The
-   agent that did the work never reflects on it. In-session `/reflect` cannot work in a run today: the skill is not
-   installed in the run's project, `honed` is not in the image, the run's project is not a git repository (which
-   `honed reflect` requires), and `honed reflect submit` writes to `~/.honed/learning.sqlite` inside the container's
-   temporary home, which is deleted. The skill also waits for a user to say the work is done, and a headless run has
-   no user.
-8. **A round that is not promoted repeats itself.** The next round reflects on the same release runs again, and the
-   curator does not see the change that lost.
-9. **Most of LAB is unused.** v1.4.0 has 2,010 tasks. Dev (24) and test (100) use 124 of them; 1,127 more are in the
-   same 24 practice areas (18 to 147 each), and 759 are in three new ones (`contracts` 498, `firm-knowledge` 250,
-   `diligence` 11). Every dev and test task still exists, but the files of 2 dev and 3 test tasks have changed since
-   our pin.
+At the end `learn.sh` prints honed's own measure: how many ratings were helpful and how many harmful, by episode and by
+version. It is not LAB's score.
 
-### Running it
+### Freezing
 
-10. **A report only when a change is proposed.** `report.html` is written for a round with a proposal
-    (`honed/evolve/round.py`); other rounds leave `round.log`, `progress.html` and `decision.json`.
-11. **`examples/legal-bench/run.sh`** defaults to a temporary folder (the workspace and runs are lost), always ends
-    with the 100-case test run, and stops at the first round a usage limit interrupts (`set -e`), where running the
-    script again would set the project up again.
+After the last episode the configuration is **frozen**: running `learn.sh` again shows the result and changes nothing.
+The settings are fixed from the first start. Another model, seed, number of tasks, image, harness version or benchmark
+is refused and named.
 
-## Requirements
+### The test before and after
 
-Each requirement has an acceptance criterion a test or a pilot run can check.
+`test.sh` runs the **first version** (the starting configuration) and the **last version** (the frozen one) once each
+on the 100 tasks of the test split, or on a sample of them.
 
-### Phase 1: comparable numbers
+- It is refused before learning is finished, and when the last version has the first one's content.
+- Test runs have no reflect skill and learn nothing, so reflecting never changes a run that is compared.
+- The two versions of a task run next to each other, so a change at the provider affects both.
+- A larger sample contains a smaller one. The same command makes only the runs that are missing.
+- A run that reached its time limit is a result, since what it left can be graded. A run that failed in another way is
+  tried again twice; then the test stops and names it.
 
-**R1. Experiment identity.** One fingerprint of everything that changes a score: the configuration's content, the
-harness and its version, the model under test, the grader (kind, model, prompt hash, temperature, extractor), the
-task contract's hash, the benchmark's source commit, the split's fingerprint, runs per case, the sandbox image's
-digest, and honed's version.
-- It is the key of every runs folder and is written into `run.json`, `benchmark.json` and `verifications.jsonl`.
-- *Accept:* changing any one of these and running again makes new runs instead of reusing old ones. `Benchmark.load`
-  of a folder made under another identity is refused. A record lists every field.
+The runs are not graded, and an ungraded run is never counted as failed.
 
-**R2. A LAB grader that runs LAB's own code.** `LabGrader` calls `score_rubric` from the `lab-core` package (MIT) on a
-run's `output/` folder, so matching, extraction, prompt, verdicts and errors are LAB's, not a copy that has to follow
-each of its releases.
-- LAB is pinned at **v1.4.0**, for the tasks, the rubrics and the grading together: the benchmark's source commit, and
-  the release's wheel by its hash.
-- `lab-core` needs Python 3.12 or 3.13 and brings many dependencies, so it runs in an environment of its own, started
-  as a separate process. honed does not depend on it.
-- That environment is locked, with `anthropic` below 2.0. v1.4.0 allows any newer version, but from 2.0 on every
-  Claude judge call that sets a temperature is rejected and scores as an error (fixed in LAB on 7 December, after
-  v1.4.0). It also needs pandoc 3.5 or later; LAB uses 3.11.
-- **One judge while evolving, two for results.** Dev, monitor and pilot runs are graded by `claude-sonnet-4-6`. The
-  final test runs are graded by LAB's standard pair, which needs an OpenAI API key. Each judge's verdicts are kept,
-  so the single-judge number is reported next to the pair's.
-- A grading error is never counted as a failed criterion: the run is graded again, or reported as ungraded.
-- *Accept:* on recorded runs and with a scripted judge, `LabGrader` sends the same judge requests and gives the same
-  verdicts as LAB's `run_eval`. A live check on a few runs grades every criterion without errors. The grader's
-  description records LAB's version, the judges and the prompt's hash.
+### The setup record
 
-**R3. A LAB-parity task and baseline.** A task contract that matches LAB's harness: its system prompt preamble and
-the `output/` and `documents/` layout, instead of `LAB_CONTRACT`. A seed configuration `lab-parity` with LAB's
-`docx`, `pptx` and `xlsx` skills. Both come from the pinned release (the system prompt is the same as at our old pin).
-LAB's `finish` tool is not reproduced: the agent under test is Claude Code, which ends its own runs, and the records
-say so. The current bare seed stays, labelled as such.
-- *Accept:* a run's project and prompt are what LAB's harness would give the same task (checked by a test on a
-  synthetic task). Both seeds can be named as baselines.
+Every learning and test run of an experiment records its setup in its `run.json`: the configuration's content, the
+harness and its version, the model, the effort and the time limit, the task text, the benchmark's commit, the split,
+the runs per task, the image and the run protocol. honed's version and the experiment's name are recorded too, but do
+not count. `honed.verification.compare_setups` names the fields that make two runs not comparable, and `test.sh`
+goes on from finished runs only when it names none. See [Setup record](../concepts.md#setup-record).
 
-**R4. Records with provenance.** Every record carries the identity (R1) and the arm (R8).
-- *Accept:* two records can be compared only when their identities differ in the factors their arms vary; anything
-  else is refused with the field that differs.
+Only an experiment's runs have one so far. The recipe's runs and those of `honed benchmark test` do not.
 
-### Phase 2: learning from experience
+### LAB as it is
 
-**R5. Train and monitor splits.** `split.json` gains `train` (the unused tasks of the 24 areas, minus monitor),
-`monitor` (48 tasks, two per area, never learned from) and `transfer` (a sample of `contracts` and `firm-knowledge`,
-never learned from, run once per arm at the end for C4). A seeded sampler draws a round's `TRAIN_PER_ROUND` tasks
-(default 24, one per area), none the release has run before.
-- `monitor` and `transfer` are held out from learning: the leak guard covers them as it covers dev and test.
-- *Accept:* `honed benchmark split` can draw them; the splits are disjoint; two runs with the same seed and round
-  draw the same tasks.
+- **The pin:** the example's `benchmark.json` and `split.json` name LAB's commit
+  `d2c8fbbb91f381591e27ce7ed08d2a22969b0a00`; the first pin was `38936c4`. The dev and test task ids are still those of
+  the harness-optimization study. LAB says that scores from different releases are not always comparable, so the
+  baseline is the experiment's own first version, not the study's numbers.
+- **The text:** a task's prompt is LAB's `system_prompt.md`, word for word, then the task's instructions. It is not
+  part of the configuration. The project has `documents/` and an empty `output/`, and `WORKSPACE_DIR`, `DOCUMENTS_DIR`
+  and `OUTPUT_DIR` hold the paths of the project and of these two folders.
+- **The skills:** the default starting configuration, `lab-parity`, adds LAB's `docx`, `pptx` and `xlsx` skills to the
+  example's `CLAUDE.md`. Without them, a gain might only win back what LAB's harness gives for free. `bare` is that
+  `CLAUDE.md` alone.
+- **Fetched, not committed:** the text and the skills come from the pinned checkout. The cache notes which paths it
+  holds, and fetches again when one is missing. A `lab` benchmark without `lab_core` in its `paths` gets an error that
+  says what to add.
+- **`docs_dir`:** a task that has one is refused when it is selected to run.
 
-**R6. The agent reflects on its own, inside the episode.** On a train run the agent has the `reflect` skill from the
-start and decides itself when to use it, before anything is graded. It never sees a score, a criterion or the
-grader's evidence, as in real use, where there is no rubric.
-- The `reflect` skill is installed in the project of train runs only, beside the configuration and never as part of
-  it. Dev, monitor and test runs do not have it, so reflecting never changes a run that is compared.
-- `honed` is in the sandbox image, at the version of the host.
-- The run's project is made a git repository (`git init`) before the session starts.
-- `HONED_INDEX` points into the run's folder, so the reflections outlive the container.
-- A reflection judges the configuration the run used, by its revision, and is imported into the candidate's journal.
-  A run may leave several, each on the work since the last.
-- **The skill's description is the only trigger**, for every user of honed, not only here (built in PR #27). The agent
-  does not wait to be asked. It reflects after recovering from a mistake or a wrong turn, when it learns or notices
-  something that would help future work, when a substantial piece of work is finished, before the context is
-  compacted, and, when no user is there to say the work is done, before its final answer. It does not reflect on a
-  trivial session, or when nothing happened since its last reflection.
-- The skill's steps say to recover from a mistake first and reflect then, and to reflect before the final answer: a
-  headless run's last message is its result (the Verifier saves it as `.verifier/answer.md`), so it must stay the
-  answer.
-- Neither the task nor a hook asks for a reflection. A forced one invites filler, which the curator would take as
-  evidence. A `Stop` hook that reminds the agent once is a fallback: opt-in, and an arm of its own if it is tried.
-- Every train run records its reflections and what triggered each. A run without one stays without one: no separate
-  reflector fills the gap.
-- The pilot reports **misses** (runs that graded badly and have no reflection) and **usefulness** (whether the
-  reflections are specific enough to curate from). Grades serve this analysis only; the agent never sees them. Many
-  misses mean rewording the skill first, and only then trying the hook.
-- Its tokens are part of the train run's. Train runs are never scored against each other, so no decision depends on
-  them; the cost report includes them.
-- *Accept:* with a scripted harness, a train run that reflects leaves its reflections in the candidate's journal with
-  the run's revision and their triggers, and one that does not is recorded as such. The run's saved answer is the
-  task's answer, not the reflection's. Nothing about grading is in the agent's project or prompt. Dev, monitor and
-  test runs have no `reflect` skill.
+The agent is still Claude Code, not LAB's own. LAB's text is in the prompt and not in the system prompt, skills load
+when they are needed, there is no `finish` tool, and the container has network access.
 
-**R7. An experience step instead of reflecting on dev.** The benchmark recipe's round becomes: run the release on the
-round's train tasks, reflect in session (R6), curate one change, guard against quoting test, monitor or dev, gate on
-dev.
-- Dev runs are never reflected on.
-- The curator also sees the last rejected candidates of this release, with their diffs and scores.
-- *Accept:* a scripted round reflects only on train runs, and a second round after a rejection shows the curator the
-  rejected change.
+## Grading by hand
 
-**R8. Arms.** The design choices are switches of the recipe, and an arm is a named set of them, recorded with every
-run.
-- What feeds the curator: the reflections (default), none, or shuffled ones (placebo).
-- What the curator may change: anything (default), instructions only, or mechanisms only.
-- Candidates per round, and the gate (margin, significance).
-- Static arms: a configuration that is only run, never evolved (the seed, a static expert prompt).
-- *Accept:* each arm runs end to end in a scripted test, and its records name the arm.
+LAB's grader, `lab_core.evaluation.run_eval`, scores the test runs. The person who runs the experiment starts it, from
+the LAB checkout in honed's cache, on copies of the runs' `output/` folders. honed does not start it, read its scores
+or add them up. The README has the steps and a script for all runs of a test.
 
-**R9. The learning curve.** Every `MONITOR_EVERY` rounds (default 2) the release runs on monitor, recorded as such.
-- *Accept:* the report shows each arm's monitor score by round.
+- **It is LAB's own code,** so matching the deliverables, extracting their text, the judge prompt and the verdicts are
+  LAB's. honed's grader differs in each of these.
+- **It has a Python environment of its own,** outside honed's, with Python 3.12 or 3.13. The package `lab-core` on PyPI
+  is not Harvey's and must not be installed.
+- **It works with `anthropic` 2.** An earlier version of this note asked for an older one, because LAB v1.4.0's judge
+  calls that set a temperature fail with version 2. The pinned commit has the fix, and its lock file has 2.18.0.
+- **The judges are LAB's standard pair,** `claude-sonnet-4-6` and `gpt-5.5`, whose scores are averaged. Their keys are
+  kept apart from the agent's credentials, which its container gets.
+- **A criterion without a verdict is not a failed one.** LAB then writes no average, and the run has to be graded
+  again.
 
-### Phase 3: comparing and running
+The options, folders and requirements are in [Grading by hand with `run_eval`](#grading-by-hand-with-run_eval).
 
-**R10. `honed benchmark compare`.** Arms side by side on the tasks they share: paired differences clustered by task,
-bootstrap intervals and a sign test, the learning curve and its slope, the dev-vs-test gap, the gain on areas the arm
-never trained on, context size over rounds, and cost per point.
-- It refuses to compare records whose identities differ beyond what their arms vary (R4).
-- *Accept:* on synthetic records it reproduces known differences and refuses a mismatched pair.
+## Facts about LAB at the pinned commit
 
-**R11. A report for every round.** `report.html` for every round, a proposal or not, with the round's decision.
-- *Accept:* a round without a proposal leaves `report.html` beside `decision.json`.
+Read in harvey-labs at `d2c8fbbb91f381591e27ce7ed08d2a22969b0a00` (18 December 2026), the commit the example pins. The
+file paths below are in that repository. LAB's text and skills are fetched with its tasks, not committed here.
 
-**R12. A runner fit for long experiments.** `examples/legal-bench/run.sh` takes a persistent folder (required, or a
-default under the user's home), `--no-test`, and carries on an interrupted round with `honed evolve` instead of
-setting the project up again.
-- *Accept:* stopping a round on `MAX_RUNS` and running the script again finishes it.
+### Paths to fetch
 
-## The protocol these serve
+The system prompt and the skills are both inside `lab_core`. So `benchmark.json` lists `lab_core` and the split's 24
+practice areas (`tasks/<area>`), and nothing else is needed. The commit has 2,010 tasks in 27 areas; `contracts`,
+`firm-knowledge` and `diligence` are the three that are not fetched.
 
-- **Splits:** train (about 1,080 tasks, 24 drawn fresh each round), monitor (48), dev (24, the gate only), test
-  (100, once per arm at the end), transfer (new areas, once per arm at the end). Dev and test keep the
-  harness-optimization study's task ids. Its numbers come from an older LAB, so they are background: every comparison
-  is with our own A0, on the same release and judges.
-- **Arms:** A0 the seed (bare and LAB-parity), A1 honed in full (two seeds), A2 the placebo curator, A3 a static
-  expert prompt at the same spend, A4 the seed run again (noise and judge drift). A1 against A0 shows a gain; A1
-  against A2 shows that it comes from experience. Optionally today's recipe that reflects on dev, to show the
-  overfitting.
-- **Measures:** the pooled criterion pass rate is primary; all-pass is reported but too sparse to decide on (0 to 5%
-  on 100 tasks is five tasks). Test-100 × 1 run detects a gain of about 3 points; use 2 runs if about 2 is
-  expected. Rounds: 10 to 12.
-- **Exploring safely:** try any number of arms on monitor and dev. Fix the arms to report before anything runs on
-  test, and run each of them on test once.
-- **Cost:** a pilot (3 rounds, 6 train tasks, a dev sample) to calibrate, roughly $150–400. A minimal credible study
-  (A0 to A3, one curve, one seed) roughly $4–8k; the full study $12–25k. These predate the second judge and the
-  transfer runs. LAB's judges are called through the API, with keys for Anthropic and OpenAI. Calibrate with the
-  pilot before committing.
+### System prompt
+
+`lab_core/harness/system_prompt.md`, 1,435 characters. It describes the workspace (the documents, the output folder and
+the skills' scripts), forbids reading `task.json`, and says which tool to use for what. It ends by sending the agent to
+the skill manuals, which it expects right after it.
+
+- **It has no placeholders** to fill in. It names three environment variables, `WORKSPACE_DIR`, `DOCUMENTS_DIR` and
+  `OUTPUT_DIR`. LAB's harness sets them; it does not substitute them into the text.
+- `build_system_preamble` in `lab_core/harness/run.py` adds a block about LAB's `finish` tool when that tool is on (the
+  default). The file does not contain that block.
+- Claude Code differs from what the text says:
+    - Its tools have other names than LAB's `read`, `write`, `edit` and `bash`.
+    - Its skills load when they are needed. LAB appends the skill manuals to the system prompt.
+    - Its relative paths are relative to the working folder. LAB sends relative `write` and `edit` paths to `output/`.
+
+### Skills
+
+`lab_core/harness/skills/docx`, `lab_core/harness/skills/pptx` and `lab_core/harness/skills/xlsx`. Each has a
+`SKILL.md`, with `name` and `description` in its frontmatter, and a `scripts/` folder, which LAB's harness copies to
+`skills/<name>/scripts/` in the workspace. They are 29 files in all, and **none is binary**.
+
+- **`docx`**: `accept_changes.py`, `comments_add.py`, `generate_from_md.py`, `pack.py`, `redline.py`, `soffice.py`,
+  `template_fill.py`, `unpack.py`, `validate.py`.
+    - Tools: LibreOffice (`soffice`), `pandoc`.
+    - Python libraries: `lxml`, `python-docx`, `diff_match_patch`, `docxtpl`.
+- **`pptx`**: `deterministic_qa.py`, `edit_shape.py`, `generate_marp.sh`, `generate_pptxgenjs.js`, `pack.py`,
+  `soffice.py`, `thumbnail.py`, `unpack.py`, `validate.py`.
+    - Tools: LibreOffice (`soffice`), Node with `pptxgenjs`, `marp`, `pdftoppm`.
+    - Python libraries: `lxml`, `python-pptx`, `defusedxml`. The skill also mentions `markitdown`.
+- **`xlsx`**: `build_workbook.py`, `pack.py`, `recalc_libreoffice.py`, `recalc_pure_python.py`, `scan_errors.py`,
+  `soffice.py`, `unpack.py`, `validate.py`.
+    - Tools: LibreOffice (`soffice`).
+    - Python libraries: `lxml`, `openpyxl`, `xlcalculator`.
+
+### Split and starting configurations
+
+- All 24 dev and 100 test ids of `split.json` exist at the commit.
+- **None of the 124 tasks has a `docs_dir`.** 250 tasks at the commit have one, all in `firm-knowledge`.
+- **Neither starting configuration shares eight words with a test task.** `bare` is the example's `CLAUDE.md`;
+  `lab-parity` is that file and all files of the three skills. This was checked with `honed.benchmark.leaks` and
+  `words=8`. Its background was all 2,010 tasks, so text that several of them share does not count.
+
+### Grading by hand with `run_eval`
+
+From a checkout of the pinned commit:
+
+```sh
+python -m lab_core.evaluation.run_eval --run-id <id> --task <area>/<task>
+```
+
+| Option | Meaning |
+| --- | --- |
+| `--run-id`, `--task` | Required: the name of the run's folder, and the task's id |
+| `--judges MODEL [MODEL]` | One or two judges; the scores of two are averaged. Default: `claude-sonnet-4-6` and `gpt-5.5` |
+| `--judge-model MODEL` | An older option for a single judge, used instead of `--judges` |
+| `--dual` | Used instead of `--judges` and `--judge-model` |
+| `--parallel N` | Default: 6 |
+| `--verbose` | |
+
+**Folders.** The root is `LAB_ROOT`, or else the checkout that `lab_core` was imported from (`lab_core/paths.py`).
+
+| Path under the root | Use |
+| --- | --- |
+| `tasks/<area>/<task>/task.json` | Read: the task and its criteria |
+| `results/<run-id>/output/` | Read: the deliverables |
+| `results/<run-id>/metrics.json` | Read if it exists: cost and document coverage |
+| `results/<run-id>/scores.json` | Written with one judge |
+| `results/<run-id>/scores_<judge>.json` | Written with two judges, one file for each |
+| `results/<run-id>/scores_dual.json` | Written with two judges: the average. Not written if any criterion stays ungraded |
+
+**Keys.** `ANTHROPIC_API_KEY` and `OPENAI_API_KEY`, from the environment or from `.env` in the root, which never
+overrides a variable that is already set. `OPENAI_BASE_URL` also works.
+
+**What it needs:**
+
+- Python 3.12 or 3.13 (`requires-python = ">=3.12,<3.14"` in `pyproject.toml`).
+- pandoc 3.5 or later on the path, for `.docx` deliverables. LAB uses 3.11 (`lab_core/sandbox/install_pandoc.sh`).
+- `anthropic>=0.77.0`, `openai>=1.50.0`, `google-genai>=1.51.0`, `httpx`, `pdfplumber`, `markitdown`, `openpyxl`,
+  `python-pptx` and `pandas`, and `matplotlib` and `seaborn` for its charts. LAB's `uv.lock` has `anthropic` 2.18.0,
+  which works: this commit has the fix for judge calls that set a temperature.
+
+## Not built: milestone 2
+
+- **Automatic grading.** `grade.sh` will start LAB's `run_eval` for each test run in a separate process, check that
+  every criterion has a verdict from every judge, and try a failed grading again. Then one **result table** shows the
+  two versions side by side: the pooled criterion pass rate (the main measure), the all-pass rate, and the tokens and
+  cost per task.
+- **The `lab` extra.** `honed[lab]` will install the libraries LAB's grader imports, with `anthropic` 2, so that
+  grading runs with honed's own Python.
+- **Test attempts and `--again`.** A finished test cannot be repeated in the same experiment today. An attempt will be
+  a new set of runs, kept beside the earlier ones.
+- **A round that is safe to repeat.** A stop inside a round's `run` or `apply` can leave a proposal open or a release
+  half made, which a person has to finish or discard. Both will go on from where they stopped, for `/evolve` too.
+- **Runs folders keyed by the setup.** The recipe and `honed benchmark test` will name their runs folders by the setup
+  record's key and the grader, so another model, image or judge makes new runs. `Benchmark.load` and a resumed
+  `Verifier.verify` will refuse old runs that have no setup record.
+- **`honed benchmark check`** will report a split's tasks that have a `docs_dir`, and a missing `lab_core`, as problems
+  of the benchmark.
+
+## Not built: left for later
+
+None of these is specified in detail.
+
+- **Train and monitor splits.** Learning uses the dev split's 24 tasks. The same 24 practice areas have 1,127 more
+  tasks that are in neither dev nor test. A `train` split would draw fresh tasks from them, and a `monitor` split would
+  be held out from learning. A `transfer` split would come from areas never learned from (C4).
+- **The learning curve.** Versions between the first and the last are never tested. Running some of them on `monitor`
+  would show whether the configuration keeps improving (C3).
+- **Arms and the placebo.** An arm is a named set of design choices: what feeds the curator (the reflections, none, or
+  shuffled ones as a placebo), what it may change, and static configurations that are only run. A gain over the placebo
+  would show that it comes from experience (C2). Today `--arm` only names an experiment.
+- **`honed benchmark compare`.** Arms side by side on the tasks they share, with paired differences, intervals and cost
+  per point. It would refuse runs whose setup records differ in anything but what the arms vary.
+- **A report for every round.** `report.html` is written only for a round with a proposal.
 
 ## Out of scope
 
-- Reflecting after grading, with the score. Real sessions have no score, and the claims do not need it. It is a
-  possible later experiment if the pilot shows that the agent misses its own mistakes.
-- Harnesses other than Claude Code for R6. Codex, Pi and OpenCode keep the separate reflector for now.
+- Reflecting after grading, with the score. Real sessions have no score, and the claims do not need it.
+- Harnesses other than Claude Code in an experiment.
 - Vals' HLAB leaderboard: it scores a private task set honed cannot run.
-- Publishing runs to a shared store, and running arms on several machines.
-- Running the full study: this change builds what it needs; the pilot is the only paid run.
+- Publishing runs to a shared store, and running experiments on several machines.
 
 ## Decisions
 
-- The agent decides when to reflect, inside the episode, and does not know the score (R6). That is how honed is used,
-  and it supports the stronger claim. The risk is a weak signal: on open-ended work the agent may not see that it
-  did badly. The pilot's misses (R6) show how often that happens.
-- The test split, the dev split and their ids stay the study's.
-- The pooled criterion pass rate is the primary measure.
-- LAB is v1.4.0 for tasks, rubrics and grading. Moving to a later release means running A0 again.
-- Grading calls LAB's own code (R2) rather than reimplementing it.
-- `claude-sonnet-4-6` alone judges while evolving; LAB's standard pair judges the final results.
-- The baseline is our own A0, not the published numbers of the earlier study.
-
-## Open questions
-
-- How many `transfer` tasks to draw, and whether every new task loads in honed's `lab` format (not checked yet).
-- `TRAIN_PER_ROUND` and `MONITOR_EVERY` defaults: 24 and 2 are proposals to calibrate with the pilot.
-- Whether the reflecting agent should also see the configuration's diff since the last release.
+- The agent decides when to reflect, inside the session, and does not know a score. That is how honed is used, and it
+  supports the stronger claim. The risk is a weak signal: on open-ended work the agent may not see that it did badly.
+- Learning has no gate: every change that quotes no test task is released, also one that makes the agent worse. The
+  test shows what the changes came to together.
+- Dev and test keep the harness-optimization study's task ids.
+- The pooled criterion pass rate is the primary measure. The all-pass rate is too sparse to decide on: 5% of 100 tasks
+  is five tasks.
+- Grading uses LAB's own code rather than a copy that has to follow each of its releases.
+- The baseline is the experiment's own first version, on the same pin and judges. Moving the pin means a new
+  experiment.

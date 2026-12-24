@@ -2,6 +2,7 @@
 real ``submit_grading`` tool."""
 
 import json
+import subprocess
 import urllib.request
 from contextlib import contextmanager
 from pathlib import Path
@@ -18,11 +19,14 @@ from honed.verification import (
     WITHOUT_SKILL,
     AssertionResult,
     BaseGrader,
+    Benchmark,
     Eval,
     Evals,
+    Grading,
     GradingSubmission,
     Incomplete,
     Verifier,
+    grading,
     limit_reached,
     run_script,
 )
@@ -167,7 +171,7 @@ def test_the_verifier_compares_the_candidate_with_and_without_the_skill(agent, t
     assert flagged["always_fail"] == [] and saved["errors"] == []
 
 
-def test_a_run_that_fails_counts_as_failing_every_assertion(agent, tmp_path):
+def test_a_run_that_reaches_its_time_limit_fails_every_assertion(agent, tmp_path):
     evals = Evals.load(write_evals(tmp_path / "skill", CASES))
     benchmark = Verifier(runtime=Agent(fail_on=1), grader=Grader(), unsafe_host=True).verify(
         agent, evals, baseline=agent, into=tmp_path / "out")
@@ -176,8 +180,76 @@ def test_a_run_that_fails_counts_as_failing_every_assertion(agent, tmp_path):
     assert benchmark.configurations == (WITH_SKILL, OLD_SKILL)
     assert benchmark.to_dict()["errors"] == [{"eval": 1, "configuration": WITH_SKILL, "run": 1,
                                               "error": "timeout: did not finish"}]
+    assert benchmark.no_result == {WITH_SKILL: 0, OLD_SKILL: 0}
     with pytest.raises(ValueError, match="new folder"):
         Verifier(runtime=Agent(), grader=Grader(), unsafe_host=True).verify(agent, evals, into=tmp_path / "out")
+
+
+CRASHES = [ReflectionError("runtime_failed", "claude failed: 502"), ReflectionError("sandbox", "no docker"),
+           ReflectionError("incomplete", "Claude turn failed: API Error"), ReflectionError("something_new", "?")]
+
+
+@pytest.mark.parametrize("error", CRASHES, ids=lambda error: error.code)
+def test_a_crashed_run_has_no_result_and_is_made_again_on_resume(agent, tmp_path, error):
+    evals = Evals.load(write_evals(tmp_path / "skill", FIVE[:2]))
+    into = tmp_path / "out"
+
+    def verify(worker):
+        return Verifier(runtime=worker, grader=CountingGrader(), unsafe_host=True).verify(
+            agent, evals, into=into, configurations=(True, False), record=False, resume=True)
+
+    benchmark = verify(Agent(fail_on=1, error=error))
+    assert not benchmark.runs[0].graded and not (into / "eval-1" / WITH_SKILL / "run-1" / "grading.json").exists()
+    for found in (benchmark, Benchmark.load(into)):
+        assert found.no_result == {WITH_SKILL: 1, WITHOUT_SKILL: 0}
+        assert found.summary(WITH_SKILL)["pass_rate"]["mean"] == found.summary(WITH_SKILL)["all_pass_rate"]["mean"] == 1
+        assert found.summary(WITH_SKILL)["tokens"]["mean"] > 0 and found.per_eval(WITH_SKILL) == {"2": 1.0}
+        assert [entry["run"] for entry in found.to_dict()["errors"]] == [1]
+    worker = Agent()
+    again = verify(worker)
+    assert worker.calls == 1 and again.no_result[WITH_SKILL] == 0 and len(again.per_eval(WITH_SKILL)) == 2
+
+
+def test_a_run_whose_grading_failed_has_no_result_and_is_only_graded_again(agent, tmp_path):
+    class Broken(CountingGrader):
+        def judge(self, *args):
+            raise ReflectionError("incomplete", "the grader did not submit a grading")
+
+    evals = Evals.load(write_evals(tmp_path / "skill", CASES))
+    into = tmp_path / "out"
+
+    def verify(worker, grader):
+        return Verifier(runtime=worker, grader=grader, unsafe_host=True).verify(
+            agent, evals, into=into, configurations=(True, False), record=False, resume=True)
+
+    broken = verify(Agent(), Broken())
+    assert broken.no_result[WITH_SKILL] == 1 and broken.runs[0].error.startswith("grading incomplete")
+    worker = Agent()
+    fixed = verify(worker, CountingGrader())
+    assert worker.calls == 0 and fixed.no_result[WITH_SKILL] == 0 and fixed.runs[0].grading.pass_rate == 1.0
+
+
+def test_an_older_verification_that_scored_a_crash_as_failed_is_read_as_no_result(agent, tmp_path):
+    evals = Evals.load(write_evals(tmp_path / "skill", CASES))
+    into = tmp_path / "out"
+    Verifier(runtime=Agent(fail_on=1, error=CRASHES[0]), grader=CountingGrader(), unsafe_host=True).verify(
+        agent, evals, into=into, configurations=(True, False), record=False)
+    (into / "eval-1" / WITH_SKILL / "run-1" / "grading.json").write_text(
+        json.dumps(Grading.failed(evals.evals[0], "the run did not finish (runtime_failed)").to_dict()))
+    old = Benchmark.load(into)
+    assert old.no_result[WITH_SKILL] == 1 and old.per_eval(WITH_SKILL) == {} and old.assertions()["always_fail"] == []
+
+
+def test_a_script_docker_could_not_start_did_not_fail(tmp_path, monkeypatch):
+    def docker(stderr):
+        monkeypatch.setattr(Docker, "check", lambda self: None)
+        monkeypatch.setattr(grading.subprocess, "run", lambda command, **_: subprocess.CompletedProcess(
+            command, 125, "", stderr))
+        return run_script("test -f x", tmp_path, Docker("honed-agent"))
+
+    with pytest.raises(ReflectionError, match="daemon"):
+        docker("docker: Error response from daemon: no space left on device")
+    assert not docker("the script's own 125").passed
 
 
 def test_the_agent_under_test_runs_only_in_a_sandbox_unless_allowed(agent, tmp_path):
@@ -191,6 +263,29 @@ def test_the_agent_under_test_runs_only_in_a_sandbox_unless_allowed(agent, tmp_p
         Verifier(runtime=Agent(), unsafe_host=True).verify(agent, Evals.model_validate(
             {"skill_name": "other", "evals": []}), into=tmp_path / "x")
     assert isinstance(Verifier("codex").grader.runtime, CodexRuntime) and isinstance(Verifier().runtime.sandbox, Host)
+
+
+def test_a_case_gets_its_folders_and_variables_before_the_agent_starts(agent, tmp_path):
+    seen = []
+
+    class Filer(Agent):
+        def task(self, project, prompt, *, home=None, unsafe_host=False, env=None):
+            seen.append((project, list((project / "output").iterdir()), env))
+            return super().task(project, prompt, home=home, unsafe_host=unsafe_host)
+
+    case = {**CASES[0], "folders": ["output"], "variables": {"OUTPUT_DIR": "{project}/output", "STYLE": "{plain}"}}
+    evals = Evals.load(write_evals(tmp_path / "skill", [case]))
+    benchmark = Verifier(runtime=Filer(), grader=Grader(), unsafe_host=True).verify(agent, evals, into=tmp_path / "out")
+    assert len(seen) == 2 and not any(run.error for run in benchmark.runs)
+    for project, found, env in seen:
+        assert project.is_absolute() and found == []
+        assert env == {"OUTPUT_DIR": f"{project}/output", "STYLE": "{plain}"}
+
+
+@pytest.mark.parametrize("folder", ["../output", "/tmp/output"])
+def test_a_cases_folders_stay_inside_its_project(folder):
+    with pytest.raises(ValueError, match="outside the project"):
+        Eval(id=1, prompt="p", folders=[folder])
 
 
 def test_script_assertions_pass_on_a_zero_exit(tmp_path):
@@ -269,6 +364,18 @@ def test_pi_and_opencode_run_a_task_with_the_projects_own_setup(commands, tmp_pa
     with pytest.raises(ReflectionError, match="sandbox"):
         PiRuntime().task(tmp_path, "Chart it")
     assert Verifier("pi").runtime.harness == "pi" and Verifier("opencode").runtime.harness == "opencode"
+
+
+@pytest.mark.parametrize("harness", ["claude", "codex", "pi", "opencode"])
+def test_a_tasks_variables_reach_the_agents_process_in_docker_and_on_the_host(commands, tmp_path, harness):
+    variables = {"OUTPUT_DIR": "/p/output"}
+    runtimes.RUNTIMES[harness](sandbox=Docker("img")).task(tmp_path, "Chart it", env=variables)
+    runtimes.RUNTIMES[harness]().task(tmp_path, "Chart it", unsafe_host=True, env=variables)
+    (docker, _, _), (host, _, environment) = commands
+    assert "--env=OUTPUT_DIR=/p/output" in docker[:docker.index("img")]
+    assert host[0] == harness and environment["OUTPUT_DIR"] == "/p/output"
+    if harness == "opencode":  # Its own variables stay.
+        assert '--env=OPENCODE_PERMISSION={"*": "allow"}' in docker and "OPENCODE_PERMISSION" in environment
 
 
 def test_a_verification_is_committed_with_the_workspace_and_leaves_its_revision(agent, tmp_path):

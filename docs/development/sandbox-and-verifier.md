@@ -108,9 +108,9 @@ For each eval × configuration (`with_skill`: the candidate; `without_skill` or 
 for `output/` does not take it for that folder; runs verified into `outputs/` before still load), plus `run.json`,
 `timing.json` and `grading.json`. Claude Code, Codex, Pi and OpenCode can run tasks. `parallel`, `retries` (a harness
 that exited without output) and `keep_sessions` (the harness's session store, never the sandbox home) are options.
-`resume=True` carries on a verification into the same folder: finished runs are kept, runs whose grading hit a
-usage limit are graded again, and `max_runs` caps the new runs of one call. When runs are left, `verify` raises
-`Incomplete` and records nothing.
+`resume=True` carries on a verification into the same folder: finished runs are kept, runs whose grading
+failed are graded again, runs without a result are made again, and `max_runs` caps the new runs of one call. When
+runs are left, `verify` raises `Incomplete` and records nothing.
 
 ### Grading
 
@@ -122,7 +122,10 @@ usage limit are graded again, and `max_runs` caps the new runs of one call. When
 - *Built:* the grader is a role (`honed.roles`): `AgenticGrader` as above, or `ProceduralGrader`, which converts
   the deliverables to text in the sandbox and makes one cached model call per criterion. The grader's own usage is
   kept in `grading.json` as `grader_usage`, which benchmark budgets price rounds from.
-- Each run gets `grading.json`: `assertion_results[{text, passed, evidence}]` and `summary{passed, failed, total,
+- A run that reached its time limit fails every assertion. Any other error leaves the run without a result
+  (`Run.no_result`): no `grading.json`, in no mean, counted in `benchmark.json` as `no_result`. An unknown error has
+  no result either, so a new kind of crash is never scored as a failure.
+- Each graded run gets `grading.json`: `assertion_results[{text, passed, evidence}]` and `summary{passed, failed, total,
   pass_rate}`.
 
 ### Aggregating

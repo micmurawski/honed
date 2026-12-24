@@ -134,9 +134,9 @@
   ],
   "source": {
     "git": "https://github.com/harveyai/harvey-labs",
-    "commit": "38936c4f07aa20c84b79abff7b4ad82d1f5902a9"
+    "commit": "d2c8fbbb91f381591e27ce7ed08d2a22969b0a00"
   },
   "seed": 20260611,
   "built_by": "legal_agent_bench/splits/build_split.py in https://github.com/JoelNiklaus/harness-optimization",
-  "note": "The dev and test ids of the harness-optimization study (MIT licence; see NOTICE.md), so results compare with its published numbers. Redraw with `honed benchmark split` to make a split of your own."
+  "note": "The dev and test ids of the harness-optimization study (MIT licence; see NOTICE.md). Redraw with `honed benchmark split` to make a split of your own."
 }
