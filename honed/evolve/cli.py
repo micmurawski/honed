@@ -92,7 +92,7 @@ def install_evolve_skill_command(project: Path, harness: str, runtime: str | Non
 @_errors
 def install_reflect_skill_command(project: Path | None, global_: bool, harnesses: tuple[str, ...]) -> None:
     """Install /reflect on its own for each HARNESS: the session's agent reflects on the configuration installed for
-    its harness, at a milestone, in the session. Reflections are kept in the session index, beside their
+    its harness, in the session, when it decides to. Reflections are kept in the session index, beside their
     sessions (`honed sessions query 'select:reflection'`). With --global, /reflect is offered in every project."""
     from .setup import install_reflect_skill, install_reflect_skill_global
 
@@ -480,7 +480,7 @@ def reflect() -> None:
 @click.option("--project", type=PROJECT, default=Path("."), show_default=True)
 @click.option("--harness", type=click.Choice(REFLECT_HARNESSES),
               help="The harness this session runs in (default: the one the project evolves, or the only one).")
-@click.option("--trigger", help="Why now: the milestone, e.g. 'tests green after the retry fix'.")
+@click.option("--trigger", help="Why now, e.g. 'tests green after the retry fix'.")
 @_json_option
 @_errors
 def reflect_begin_command(project: Path, harness: str | None, trigger: str | None, as_json: bool) -> None:

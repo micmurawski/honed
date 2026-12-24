@@ -115,11 +115,25 @@ class Evolution:
                  f'-call:{quoted(EVOLVE_COMMAND)}', f"harness:{quoted(harness)}"]
         if cutoffs:
             terms.append(f"after:{max(cutoffs).astimezone(UTC).isoformat()}")
-        found = [match.session for match in self._sessions.query(" ".join(terms))]
+        found = [match.session for match in self._sessions.query(" ".join(terms)) if match.session is not None]
         found = [meta for meta in found if cutoffs == [] or (meta.started_at or "") > max(cutoffs).astimezone(
             UTC).isoformat(timespec="microseconds")]  # After the cutoff, as before: strictly.
         self.found = len(found)
         return Batch(self._sessions.get(meta.id) for meta in found[:limit])
+
+    def run_sessions(self, harness: str, runs: Sequence[Any]) -> list[Session]:
+        """The sessions of benchmark runs (``honed.verification.Run``s kept with ``keep_sessions``), indexed so they
+        can be handed to a reflector like the project's own; a run whose session is not found is skipped."""
+        found: list[Session] = []
+        for run in runs:
+            if run.store is None or run.session_id is None:
+                continue
+            self._sessions.add_harness_store(harness, run.project.resolve(), home=run.store)  # type: ignore[arg-type]
+            try:
+                found.append(self._sessions.get(run.session_id))
+            except (KeyError, LookupError, ValueError) as error:
+                self.log.warning(f"{run.folder}: session {run.session_id} not found in its store ({error})")
+        return found
 
     def _register_reflections(self) -> None:
         """Make the project's reflections (its files and its workspace's journals) part of the session index."""

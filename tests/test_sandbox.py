@@ -14,9 +14,17 @@ import pytest
 
 from honed.reflection import ReflectionError, Reflector, runtimes
 from honed.reflection.mcp import ToolSpec, serve
-from honed.reflection.runtimes import ClaudeRuntime, CodexRuntime, ToolEndpoint
-from honed.sandbox import Docker, Host, Room, SandboxError, home_for
+from honed.reflection.runtimes import (
+    AntigravityRuntime,
+    ClaudeRuntime,
+    CodexRuntime,
+    OpenCodeRuntime,
+    PiRuntime,
+    ToolEndpoint,
+)
+from honed.sandbox import Docker, Host, Room, Sandbox, SandboxError, home_for
 from honed.sessions import InstalledSession
+from honed.verification.grading import run_in_sandbox
 
 from .sessions.test_round_trip import SESSION
 from .test_reflection import GOOD, SCHEMA, Scripted, answer
@@ -99,6 +107,16 @@ def test_credentials_given_as_variables_stay_off_the_command_line(docker, calls,
     with CodexRuntime(sandbox=sandbox).conversation(tmp_path, ToolEndpoint("http://127.0.0.1:1/m")) as talk:
         talk.send("Review")
     assert calls[0]["env"] == {"ANTHROPIC_API_KEY": "secret"}  # The docker client passes the value on.
+
+
+def test_a_grading_script_gets_the_variables_too(monkeypatch, tmp_path):
+    seen = []
+    monkeypatch.setattr(Docker, "check", lambda self: None)
+    monkeypatch.setattr("honed.verification.grading.subprocess.run", lambda command, **kwargs: seen.append(
+        (command, kwargs)) or subprocess.CompletedProcess(command, 0, "", ""))
+    run_in_sandbox(["true"], tmp_path, Docker("img", env={"TOKEN": "secret"}))
+    command, kwargs = seen[0]
+    assert "--env=TOKEN" in command and kwargs["env"]["TOKEN"] == "secret"
 
 
 def test_every_docker_sandbox_checks_its_own_files(monkeypatch, tmp_path):
@@ -225,6 +243,64 @@ def test_the_sandbox_is_given_to_the_runtime_once():
     assert isinstance(Reflector("codex").runtime.sandbox, Host)
     with pytest.raises(ValueError, match="to the runtime"):
         Reflector(runtime=CodexRuntime(), sandbox=Docker("img"))
+
+
+def stand_in(monkeypatch, folder, name, script):
+    """Put a shell script called ``name`` first on the path."""
+    folder.mkdir(exist_ok=True)
+    (folder / name).write_text(f"#!/bin/sh\n{script}\n")
+    (folder / name).chmod(0o755)
+    monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ['PATH']}")
+
+
+def test_a_docker_image_is_known_by_its_local_id(monkeypatch, tmp_path):
+    stand_in(monkeypatch, tmp_path / "bin", "docker",
+             'if [ "$*" = "image inspect --format {{.Id}} img" ]; then echo sha256:abc; else echo; exit 1; fi')
+    assert Docker("img").image_id() == "sha256:abc"
+    assert Docker("gone").image_id() == "unknown"
+    monkeypatch.setenv("PATH", str(tmp_path))
+    assert Docker("img").image_id() == "unknown"  # No docker at all.
+
+
+class Jail(Sandbox):
+    """A sandbox of the user's own, which only runs the command."""
+
+    def wrap(self, command, room, *, env, name):
+        return list(command)
+
+
+def test_this_machine_has_no_image_and_a_sandbox_of_ones_own_does_not_know_it():
+    assert Host().image_id() is None
+    assert Jail().image_id() == "unknown"
+
+
+@pytest.mark.parametrize(("runtime", "program"), [
+    (ClaudeRuntime, "claude"), (CodexRuntime, "codex"), (PiRuntime, "pi"), (OpenCodeRuntime, "opencode")])
+def test_a_runtime_reports_its_harness_version_from_inside_its_sandbox(runtime, program, monkeypatch, tmp_path):
+    class Labelled(Jail):
+        def wrap(self, command, room, *, env, name):
+            assert room.home is not None  # Never the user's own home.
+            return ["env", "INSIDE=yes", *command]
+
+    stand_in(monkeypatch, tmp_path / "bin", program, 'echo "2.1.0 $1 $INSIDE"; echo "a second line"')
+    assert runtime(sandbox=Labelled()).version() == "2.1.0 --version yes"
+    assert runtime().version() == "2.1.0 --version"  # On this machine.
+
+
+def test_a_version_that_cannot_be_read_is_unknown(docker, monkeypatch, tmp_path):
+    runtime = ClaudeRuntime(sandbox=Jail())
+    stand_in(monkeypatch, tmp_path / "bin", "honed", "echo 0.4.3")
+    stand_in(monkeypatch, tmp_path / "bin", "broken", 'echo "Usage: broken"; exit 2')
+    stand_in(monkeypatch, tmp_path / "bin", "silent", "true")
+    assert runtime.version_of("honed") == "0.4.3"
+    assert [runtime.version_of(name) for name in ("broken", "silent", "not-installed")] == ["unknown"] * 3
+    assert Scripted().version() == AntigravityRuntime().version() == "unknown"
+
+    def broken(self):
+        raise SandboxError("Docker: cannot use image 'gone'")
+
+    monkeypatch.setattr(Docker, "check", broken)
+    assert ClaudeRuntime(sandbox=docker).version() == "unknown"
 
 
 def call(url, host=None):

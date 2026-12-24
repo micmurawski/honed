@@ -1,9 +1,10 @@
 """A project's sessions: the harness stores that hold them, and the cwd / tool-call filters that pick them."""
 
 import json
+import re
 
 from honed.sessions import Sessions
-from honed.sessions.stores import store_folders
+from honed.sessions.stores import claude_project_folder, store_folders
 
 
 def line(native, cwd, content, kind="user"):
@@ -53,3 +54,17 @@ def test_pi_folders_and_codex_store(tmp_path):
         [name, name.removesuffix("--") + "-lib--"])
     (tmp_path / "codex" / "sessions").mkdir(parents=True)
     assert store_folders("codex", project, home=tmp_path / "codex") == [tmp_path / "codex" / "sessions"]
+
+
+def test_a_claude_project_with_a_long_path_is_found_by_its_shortened_name(tmp_path):
+    # Claude Code keeps a folder name to 200 characters and adds a hash: seen with Claude Code 2.1 in a container.
+    project = tmp_path / ("a" * 110) / ("b" * 110)
+    home = tmp_path / "claude-home"
+    mangled = re.sub(r"[^A-Za-z0-9]", "-", str(project))
+    (home / "projects" / claude_project_folder(project)).mkdir(parents=True)
+    (home / "projects" / f"{mangled[:200]}-other").mkdir()  # Another project, cut to the same 200 characters.
+    assert [f.name for f in store_folders("claude", project, home=home)] == [claude_project_folder(project)]
+    # The name Claude Code 2.1 gave a 227-character working directory in a container.
+    seen = "/work/" + "a" * 110 + "/" + "b" * 110
+    assert claude_project_folder(seen) == re.sub(r"[^A-Za-z0-9]", "-", seen)[:200] + "-ggm1ts"
+    assert claude_project_folder("/home/me/app_1") == "-home-me-app-1"

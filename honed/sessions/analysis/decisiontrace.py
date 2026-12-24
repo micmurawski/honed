@@ -11,12 +11,16 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from itertools import pairwise
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
+from ..immutable import Record
 from ..models import Event
 from ..session import EventSequence, Trajectory
 from ..trajectories import _stream
 from .workgraph import WorkGraph, _compact, _mermaid_label, render_mermaid_png
+
+if TYPE_CHECKING:
+    from honed.reflection.mcp import ToolSpec
 
 
 @dataclass(frozen=True)
@@ -72,7 +76,7 @@ class DecisionTrace:
     @classmethod
     def from_events(
         cls,
-        events: Sequence[Event | Mapping[str, Any]],
+        events: Sequence[Event | Record | Mapping[str, Any]],
         *,
         session_id: str | None = None,
     ) -> DecisionTrace:
@@ -292,7 +296,7 @@ class DecisionTrace:
     def expand_source_events(self, event_ids: Sequence[str], *, max_chars: int = 6000) -> str:
         return self.source_graph.expand_source_events(event_ids, max_chars=max_chars)
 
-    def expansion_tool(self):
+    def expansion_tool(self) -> ToolSpec:
         return self.source_graph.expansion_tool()
 
     def render_png(self, filename: str | Path, *, direction: str = "LR", timeout: float = 60) -> Path:

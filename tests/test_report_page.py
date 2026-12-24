@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from honed.curation import Merger
-from honed.resources import CategoricalScale, AgentConfig
+from honed.resources import AgentConfig, CategoricalScale
 from honed.resources.evolution import evolution
 from honed.resources.report import render_report, write_report
 
@@ -92,3 +92,86 @@ def test_the_usage_view_sums_agent_runs(candidates, tmp_path):
     assert "By kind" in usage and "By round" in usage and "By harness and model" in usage and "Every agent run" in usage
     assert "43k" in usage and "$0.50" in usage  # The total of both runs; cost only where reported.
     assert run["label"] in usage and "outside a round" in usage
+
+
+@pytest.mark.skipif(NODE is None, reason="needs Node.js to run the page's script")
+def test_the_lineage_places_verified_candidates_and_links_pushed_branches(candidates, tmp_path):
+    from honed.resources.git import _git
+    from honed.verification import record_verification, verification_record
+    from honed.verification.grading import AssertionResult, Grading
+    from honed.verification.verifier import WITH_SKILL, WITHOUT_SKILL, Benchmark, Run
+
+    def merger(root, tool):
+        edit(root, "max 3", "max 2")
+        assert not tool("commit_change", message="Combine the limits")["error"]
+        tool("finish", summary="Combined.")
+
+    merged = Merger(runtime=ScriptedCurator(merger)).merge("Merge.", [candidates.one, candidates.two]).agent
+
+    def verify(agent, passes):  # A benchmark of two runs: the candidate passes `passes` of 2, the baseline 1 of 2.
+        results = lambda n: [AssertionResult("works", i < n, "seen") for i in range(1)]
+        runs = [Run(1, WITH_SKILL, i, tmp_path, Grading(results(1 if i <= passes else 0))) for i in (1, 2)]
+        runs += [Run(1, WITHOUT_SKILL, i, tmp_path, Grading(results(i == 1))) for i in (1, 2)]
+        record_verification(agent, verification_record(Benchmark("retry", runs), agent, None, harness="claude",
+                                                       model="m", sandbox="docker:honed-agent", isolated=True, runs=2))
+
+    verify(candidates.one, 1)
+    verify(merged, 2)
+    root = candidates.workspace.workspace
+    _git(root, "remote", "add", "origin", "git@github.com:acme/demo-agent-honed.git")
+    merge_branch = _git(merged.workspace, "rev-parse", "--abbrev-ref", "HEAD").decode().strip()
+    _git(root, "update-ref", f"refs/remotes/origin/{merge_branch}", merge_branch)  # Pushed; the candidates are not.
+
+    dataset = evolution(root)
+    assert {v["skill"] for v in dataset["verifications"]} == {"retry"} and len(dataset["verifications"]) == 2
+    assert dataset["remote"] == {"web": "https://github.com/acme/demo-agent-honed", "pushed": [merge_branch]}
+    page = tmp_path / "report.html"
+    page.write_text(render_report(dataset), encoding="utf-8")
+    result = json.loads(subprocess.run([NODE, str(HARNESS), str(page)], check=True, capture_output=True,
+                                       text=True, timeout=60).stdout)["lineage"]
+
+    assert result["nodes"] == 4  # The base, two candidates, the merge.
+    assert result["linked"] == 1 and f"https://github.com/acme/demo-agent-honed/tree/{merge_branch}" in result["html"]
+    assert result["skills"] == 1 and "100%" in result["html"]  # The merge is the best, so it is selected.
+    assert "docker:honed-agent" in result["html"] and result["unverifiedBand"]  # The base and one candidate.
+    assert result["local"] >= 1  # The merge's parents have no GitHub branch to link.
+    assert result["selectedAfter"] and result["tokensPressed"] and result["tokensAxis"]
+
+
+@pytest.mark.skipif(NODE is None, reason="needs Node.js to run the page's script")
+def test_the_lineage_scores_benchmark_runs_as_the_loop_does_and_marks_held_out_ones(candidates, tmp_path):
+    from honed.benchmark.score import Weights
+    from honed.verification import record_verification, verification_record
+    from honed.verification.grading import AssertionResult, Grading
+    from honed.verification.verifier import WITH_SKILL, Benchmark, Run
+
+    def merger(root, tool):
+        edit(root, "max 3", "max 2")
+        assert not tool("commit_change", message="Combine the limits")["error"]
+        tool("finish", summary="Combined.")
+
+    merged = Merger(runtime=ScriptedCurator(merger)).merge("Merge.", [candidates.one, candidates.two]).agent
+
+    def bench(agent, passes, split):  # Two trials of one case: the first `passes` of them pass.
+        runs = [Run(1, WITH_SKILL, i, tmp_path, Grading([AssertionResult("works", i <= passes, "seen")]))
+                for i in (1, 2)]
+        labels = {"name": "lab", "split": split, "held_out": split == "test", "weights": Weights().model_dump()}
+        record_verification(agent, verification_record(
+            Benchmark(f"lab-{split}", runs, (WITH_SKILL, "baseline")), agent, None, harness="claude", model="m",
+            sandbox="docker:honed-legal", isolated=True, runs=2, suite=labels))
+
+    bench(candidates.one, 1, "dev")
+    bench(merged, 2, "dev")
+    bench(merged, 0, "test")  # A held-out run never places the node: the merge stays best on dev.
+    dataset = evolution(candidates.workspace.workspace)
+    assert {v["benchmark"]["split"] for v in dataset["verifications"]} == {"dev", "test"}
+    page = tmp_path / "report.html"
+    page.write_text(render_report(dataset), encoding="utf-8")
+    result = json.loads(subprocess.run([NODE, str(HARNESS), str(page)], check=True, capture_output=True,
+                                       text=True, timeout=60).stdout)["lineage"]
+
+    html = result["html"]
+    assert result["scorePressed"] and "benchmark score (dev)" in html  # The loop's own score by default.
+    assert "· 1.500" in html and "· 0.750" in html  # Pooled + ½ all-pass: 1 + .5 and .5 + .25.
+    assert html.count('class="ln-test"') == 1 and "held-out test run" in html
+    assert "test · held out" in html and "lab <span" in html  # The selected merge lists both runs.

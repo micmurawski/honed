@@ -738,6 +738,12 @@ live, not a cache of them: they cost model calls, so deleting the index loses th
 journals — what a team shares — are read as a source too (`Sessions.add_reflections(project)`); a reflection stored
 in the index wins over a journal's copy.
 
+An [experiment](#experiment) has an index of its own, filled from each learning run's: when a session has finished,
+honed copies it and its reflections there. Inside the run a reflection records only the hash of the content it
+judged. If that is the content of the version the run had installed, the copy records the version's full revision
+(`version@rev_…`). A reflection on other content, because the agent edited its configuration during the task, is kept
+too, marked as such, and never curated from: its citations are of other lines. Importing a session twice adds nothing.
+
 The index joins reflections to the sessions they judge: by the session their evidence
 names, or — for an in-session reflection — by its **marker** (`honed-reflect:…`, printed into the transcript by
 `honed reflect begin`). Syncing tags the in-session reflection's own turns (`event_tags`, `reflection:<id>`), which
@@ -910,6 +916,274 @@ release becomes `main` or is installed is the pipeline's decision.
 | Merging | `curation.Merger(harness).merge(prompt, [candidate, …], into=…)` → `Merge` (`agent`, `branch`, `base`, `commits`, `entries`, `proposals`, `summary`) |
 | Versioning | `agent.release(version=None, part="patch", branch=None, include_scales=False, push=None)` → the agent at its new version; `resources.bump_version` |
 
+## Verification
+
+Checking that a candidate's skill does better than before, by running it
+([evaluating skills](https://agentskills.io/skill-creation/evaluating-skills); see `docs/guides/verification.md`).
+
+### Verifier
+
+The role that runs a skill's **evals** — test prompts, their input files, and
+**assertions** about the result — with the candidate (`with_skill`) and with a
+baseline (`old_skill`, or `without_skill`), several **runs** each. Each run
+installs one configuration into a fresh project and lets the agent work as its
+user would (`Runtime.task`: the project's settings, every tool), in a
+**sandbox**, since it runs commands. Unlike the reflector and the curator, it
+changes nothing: what it makes is a **benchmark**.
+
+Its runs are **task runs**: one case, one configuration, the agent once, and what
+it left (the project, the final answer, the usage, the time, and the setup record
+when given). The Verifier grades each one. A task run can also be made without
+grading. An ungraded run is not a failed one: it has no pass rate, and what needs
+a grading, such as a benchmark's summary, refuses it.
+
+### Grading
+
+Code checks a run's assertions first. An assertion whose deliverable is missing fails. A **script** passes when the
+shell command exits with 0. A **contains** or **pattern** assertion is matched against the deliverables. A **grader**
+judges the rest and gives each assertion, passed or failed, its **evidence**:
+
+- The agentic grader reads the run's project read-only and hands in through `submit_grading`, which refuses a grading
+  that is incomplete or unsupported.
+- The procedural grader reads the deliverables as text, and asks a model one cached call per criterion.
+
+### Benchmark
+
+Per configuration, the mean and standard deviation of the pass rate, time and
+tokens, and the **delta** between them; plus the assertions to look at again:
+ones that pass in every run of both configurations (they do not tell the skill
+apart), fail in every run, or pass only sometimes (flaky). Its summary is
+committed to the candidate's `verifications.jsonl`, a **verification record**
+that names the revision verified and the sandbox it ran in; the report's
+**Lineage** places every candidate by it.
+
+### Setup record
+
+What a run was made with. Every learning and test run of an experiment records one. Its **key** is a hash of the
+fields that make another setup:
+
+- the configuration's content, without the version label;
+- the harness and its version, the model, the reasoning effort and the time limit;
+- the text around the task's instructions, the benchmark's source, the split's fingerprint and the runs per task;
+- the image and the [run protocol](#run-protocol).
+
+honed's version and the experiment's name are recorded too, but are not part of the key.
+
+Two values stand for a missing one. `null` says that the field does not apply, or is left to a default that another
+field pins; it equals only `null`. `"unknown"` says that the field applies, but honed cannot tell its value.
+
+The harness's version is the one it reports inside the sandbox; a scripted or custom runtime's is `"unknown"` unless it
+reports one. The image is its local ID: `null` on this machine, `"unknown"` for a sandbox that cannot tell. Without a
+model the model is `"unknown"`, and without an effort the effort is `null`.
+
+The task text, the source and the split come from the evals' **provenance**. A [suite](#benchmark-suite) sets it: the
+source is `<git>@<commit>`, or a hash of the whole benchmark for one committed with the project, and the fingerprint is
+always the whole split's, also when only some of its cases are selected. Other evals, such as a skill's, are known by a
+hash of their cases and files, and have no task text and no split.
+
+**Comparing** two records gives the fields that differ, apart from those allowed to (by default the configuration);
+none means that the runs are comparable. A field that is `"unknown"` in either record equals nothing, so it is named
+as unknown. A run without a record is not comparable: "no setup recorded".
+
+### Run protocol
+
+The number that says how honed prepares and runs a task. It is raised by hand when honed changes that, so runs made
+before and after the change have different setups.
+
+### In code
+
+| Concept | Python |
+| --- | --- |
+| Evals | `verification.Evals.load(path)` → `Evals` (`skill_name`, `evals`: `Eval` with `prompt`, `expected_output`, `files`, `assertions`, `folders`, `variables`, `unsupported`) |
+| Verifying | `verification.Verifier(harness, sandbox=…).verify(candidate, evals, into=…, baseline=None, runs=1)` → `Benchmark` (`runs`, `summary(configuration)`, `delta`, `assertions()`) |
+| A run | `Runtime.task(project, prompt, env=None)` → `TaskRun` (`answer`, `usage`, `seconds`) |
+| Task run | `verification.run_task(evals, case, agent, runtime, into, setup=None)` → `Run` without a grading (`graded`, `setup`, `error`); reading its `grading` raises `Ungraded`, and a usage limit raises `LimitReached` |
+| Replay | `verification.replay(benchmark, evals, fix, grader, into=…)` → `Benchmark` of the runs after `fix` against the originals, graded again without running the agent |
+| Recording | `verification.record_verification(agent, verification_record(benchmark, …))` → a line of the workspace's `verifications.jsonl`, committed; `Verifier.verify` does it for a workspace's candidate |
+| Provenance | `Evals.provenance` → `verification.Provenance` (`task_text`, `source`, `split`); `Evals.with_provenance(provenance)` → the same evals with another |
+| Setup record | `verification.setup_record(agent, evals, runtime, runs=…, experiment=None)` → `verification.SetupRecord` (`key`, `to_dict()`, `from_dict(data)`), from `Runtime.version()`, `Sandbox.image_id()` and the evals' provenance; `verification.compare_setups(first, second, allow=("configuration",))` → the fields that differ |
+| Run protocol | `verification.RUN_PROTOCOL` |
+
+### Benchmark suite
+
+A benchmark kept in the project's repository (see `docs/guides/benchmarks.md`):
+`benchmark.json` pins its **source** (a git repository at one commit, fetched
+into a cache, or a committed folder) and its **format**; `split.json` lists
+the case ids of each **split**. The loop learns from **dev**; **held-out**
+splits (test) are only reported on, once per release, and a **leakage** scan
+refuses a configuration that quotes their cases. A **score** blends the pooled
+and all-pass rates with tokens, and a candidate is promoted only when it beats
+the release by a margin.
+
+The `lab` format uses LAB's own text: a task's prompt is the system prompt of
+LAB's harness (`lab_core/harness/system_prompt.md` in the source), word for
+word, then the task's instructions. The text is not part of the configuration.
+The project holds `documents/` and an empty `output/`, and the agent finds
+their paths in `WORKSPACE_DIR` (the project), `DOCUMENTS_DIR` and `OUTPUT_DIR`.
+A source without `lab_core` does not load. A task with a `docs_dir` loads, but
+is refused by name when it is selected to run, because honed does not copy the
+documents there.
+
+| Concept | Python |
+| --- | --- |
+| Suite | `benchmark.Suite.load(folder)` → `evals("dev")`, `held_out("test", agent=…)`, `leaks(agent, split)`, `check()` |
+| Split | `benchmark.build(cases, by=…, test=…, harder=…, balance=…)` → ids; `benchmark.Split` is `split.json` |
+| Score | `benchmark.score(summary, weights)`; `benchmark.decide(candidate, incumbent, weights)` → `Decision` |
+| A round | `honed/evolve/recipes/benchmark.py`, run with `honed evolve --recipe` |
+
+### Experiment
+
+Learning and testing of one configuration, in one **experiment folder**. The configuration learns on the tasks of a
+[suite](#benchmark-suite)'s dev split, in an order shuffled by the experiment's seed, and is tested on its test
+split. Grading is not part of it.
+
+The **settings** are written to `experiment.json` at the first start: the model, the seed, the number of tasks, how
+often it evolves, the starting configuration, the image's ID, the time limit, the harness's version, the benchmark's
+commit, the splits' fingerprints, the experiment's name (by default the folder's) and honed's version. They do not
+change afterwards. An option left out later keeps its stored value. One given with another value is refused and
+named, and so is another image, harness version or benchmark. honed's version is only recorded.
+
+An experiment runs its tasks in a sandbox with an image. A runtime whose image or harness version is `"unknown"` is
+refused, because its runs could not be compared. So is a harness other than Claude Code, for which the example, its
+image and its in-session reflection are made.
+
+One command at a time works on an experiment folder: it holds the folder's lock (`.lock`), and a second one is
+refused. A folder inside honed's own repository is refused too, so the benchmark's texts cannot be committed there by
+accident.
+
+The folder also holds the project, the runs, the finished steps (`steps.jsonl`), and a session index of its own.
+honed uses that index while it works on the experiment, never the user's.
+
+A **learning run** is a [task run](#verifier) in which the agent can reflect. Its project is a new git repository with
+the installed version and the reflect skill, and without the evolution workspace, whose journal holds earlier
+ratings. The prompt is the task's alone: nothing asks for a reflection. Reflections go to a session index of the
+run's own (`HONED_INDEX`), kept in the run's folder. One that was begun and not accepted when the session ends is a
+**failed reflection**, also when another one was accepted.
+
+A **group** is the learning runs between two evolutions. Its evolution is a round of `/evolve` on the experiment's
+project. It curates from the group's reflections on the installed version, with the packaged curate prompt and one more
+instruction: never write a matter's facts, names, figures or wording into the configuration. The change is checked for
+text of the test split, then released and installed at once. The group's **outcome** is recorded in
+`evolution/group-NN.json` before anything is proposed:
+
+- `candidate`: the version proposed.
+- `no change`: the curator's reason, or that there was no reflection to curate from. Then no curator is called.
+- `thrown away`: which file quotes which test task. The change stays on its candidate branch and is never released.
+
+A **test run** is a [task run](#verifier) of the first or the last version on a task of the test split, without the
+reflect skill. Both versions run each task once, next to each other. A **sample** is the first tasks of the split in an
+order shuffled by the experiment's seed, so a larger sample contains a smaller one, and every line printed about it
+says that it is a sample. The test is refused before learning is finished, and when the last version has the content
+of the first: then nothing was learned. Test runs are kept in `tests/<eval name>/<first|last>/` and listed in
+`tests/runs.jsonl`, not in the workspace's `verifications.jsonl`, whose records hold scores.
+
+A finished session is a **test result**, and so is a run that reached its time limit: what it left can be graded. A run
+that failed in another way is no result. It is tried again twice; then the test stops and names the task and the
+version. A usage, rate or credit limit stops the test at once. Runs already under way finish and are kept. The same
+command continues and makes only the missing runs.
+
+Each call asks for a set of tasks: a sample, or else the whole split. It keeps every finished run, so a larger sample
+or the whole split after a sample makes only the runs still missing. It prints the number of new runs before it makes
+any. When every run of the set exists, it says so and makes none. When a keyed field of the finished runs'
+[setup record](#setup-record) differs from the present setup, such as the last version's content or the run protocol,
+the call is refused and names the field, so one test never mixes two setups.
+
+| Concept | Python |
+| --- | --- |
+| Learning run | `experiment.session.run_session(experiment, episode, task, runtime)` → `Session` (`run`, `folder`, `failed`: the markers of failed reflections) |
+| Import into the experiment's index | `experiment.session.import_session(experiment, session, used)` → `EpisodeReflection`s (`id`, `trigger`, `revision`, `judged`: `"this"` version or `"other"` content); `experiment.session.curatable(experiment, ids)` → the `Reflection`s among them that judged the installed version |
+| A group's evolution | `experiment.evolution.evolve_group(experiment, group, reflections, curator)` → `Outcome` (`kind`, `version`, `reason`, `leaks`); `experiment.evolution.read_outcome(experiment, group)` → the recorded one, or `None` |
+| Test runs | `experiment.testing.run_tests(folder, example=…, sample=None, parallel=4)` → `Tested` (`tasks`, `sample`, `made`); `experiment.testing.test_runs(experiment)` → the finished `TestRun`s (`task`, `version`: `"first"` or `"last"`, `folder`, `run`) |
+| Experiment | `experiment.settings.open_experiment(folder, example=…, runtime=…, given={}, create=False)` → a context manager giving an `Experiment` (`settings`, `suite`, `project`, `index`, `learning`, `tests`, `steps()`, `finish_step(step)`, `episodes()`) |
+| Starting configuration | `experiment.project.starting_configuration(name, suite, example)` → `AgentConfig` |
+| First version, installed version | `Experiment.first()`, `Experiment.release()` → `AgentConfig`; after learning, the installed version is the last one |
+| Runtime check | `experiment.settings.check_runtime(runtime)`, which raises `ExperimentError` |
+| Order of tasks | `experiment.settings.drawn_order(suite, split, seed)` → ids |
+
+### Episode
+
+One task of an [experiment](#experiment)'s learning: a new session that works on it with the installed version, its
+import into the experiment's index, and, when its group is complete, the group's evolution. A group is complete after
+`evolve_every` episodes (by default 1), or after the last one. The next episode uses the version the evolution
+released.
+
+An episode records its task, the version it used, how its session ended, its reflections with their triggers, and the
+version made, or why there is none: no reflection, the curator's reason, what a change that was thrown away quotes, or
+that its group evolves after a later episode.
+
+A session that failed, reached its time limit or a usage limit, or left a failed reflection is not an episode.
+Learning stops there and names the episode and, for a failed reflection, its marker. The same command continues: the
+run is **set aside** (its folder `episode-NN` is renamed `episode-NN.aside-K`), and a new session starts the task from
+the beginning with the same version. A run that was set aside is kept but never counted, and its reflections are not
+imported.
+
+An evolution that failed or reached a usage limit stops learning too, and names the group. The same command runs it
+again from the reflections already kept, without a new session. What a stop left in the evolution workspace decides
+what comes first:
+
+- **A proposal is open:** learning stops and gives the commands that release it (`honed evolve apply`) or drop it
+  (`honed evolve discard`). If its release was half made, they also undo that half and remove the release's branch,
+  which would block every later release. The next call records the version you applied, or that the proposal was
+  discarded, and does not curate the group again.
+- **No proposal is open, but there are uncommitted changes or the branch of an unfinished release:** learning stops
+  and gives the `git` commands that remove them. The next call goes on from there. It curates the group again only if
+  its proposal was neither released nor discarded.
+- **The release is made, but not installed:** learning installs it and goes on.
+
+An evolution that is recorded never runs again.
+
+No score is involved: learning grades nothing and needs no judges' keys. After the last episode the configuration is
+**frozen**: learning again says that it is finished, gives the counts, and changes nothing.
+
+honed's **own measure** counts the reflections' ratings on the `usefulness` scale: how many are `helpful`, how many
+`harmful`, and the difference. Each judgment counts once, however many sections it cites. An episode counts all its
+session's reflections; one without a reflection shows `none`, not 0. A version counts every reflection that judged
+it, so not those on content the agent had edited during the session; a version no reflection judged is not listed. The
+measure is not the benchmark's score.
+
+| Concept | Python |
+| --- | --- |
+| honed's own measure | `experiment.measure.measure(experiment)` → `Measure` (`episodes`: number, helpful, harmful; `versions`: helpful, harmful by version); `str(…)` gives both tables |
+| Learning | `experiment.learn.learn(folder, example=…, model=…)` → `Learned` (`finished`, `episodes`, `versions`: those made, without the first version) |
+| Episode | `Experiment.episodes()` → `Episode`s (`number`, `task`, `used`, `result`, `reflections`, `made`, `reason`) |
+
+### Starting configuration
+
+What an [experiment](#experiment) starts from, by name (the setting `seed_config`):
+
+- `lab-parity` (the default): the configuration of the example's project (its `CLAUDE.md`), with the `docx`, `pptx`
+  and `xlsx` skills of Harvey's Legal Agent Benchmark (LAB). The skills are read from the benchmark's fetched source
+  when the experiment is set up. They are not part of honed's repository.
+- `bare`: the configuration of the example's project alone.
+
+At the first start it is checked for text of the test split. If it quotes a test task, the start stops, names the file
+and the passage, and writes nothing. Otherwise honed makes the experiment's project: a git repository with the
+configuration in an evolution workspace at version 1.0.0, installed for Claude Code without the evolve skill. If that
+is stopped, the same command makes the project again.
+
+### First and last version
+
+The **first version** is the configuration before anything is learned: the starting configuration, 1.0.0. The **last
+version** is the one installed after the last learning task. The test compares the two.
+
+## Roles
+
+The reflector, curator, merger and grader are **roles**, and each comes in two **kinds** (see
+`docs/guides/roles.md`):
+
+- **Agentic:** an agent in a harness, working with its own tools, in a sandbox if given.
+- **Procedural:** honed's code, which calls a **model** directly, one request at a time, only where judgement is
+  needed, or not at all.
+
+Both kinds hand in the same records, through the same checks, and each record names the kind that made it.
+
+| Concept | Python |
+| --- | --- |
+| A role | `roles.Role` (`kind`, `describe()`); `BaseReflector`, `BaseCurator`, `BaseMerger`, `verification.BaseGrader` |
+| Agentic | `Reflector`, `Curator`, `Merger` (also `Agentic…`), `verification.AgenticGrader(runtime)` |
+| Procedural | `reflection.ProceduralReflector(model)`, `curation.ProceduralCurator(procedure)` (`prune_harmful`, `.with_model`), `curation.ProceduralMerger(policy)` (`.with_model`), `verification.ProceduralGrader(model)` |
+| A model | `models.AnthropicModel(id, effort=…)`, `models.ScriptedModel(function)`: `complete(prompt, system=, context=, schema=)` → `Completion` (`text`, `usage`) |
+
 ## /evolve
 
 Evolving a project's configuration for one harness from that harness's sessions run in it (see
@@ -923,9 +1197,11 @@ Evolving a project's configuration for one harness from that harness's sessions 
   `.honed/workspace` (`main`, `candidate/…`, `merge/…`, `release/…`, `proposal/…`), so each project commit pins the
   workspace commit its installed files came from. A project evolves one harness. (A workspace kept inside another
   repository instead uses a **branch prefix**, git config `honed.<agent>.prefix`, before every branch honed makes.)
-- **Runtime**: the harness that runs a round's reflections and curation.
+- **Runtime**: the harness that runs a round's reflections and curation, and its verification when the recipe has
+  `EVALS`.
 - **Round**: drift, then the recipe, then a **proposal**: a new version on `proposal/<version>`, not
-  installed until it is **applied**. An **amendment** is a person's commit to an open proposal.
+  installed until it is **applied**. An **amendment** is a person's commit to an open proposal. An
+  [experiment](#experiment) applies its round's proposal at once, without a person.
 - **Sourced reflection**: a reflection made already (in the session by `/reflect`, or by an earlier round, a stopped
   or discarded one included) that a round takes instead of paying again: same revision, and the same question (the
   same prompt text and schema, `evidence["asked"]`, or the same prompt `name@version` and schema). The session index

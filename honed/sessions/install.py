@@ -93,7 +93,9 @@ def _encode_pi_cwd(cwd: str) -> str:
 
 
 def _claude_project(cwd: str) -> str:
-    return "".join(char if char.isalnum() else "-" for char in cwd)
+    from .stores import claude_project_folder
+
+    return claude_project_folder(cwd)
 
 
 def _locate(export: Export, home: Path) -> tuple[Path, list[Path], str, bool]:

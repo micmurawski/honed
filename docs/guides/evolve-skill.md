@@ -71,6 +71,17 @@ reuses them instead of reflecting again. It does this when the session is unchan
 configuration is the same revision, and the reflection prompt and schema are the same. Edit `prompts/reflect.md` and
 the sessions are reflected on afresh.
 
+## Reflecting during a session
+
+Setup also installs the `/reflect` skill, with which the session's own agent reflects while it has the whole session
+in context. The agent decides when, without being asked: after recovering from a mistake, when it learns something
+that would help future work, when a substantial piece of work is finished, and before the context is compacted. In a
+non-interactive run (`claude -p`) no user says the work is done, so it reflects before its final answer. You can also
+type `/reflect`. `/evolve` uses these reflections instead of reflecting on the same work again.
+
+The skill's description is a request, not a guarantee: an agent may still finish without reflecting. `/evolve` then
+reflects on that session itself.
+
 ## What a round costs
 
 Before it reflects, the recipe estimates the round (`evolution.estimate(sessions, RUNTIME)`) and logs it: how many
@@ -84,6 +95,9 @@ input fails that run instead of holding the round, and a round goes on without a
 
 Reflectors and the curator run on your machine, with their harness's read-only (or edit-only) tools. Set `SANDBOX` in
 the recipe to run them in a container instead: see [sandboxes](../reference/runtimes.md#sandboxes).
+
+With `EVALS` set, the round ends by verifying the proposal: each skill with evals runs with the proposal and with the
+release, in `SANDBOX`, and is graded (see [verify skills](verification.md)).
 
 ## What the reflector sees
 
@@ -126,6 +140,8 @@ MIN_SESSIONS = 3
 BUDGET: float | None = None  # In USD: stop before reflecting when the round is estimated to cost more.
 TIMEOUT = 900  # Seconds an agent's turn may take before it counts as stalled and fails.
 SANDBOX = None  # Or a container: Docker("honed-agent", env_file=...) from honed.sandbox.
+EVALS: Path | None = None  # A folder of <skill>/evals/evals.json: verify the proposal (see verification.md).
+RUNS = 1  # Runs of each eval in each configuration.
 SCHEMA = Lesson  # What a reflection answers: a pydantic model (the default is honed.evolve.SCHEMA).
 
 

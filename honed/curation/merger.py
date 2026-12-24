@@ -14,6 +14,7 @@ from __future__ import annotations
 import re
 import tempfile
 import uuid
+from abc import abstractmethod
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -28,6 +29,7 @@ from honed.resources.git import _git, agent_at, branch_name, commit, commit_jour
 from honed.resources.journal import Change, Entry, Journal, Rated, load_journal
 from honed.resources.targets import ResourceTarget
 from honed.resources.workspace import JOURNAL_FILE
+from honed.roles import Role
 from honed.sandbox import Sandbox
 
 from .curator import WORKSPACE, Commit, CurationError, CurationTools, frozen_note
@@ -84,28 +86,42 @@ class Merge:
     at: datetime = field(default_factory=lambda: datetime.now(UTC))
 
 
-class Merger:
-    """A merger: a harness and a model.
+@dataclass
+class MergeContext:
+    """What a merger works with: its clone (on the ``merge/…`` branch, at the base), the candidates (name, worktree,
+    head), every section they changed with each version and its reasons, and the tools that commit its edits."""
 
-        merger = Merger("codex")
-        merge = merger.merge(PROMPT, [candidate_1, candidate_2])
-        merge.agent, merge.branch, merge.commits
-    """
+    prompt: str
+    base: str
+    candidates: list[tuple[str, Path, str]]
+    proposals: list[Proposal]
+    clone: Path
+    tools: CurationTools
+    frozen: Sequence[str]
 
-    def __init__(self, harness: str = "codex", *, model: str | None = None, effort: str | None = None,
-                 timeout: float = 1800, runtime: Runtime | None = None, sandbox: Sandbox | None = None):
-        """``sandbox`` is where the harness runs (default: on this machine; see ``honed.sandbox``)."""
-        if runtime is None:
-            if harness not in RUNTIMES or harness == "antigravity":
-                raise ValueError(f"no merger runtime for {harness!r}; available: codex, claude, pi, opencode")
-            runtime = RUNTIMES[harness](model=model, effort=effort, timeout=timeout, sandbox=sandbox)
-        elif sandbox is not None:
-            raise ValueError("give the sandbox to the runtime, not to the merger")
-        self.runtime = runtime
+    def message(self) -> str:
+        """The task as an agentic merger is given it."""
+        return _message(self.prompt, self.proposals, self.clone, self.frozen)
+
+
+class BaseMerger(Role):
+    """Merges candidates branched from one base. Every kind works the same way around its own ``work``: a clone on a
+    new ``merge/…`` branch at the base, commits checked by ``CurationTools``, the journal recording each change and
+    every candidate's ratings, and the merged candidate checked out as a worktree."""
 
     @property
-    def harness(self) -> str:
-        return self.runtime.harness
+    @abstractmethod
+    def author(self) -> str:
+        """Who the commits are by, e.g. ``merger (codex)``."""
+
+    @abstractmethod
+    def stamp(self) -> dict[str, Any]:
+        """What every journal entry records about the merger."""
+
+    @abstractmethod
+    def work(self, context: MergeContext) -> tuple[str | None, dict[str, Any]]:
+        """Commit each part's final shape; return the summary (None: the merger did not finish) and what to record
+        about the work (its session, its usage)."""
 
     def merge(self, prompt: str, candidates: Sequence[AgentConfig], *, into: str | Path | None = None,
               **extra: Any) -> Merge:
@@ -131,26 +147,25 @@ class Merger:
             for other in range(index + 1, len(heads)):
                 if _git(roots[0], "merge-base", heads[index], heads[other]).decode().strip() != base:
                     raise ValueError("candidates do not share one base; branch them from the same commit")
-        proposals, ratings = _proposals(roots[0], base, list(zip(names, roots, heads, strict=True)))
+        found = list(zip(names, roots, heads, strict=True))
+        proposals, ratings = _proposals(roots[0], base, found)
         frozen = (agent_at(roots[0], base) or AgentConfig(name="base")).frozen
 
         identifier = "merge_" + uuid.uuid4().hex
         branch = branch_name(roots[0], "merge", identifier.removeprefix("merge_")[:12])
-        stamp = {"merge": identifier, "merger": self.harness, "candidates": names,
-                 **({"model": self.runtime.model} if self.runtime.model else {}), **extra}
+        stamp = {"merge": identifier, **self.stamp(), "candidates": names, **extra}
         with tempfile.TemporaryDirectory(prefix="honed-merge-") as directory:
             clone = Path(directory).resolve() / "agent"
             _git(Path(directory), "clone", "-q", "--no-checkout", str(roots[0]), str(clone))
             _git(clone, "checkout", "-q", "-b", branch, base)
-            tools = CurationTools(clone, f"merger ({self.harness})")
-            with serve(tools.specs()) as endpoint, self.runtime.conversation(clone, endpoint, edit=True) as talk:
-                talk.send(_message(prompt, proposals, clone, frozen))
-            if tools.summary is None:
+            tools = CurationTools(clone, self.author)
+            summary, record = self.work(MergeContext(prompt, base, found, proposals, clone, tools, frozen))
+            if summary is None:
                 raise CurationError("no_finish", f"The merger ended without calling finish "
                                     f"({len(tools.commits)} commit(s) made)")
             journal = Journal.load(clone / JOURNAL_FILE)
-            if talk.usage:  # On every entry; the merge's ID tells readers to count it once.
-                stamp["usage"] = talk.usage.to_dict()
+            if record.get("usage"):  # On every entry; the merge's ID tells readers to count it once.
+                stamp["usage"] = record["usage"]
             recorded: list[Entry] = list(record_commits(clone, journal, since=base, **stamp))
             recorded += journal.merge(*ratings)  # What every pipeline learned.
             if recorded:
@@ -161,11 +176,54 @@ class Merger:
             _git(roots[0], "fetch", "-q", str(clone), f"{branch}:{branch}")
         target = Path(into) if into is not None else roots[0].parent / branch.replace("/", "-")
         _git(roots[0], "worktree", "add", "-q", str(target.resolve()), branch)
-        merger = {"harness": self.harness, "model": self.runtime.model, "session": talk.id,
-                  **({"usage": talk.usage.to_dict()} if talk.usage else {})}
-        return Merge(identifier, base, branch, head, tuple(tools.commits), tuple(recorded), tools.summary, merger,
-                     dict(zip(names, heads, strict=True)), tuple(proposals),
+        return Merge(identifier, base, branch, head, tuple(tools.commits), tuple(recorded), summary,
+                     {**self.describe(), **record}, dict(zip(names, heads, strict=True)), tuple(proposals),
                      AgentConfig.from_workspace(target.resolve()))
+
+
+class Merger(BaseMerger):
+    """The agentic merger: a harness and a model, deciding each section and committing through MCP tools.
+
+        merger = Merger("codex")
+        merge = merger.merge(PROMPT, [candidate_1, candidate_2])
+        merge.agent, merge.branch, merge.commits
+    """
+
+    kind = "agentic"
+
+    def __init__(self, harness: str = "codex", *, model: str | None = None, effort: str | None = None,
+                 timeout: float = 1800, runtime: Runtime | None = None, sandbox: Sandbox | None = None):
+        """``sandbox`` is where the harness runs (default: on this machine; see ``honed.sandbox``)."""
+        if runtime is None:
+            if harness not in RUNTIMES or harness == "antigravity":
+                raise ValueError(f"no merger runtime for {harness!r}; available: codex, claude, pi, opencode")
+            runtime = RUNTIMES[harness](model=model, effort=effort, timeout=timeout, sandbox=sandbox)
+        elif sandbox is not None:
+            raise ValueError("give the sandbox to the runtime, not to the merger")
+        self.runtime = runtime
+
+    @property
+    def harness(self) -> str:
+        return self.runtime.harness
+
+    @property
+    def author(self) -> str:
+        return f"merger ({self.harness})"
+
+    def describe(self) -> dict[str, Any]:
+        return {"harness": self.harness, "model": self.runtime.model}
+
+    def stamp(self) -> dict[str, Any]:
+        return {"merger": self.harness, **({"model": self.runtime.model} if self.runtime.model else {})}
+
+    def work(self, context: MergeContext) -> tuple[str | None, dict[str, Any]]:
+        with serve(context.tools.specs()) as endpoint, \
+                self.runtime.conversation(context.clone, endpoint, edit=True) as talk:
+            talk.send(context.message())
+        return context.tools.summary, {"session": talk.id, **({"usage": talk.usage.to_dict()} if talk.usage else {})}
+
+
+AgenticMerger = Merger
 
 
 def _root_of(candidate: AgentConfig) -> Path:

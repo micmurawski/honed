@@ -1,0 +1,48 @@
+{
+  "name": "lab",
+  "description": "Harvey's Legal Agent Benchmark: a closed matter of documents in, legal deliverables out, graded criterion by criterion.",
+  "source": {
+    "git": "https://github.com/harveyai/harvey-labs",
+    "commit": "d2c8fbbb91f381591e27ce7ed08d2a22969b0a00",
+    "paths": [
+      "lab_core",
+      "tasks/antitrust-competition",
+      "tasks/arbitration-international-dispute-resolution",
+      "tasks/banking-finance",
+      "tasks/bankruptcy-restructuring",
+      "tasks/capital-markets",
+      "tasks/corporate-governance",
+      "tasks/corporate-ma",
+      "tasks/data-privacy-cybersecurity",
+      "tasks/emerging-companies-venture-capital",
+      "tasks/employment-labor",
+      "tasks/energy-natural-resources",
+      "tasks/environmental-esg",
+      "tasks/funds-asset-management",
+      "tasks/healthcare-life-sciences",
+      "tasks/immigration",
+      "tasks/insurance",
+      "tasks/intellectual-property",
+      "tasks/international-trade-sanctions",
+      "tasks/litigation-dispute-resolution",
+      "tasks/real-estate",
+      "tasks/structured-finance-securitization",
+      "tasks/tax",
+      "tasks/trusts-estates-private-client",
+      "tasks/white-collar-defense-investigations"
+    ],
+    "license": "MIT"
+  },
+  "format": "lab",
+  "split": "split.json",
+  "runs": {
+    "dev": 3,
+    "test": 1
+  },
+  "score": {
+    "pooled": 1.0,
+    "all_pass": 0.5,
+    "tokens_per_million": 0.005,
+    "min_delta": 0.01
+  }
+}
