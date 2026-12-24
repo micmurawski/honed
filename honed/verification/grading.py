@@ -6,6 +6,7 @@ evidence; the grader fixes it and submits again, in the same turn — the valida
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 from abc import abstractmethod
@@ -82,7 +83,7 @@ class Grading:
 
     @classmethod
     def failed(cls, case: Eval, reason: str) -> Grading:
-        """Every assertion failed, because the run did not finish."""
+        """Every assertion failed, because the run reached its time limit."""
         return cls([AssertionResult(assertion.text, False, reason) for assertion in case.assertions])
 
 
@@ -139,7 +140,8 @@ class GradingSubmission:
 
 def run_in_sandbox(command: list[str], project: Path, sandbox: Sandbox, *, timeout: float = 120,
                    writable: bool = False) -> subprocess.CompletedProcess[str] | None:
-    """Run ``command`` in ``project`` (read-only unless ``writable``), in ``sandbox``; None when it timed out."""
+    """Run ``command`` in ``project`` (read-only unless ``writable``), in ``sandbox``; None when it timed out. Raises
+    ``ReflectionError`` when the sandbox could not start it: that is not the command failing."""
     try:
         if sandbox.isolated:
             sandbox.check()
@@ -147,11 +149,14 @@ def run_in_sandbox(command: list[str], project: Path, sandbox: Sandbox, *, timeo
             name = run_name()
             wrapped = sandbox.wrap(command, Room(project, writable=writable, home=home), env={}, name=name)
             try:
-                return subprocess.run(wrapped, cwd=project, capture_output=True, text=True, timeout=timeout,
-                                      check=False)
+                done = subprocess.run(wrapped, cwd=project, capture_output=True, text=True, timeout=timeout,
+                                      check=False, env={**os.environ, **sandbox.client_env()})
             except subprocess.TimeoutExpired:
                 sandbox.stop(name)
                 return None
+            if sandbox.isolated and done.returncode == 125 and done.stderr.startswith("docker:"):  # Docker's own error.
+                raise SandboxError(done.stderr.strip()[-500:])
+            return done
     except SandboxError as exc:
         raise ReflectionError("sandbox", str(exc)) from exc
 

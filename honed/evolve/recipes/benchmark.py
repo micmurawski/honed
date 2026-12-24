@@ -120,8 +120,12 @@ def _dev(evolution: Evolution, suite: Suite, agent: AgentConfig, record_on: Agen
     subject = _subject(suite)
     folder = _runs_folder(evolution, subject, agent)
     if (folder / "benchmark.json").is_file():
-        evolution.log.info(f"{subject}: reusing the runs of {agent.version} in {folder}")
-        return Benchmark.load(folder)
+        made = Benchmark.load(folder)
+        if not made.no_result[WITH_SKILL]:
+            evolution.log.info(f"{subject}: reusing the runs of {agent.version} in {folder}")
+            return made
+        evolution.log.info(f"{subject}: {made.no_result[WITH_SKILL]} run(s) of {agent.version} have no result; "
+                           "making them again")
     evals = _dev_evals(suite)
     kept = len(list(folder.rglob("run-*/run.json"))) if folder.is_dir() else 0
     evolution.log.info(f"{subject}: {len(evals.evals)} case(s) × {suite.runs('dev')} run(s) with {agent.version}"
@@ -130,8 +134,10 @@ def _dev(evolution: Evolution, suite: Suite, agent: AgentConfig, record_on: Agen
         return _verifier().verify(record_on, evals, into=folder, runs=suite.runs("dev"), configurations=(True, False),
                                   parallel=PARALLEL, retries=RETRIES, keep_sessions=True, resume=True,
                                   max_runs=MAX_RUNS, suite=_labels(suite), progress=lambda run: evolution.log.info(
-                                      f"  {run.eval_id} run {run.index}: {run.grading.passed}/"
-                                      f"{len(run.grading.results)}" + (f" ({run.error})" if run.error else "")))
+                                      f"  {run.eval_id} run {run.index}: " + (
+                                          "no result" if run.no_result
+                                          else f"{run.grading.passed}/{len(run.grading.results)}")
+                                      + (f" ({run.error})" if run.error else "")))
     except Incomplete as stopped:  # The round stays open: `honed evolve` again resumes it, these runs included.
         evolution.log.warning(f"{subject}: stopped, {stopped}")
         raise
@@ -142,6 +148,8 @@ def _summary(evolution: Evolution, label: str, benchmark: Benchmark) -> dict[str
     evolution.log.info(f"{label}: pooled {summary['pooled_pass_rate']['mean']:.1%} "
                        f"(± {summary['pooled_pass_rate']['stddev']:.1%} between trials), all-pass "
                        f"{summary['all_pass_rate']['mean']:.1%}, {summary['tokens']['mean']:,.0f} tokens a run")
+    if missing := benchmark.no_result[WITH_SKILL]:
+        evolution.log.warning(f"{label}: {missing} run(s) have no result and are not in these rates")
     return summary
 
 
@@ -176,7 +184,7 @@ def baseline(evolution: Evolution):
             chosen.append(run)
             evolution.log.info(f"  to reflect on: {eval_id} ({rate:.0%} of its criteria over its runs)")
     return {"suite": suite, "candidate": candidate, "incumbent": _summary(evolution, "release", runs),
-            "incumbent_cases": runs.per_eval(WITH_SKILL),
+            "incumbent_cases": runs.per_eval(WITH_SKILL), "incumbent_no_result": runs.no_result[WITH_SKILL],
             "to_reflect": chosen}, "go"
 
 
@@ -272,7 +280,8 @@ def _quotes(evolution: Evolution, suite: Suite, proposal: AgentConfig) -> str | 
 
 
 @node(validate=False)
-def verify(evolution: Evolution, suite: Suite, proposals: list, incumbent: dict, incumbent_cases: dict):
+def verify(evolution: Evolution, suite: Suite, proposals: list, incumbent: dict, incumbent_cases: dict,
+           incumbent_no_result: int = 0):
     """Each change's dev runs, and the decision: proposed only if it beats the release by the margin (and, with the
     score's ``significance``, case by case). With several that do, their merge runs too, and the best of them is
     proposed."""
@@ -283,7 +292,8 @@ def verify(evolution: Evolution, suite: Suite, proposals: list, incumbent: dict,
     def judged(label: str, agent: AgentConfig) -> tuple:
         runs = _dev(evolution, suite, agent, agent)
         summary = _summary(evolution, label, runs)
-        decision = decide(summary, incumbent, weights, cases=(runs.per_eval(WITH_SKILL), incumbent_cases))
+        decision = decide(summary, incumbent, weights, cases=(runs.per_eval(WITH_SKILL), incumbent_cases),
+                          no_result=(runs.no_result[WITH_SKILL], incumbent_no_result))
         if decision.paired:
             evolution.log.info(f"{label} case by case: {decision.paired}")
         return agent, decision, summary

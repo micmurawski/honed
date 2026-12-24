@@ -33,7 +33,7 @@ from honed.cli import main
 from honed.reflection import Conversation, Runtime, TaskRun, Usage
 from honed.sandbox import Docker
 from honed.sessions.stores import claude_project_folder
-from honed.verification import WITH_SKILL, Benchmark, Verifier, run_task, setup_record
+from honed.verification import WITH_SKILL, Benchmark, Run, Verifier, run_task, setup_record
 from honed.verification.record import record_verification, verification_record
 
 from .test_evolve import make_project
@@ -299,6 +299,11 @@ def test_a_suite_reads_dev_and_keeps_test_for_reports(source, agent, tmp_path, m
     workspace = agent.init_workspace(tmp_path / "ws")
     test = suite.held_out("test", agent=workspace)
     assert test.subject == "lab-test"
+    crashed = Benchmark("lab-test", [Run("tax/review-tax-matter-1", WITH_SKILL, 1, tmp_path,
+                                         error="sandbox: no docker")])
+    record_verification(workspace, verification_record(crashed, workspace, None, harness="claude", model=None,
+                                                       sandbox="docker:img", isolated=True, runs=1))
+    assert suite.held_out("test", agent=workspace).evals  # Its missing run may still be made.
     benchmark = Benchmark("lab-test", [])
     record_verification(workspace, verification_record(benchmark, workspace, None, harness="claude", model=None,
                                                        sandbox="docker:img", isolated=True, runs=1))
@@ -575,7 +580,7 @@ def test_a_benchmark_round_proposes_only_a_change_that_scores_better(project, tm
 def test_a_round_is_priced_from_earlier_runs():
     from honed.benchmark import estimate_round
     from honed.reflection import Usage
-    from honed.verification import AssertionResult, Evals, Grading, Run
+    from honed.verification import AssertionResult, Evals, Grading
 
     evals = Evals.model_validate({"benchmark": "b", "evals": [
         {"id": i, "prompt": "p", "assertions": ["judged", {"script": "true"}, {"contains": "x"}]} for i in range(3)]})
@@ -594,6 +599,76 @@ def test_a_round_is_priced_from_earlier_runs():
     assert priced.over(tokens=5000) == "estimated at 6,000 tokens, over the budget of 5,000"
     unpriced = estimate_round(evals, 1, [Benchmark("b", [run(None, None)], (WITH_SKILL, "baseline"))])
     assert unpriced.cost is None and unpriced.tokens == 3000 and "without costs" in unpriced.basis
+
+
+def test_nothing_is_promoted_while_a_run_has_no_result():
+    better, worse = ({"pooled_pass_rate": {"mean": rate, "stddev": 0.0}} for rate in (0.9, 0.1))
+    assert decide(better, worse, Weights()).promote
+    for missing in ((1, 0), (0, 2)):
+        refused = decide(better, worse, Weights(), cases=({}, {"a": 0.1}), no_result=missing)
+        assert not refused.promote and "no result" in refused.reason
+
+
+def test_a_round_makes_the_runs_without_a_result_again(project, tmp_path, monkeypatch):
+    """A crash in the release's runs must not make a change look better: the round proposes nothing, and the next one
+    makes only the missing run."""
+    import honed.curation
+    import honed.reflection
+    import honed.verification
+    from honed import evolve
+    from honed.curation import Curator
+    from honed.reflection import ReflectionError, Reflector
+
+    from .test_curation import ScriptedCurator, edit
+    from .test_reflection import Scripted
+
+    evolve.install_evolve_skill(project, "claude")
+    bench = project / "benchmarks" / "lab"
+    write_tasks(bench / "data")
+    bench_folder(bench, {"path": "data"}, {"splits": {
+        "dev": ["antitrust/review-antitrust-matter-0", "tax/review-tax-matter-1"],
+        "test": ["banking/review-banking-matter-2"]}})
+    recipe = project / "benchmarks" / "evolve.py"
+    shutil.copy(RECIPE, recipe)
+    git(project, "add", "-A")
+    git(project, "commit", "-q", "-m", "The benchmark")
+    made = []
+
+    class Crashing(Worker):
+        def task(self, *args, **kwargs):
+            made.append(1)
+            if len(made) == 1:
+                raise ReflectionError("sandbox", "no docker")
+            return super().task(*args, **kwargs)
+
+    lesson = {"reasoning": "r", "error_identification": "e", "root_cause_analysis": "c", "correct_approach": "a",
+              "key_insight": "k", "ratings": [{"ref": "skills/retry/SKILL.md#L17", "usefulness": "harmful"}]}
+
+    class ScriptedReflector:
+        def __init__(self, harness, **options):
+            pass
+
+        def handoff(self, prompt, session, agent, schema, *, provenance=None, **_):
+            reflection = Reflector(runtime=Scripted([lesson])).reflect(prompt, agent, schema)
+            return dataclasses.replace(reflection, evidence={"session": session.id, "provenance": provenance})
+
+    def script(root, tool):
+        edit(root, "max 3", "max 2")
+        assert not tool("commit_change", message="One change")["error"]
+        tool("finish", summary="Changed one thing.")
+
+    monkeypatch.setattr(honed.verification, "Verifier",
+                        lambda *a, **k: Verifier(runtime=Crashing(), grader=PassingGrader()))
+    monkeypatch.setattr(honed.reflection, "Reflector", ScriptedReflector)
+    monkeypatch.setattr(honed.curation, "Curator", lambda harness, **options: Curator(runtime=ScriptedCurator(script)))
+
+    first = evolve.run(project, recipe=recipe)
+    assert first.version is None and "1 of the incumbent have no result" in first.reason
+    assert len(made) == 4
+    second = evolve.run(project, recipe=recipe)
+    log = (Path(second.progress).parent / "round.log").read_text()
+    assert second.version is not None, second.reason
+    assert "making them again" in log and len(made) == 5  # Only the crashed run; the others are reused.
 
 
 def test_a_gain_must_hold_case_by_case_when_the_score_asks_for_significance():

@@ -193,3 +193,6 @@ def test_command(folder: Path, project: Path, split_name: str, image: str, env_f
     summary = result.summary("with_skill")
     click.echo(f"{suite.subject(split_name)} on {release.version}: pooled {summary['pooled_pass_rate']['mean']:.1%}, "
                f"all-pass {summary['all_pass_rate']['mean']:.1%} ({into / 'benchmark.json'})")
+    if missing := result.no_result["with_skill"]:
+        click.echo(f"{missing} run(s) have no result and are not in these rates; the same command makes them again",
+                   err=True)

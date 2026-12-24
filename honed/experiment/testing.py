@@ -23,7 +23,6 @@ from .settings import TEST_SPLIT, Experiment, ExperimentError, _write, drawn_ord
 
 RUNS = "runs.jsonl"  # In the experiment's ``tests`` folder: one line per finished test run.
 TRIES = 3  # How often a run is made that fails without reaching its time limit.
-TIME_LIMIT = "timeout:"  # How the error of a run that reached its time limit starts: that is a result.
 CONTINUES = "The same command continues: it makes only the missing runs"
 Version = Literal["first", "last"]
 
@@ -154,7 +153,7 @@ def run_tests(folder: Path, *, example: Path, sample: int | None = None, paralle
                     raise ExperimentError(f"{prefix}test run of {task}, {version} version, reached a limit: {exc}. "
                                           f"{CONTINUES}") from exc
                 run.attempts = attempt
-                if run.error is None or run.error.startswith(TIME_LIMIT):
+                if not run.no_result:
                     break
                 with lock:
                     echo(f"{prefix}{task}, {version} version: try {attempt} of {TRIES} failed: {run.error}")

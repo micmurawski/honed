@@ -53,17 +53,6 @@ class InstalledSession:
     transformations: tuple[str, ...] = ()
 
 
-# Where each harness keeps its store, under a user's home: a sandboxed harness's home holds it there.
-IN_HOME = {"claude": ".claude", "codex": ".codex", "pi": ".pi/agent", "opencode": ".local/share/opencode"}
-
-
-def store_home(harness: str, user_home: str | Path) -> Path:
-    """The ``home`` to install ``harness``'s sessions with for a harness whose HOME is ``user_home``."""
-    if harness not in IN_HOME:
-        raise ValueError(f"cannot install sessions into {harness!r}; installable: {', '.join(INSTALLABLE)}")
-    return Path(user_home) / IN_HOME[harness]
-
-
 def default_home(harness: str) -> Path:
     if harness == "codex":
         return Path(os.environ.get("CODEX_HOME") or "~/.codex").expanduser()
@@ -75,6 +64,15 @@ def default_home(harness: str) -> Path:
         data = os.environ.get("XDG_DATA_HOME")
         return (Path(data) if data else Path("~/.local/share").expanduser()) / "opencode"
     raise ValueError(f"cannot install sessions into {harness!r}; installable: {', '.join(INSTALLABLE)}")
+
+
+def home_in(directory: Path, harness: str) -> Path:
+    """``harness``'s home for a process whose home directory is ``directory`` and whose environment moves nothing, as
+    in a sandbox."""
+    relative = {"codex": ".codex", "claude": ".claude", "pi": ".pi/agent", "opencode": ".local/share/opencode"}
+    if harness not in relative:
+        raise ValueError(f"cannot install sessions into {harness!r}; installable: {', '.join(INSTALLABLE)}")
+    return directory / relative[harness]
 
 
 def copy_session_id(events: EventLike, harness: str) -> str:

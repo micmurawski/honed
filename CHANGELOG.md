@@ -19,6 +19,9 @@ versions follow [Semantic Versioning](https://semver.org/).
   before a scale decays.
 - A recipe can name the scales it rates on in `SCALES`. Without it, a round's report shows all the scales at the
   recipe's module level and in its `SCHEMA`, whatever they are called.
+- `honed --help` opens with the thersi lockup in terminal half blocks: the dragon mark, its tail tip green on a
+  colour terminal (`NO_COLOR` turns the colour off; piped output never has it), and the "thersi" caption beside it,
+  or below it on terminals under 80 columns. Subcommand help and terminals narrower than the mark go without it.
 - Experiments (`honed.experiment`, with `learn.sh` and `test.sh` in `examples/legal-bench`): a configuration learns on
   up to 24 LAB tasks from the agent's own reflections, without a score, then its first and its last version run the same
   held-out tasks. Run again, both scripts continue where they stopped; when `learn.sh` left a proposal open or a release
@@ -95,6 +98,10 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- A run stopped by the harness, the sandbox, the provider or the grader has no result, instead of counting as failing
+  every assertion: it is left out of a verification's rates and means, counted as `no_result`, and made (or graded)
+  again by `resume=True`. A run that reaches its time limit still fails. A benchmark round promotes nothing while a run
+  has no result. Kept verifications are read the same way.
 - `lab` benchmarks give the agent LAB's own system prompt, an empty `output/`, and the variables `WORKSPACE_DIR`,
   `DOCUMENTS_DIR` and `OUTPUT_DIR`, so their scores do not compare with earlier ones. `source.paths` must include
   `lab_core`; without it, loading fails and says what to add. A task with a `docs_dir` is refused when it is selected

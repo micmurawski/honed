@@ -59,15 +59,21 @@ class Decision:
 
 
 def decide(candidate: dict[str, Any], incumbent: dict[str, Any], weights: Weights, *,
-           cases: tuple[dict[str, float], dict[str, float]] | None = None) -> Decision:
+           cases: tuple[dict[str, float], dict[str, float]] | None = None,
+           no_result: tuple[int, int] = (0, 0)) -> Decision:
     """Whether ``candidate`` beats ``incumbent`` (two ``Benchmark.summary``s) by ``weights.min_delta``. With ``cases``
     (the candidate's and the incumbent's ``Benchmark.per_eval``), the decision also compares them case by case, and,
-    when ``weights.significance`` is set, promotes only a gain the sign test finds significant."""
+    when ``weights.significance`` is set, promotes only a gain the sign test finds significant. ``no_result`` is how
+    many runs of the candidate and of the incumbent have none: with any, nothing is promoted, since a hard case that
+    is missing from one side raises its score."""
     from .stats import paired as compare
 
     ours, theirs = score(candidate, weights), score(incumbent, weights)
     noise = max(float(candidate.get("pooled_pass_rate", {}).get("stddev", 0.0)),
                 float(incumbent.get("pooled_pass_rate", {}).get("stddev", 0.0)))
+    if any(no_result):
+        return Decision(False, ours, theirs, noise, f"{no_result[0]} run(s) of the candidate and {no_result[1]} of the "
+                        "incumbent have no result: see their errors, and run them again")
     pairs = compare(*cases) if cases is not None else None
     margin = round(ours - theirs, 4)  # Both are rounded to 4 places: 0.58 - 0.57 must clear a 0.01 margin.
     if margin < weights.min_delta:

@@ -36,3 +36,12 @@ call the real MCP tools. Live checks are the cookbook scripts.
 Session analysis APIs are available from `honed.sessions.analysis` (and the supported
 `honed.sessions` package exports). The former flat imports such as `honed.sessions.workgraph` have
 been removed.
+
+## The factory
+
+`.claude/skills/factory/` is a [mickro-factory](https://github.com/micmurawski/mickro-factory) recipe for changes to
+honed: an interview, a spec and a plan you approve, then test-first tasks in parallel worktrees, each checked with
+the commands above, a scan for private data and a check that the wheel ships every file, a review, and a pull
+request description. A second flow reviews a GitHub pull request, fixes what needs no decision, pushes the fixes
+after you approve, keeps CI green and comments (`.claude/skills/factory/pr.sh <number>`); a third prepares a release. Its `README.md` describes the stages; with Claude Code, ask
+for a change "through the factory" and the `factory` skill checks the recipe and gives you the command to run.

@@ -131,11 +131,11 @@ class Suite:
     def held_out(self, split: str = "test", *, agent: AgentConfig, again: bool = False) -> Evals:
         """The cases of a held-out split, to report on ``agent``: refused when the workspace records a run of it on
         this configuration already, unless ``again`` (say why in the report: a test split run twice is a test split
-        being tuned on)."""
+        being tuned on). One with runs that have no result does not count: running it again makes only those."""
         from honed.verification.record import same_content
 
         done = [record for record in held_out_runs(agent, self.subject(split))
-                if same_content(record.get("revision"), agent.revision)]
+                if same_content(record.get("revision"), agent.revision) and not record.get("no_result")]
         if done and not again:
             raise HeldOutError(f"{agent.version} was run on {split!r} already ({done[-1]['at']}); pass again=True "
                                "to run it once more")

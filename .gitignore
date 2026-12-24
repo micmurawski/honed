@@ -19,7 +19,11 @@ venv/
 
 # Local agent installs generated during testing
 .agents/
-.claude/
+**/.claude/*
+# ...except the factory skill, which is part of the project (.claude/skills/factory/README.md)
+!/.claude/skills/
+/.claude/skills/*
+!/.claude/skills/factory/
 .codex/
 
 # Downloaded public history corpora and generated indexes

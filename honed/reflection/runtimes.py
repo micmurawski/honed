@@ -233,6 +233,8 @@ def _exec(sandbox: Sandbox, command: list[str], *, room: Room, timeout: float, s
         raise ReflectionError("sandbox", str(exc)) from exc
     name = run_name()
     wrapped = sandbox.wrap(command, room, env=env_overrides or {}, name=name)
+    if client := sandbox.client_env():
+        extra |= {"env_overrides": dict(client)}
     try:
         return _run(wrapped, cwd=room.workspace, timeout=timeout, stdin=stdin, **extra)
     except ReflectionError as exc:

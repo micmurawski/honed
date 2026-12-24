@@ -111,6 +111,10 @@ reflections (the i-th takes every N-th), so they differ. Each runs on dev, and t
 - `decision.json` lists every decision.
 - Each candidate costs a dev run of the split. Price the round with `honed benchmark estimate --candidates`.
 
+A run without a result (the harness, sandbox, provider or grader failed; see
+[Verification](verification.md#what-runs)) is in no score. While the release or a candidate has one, nothing is
+promoted: a hard case missing from one side would raise its score. The next round makes only those runs again.
+
 What is recorded:
 - **Committed:** every dev run's summary, to the configuration's `verifications.jsonl`. The report's [Lineage
   view](report.md#lineage) then places each candidate by its dev score (the blended score, by default), including

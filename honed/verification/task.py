@@ -44,6 +44,7 @@ LIMIT_SIGNS = ("usage limit", "rate limit", "rate_limit", "hit your limit", "cre
 PROJECT = "project"
 # Where each harness keeps its record, in the run's home. OpenCode keeps a database: its runs' sessions are not kept.
 HARNESS_DIRS = {"claude": ".claude", "codex": ".codex", "pi": ".pi/agent"}
+TIME_LIMIT = "timeout:"  # How the error of a run that reached its time limit starts: that is a result, a failure.
 LEARNING_INDEX = Path(".honed/learning.sqlite")  # In the run's home, with learning_index.
 
 
@@ -75,6 +76,12 @@ class Run:
     @property
     def graded(self) -> bool:
         return self._grading is not None
+
+    @property
+    def no_result(self) -> bool:
+        """Whether an error kept the run from showing what its configuration does: the harness, the sandbox, the
+        provider or the grader failed. A run that reached its time limit has a result: it failed."""
+        return self.error is not None and not self.error.startswith(TIME_LIMIT)
 
     @property
     def grading(self) -> Grading:
