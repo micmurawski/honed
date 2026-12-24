@@ -63,6 +63,9 @@ importance = CategoricalScale(
 An ordered scale without values is diverging, its labels evenly spaced around zero. `ReflectionSchema(scale, Metadata)` is shorthand
 for a list of `{ref, rating, …}` items.
 
+A scale can also declare that its ratings lose weight as later sessions use the rated section. Reflectors never see
+that either. [Let ratings decay](evolve-skill.md#let-ratings-decay) shows how to turn it on for `/evolve`.
+
 ## Running a reflector
 
 ```python

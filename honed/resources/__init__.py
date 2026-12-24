@@ -19,6 +19,7 @@ from .journal import Added, Change, Entry, Journal, Kept, Lineage, Modified, Mov
 from .ratings import (
     CategoricalScale,
     CountSummary,
+    Decay,
     LabelScale,
     NumericScale,
     NumericSummary,
@@ -46,6 +47,7 @@ __all__ = [
     "Commit",
     "ContextDocument",
     "CountSummary",
+    "Decay",
     "Entry",
     "Extension",
     "FileReference",

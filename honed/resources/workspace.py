@@ -40,7 +40,7 @@ from honed.resources.agent import (
     Hook,
 )
 from honed.resources.files import HOOKS_FILE, MCP_FILE, OWNED_HOOKS_FILE
-from honed.resources.journal import Entry, Journal, Reflected, dump_journal, load_journal_records
+from honed.resources.journal import Entry, Journal, Reflected, Used, dump_journal, load_journal_lines
 from honed.resources.markdown import split_frontmatter
 from honed.resources.targets import ResourceTarget
 
@@ -99,8 +99,8 @@ def workspace_files(agent: AgentConfig, *, journal: bool = True) -> dict[str, st
         MANIFEST: json.dumps(manifest, indent=2, ensure_ascii=False) + "\n",
         **{JSONC.get(path, path): text for path, text in annotated.items()},
     }
-    if journal and (agent.journal.entries or agent.journal.reflections):
-        files[JOURNAL_FILE] = dump_journal(agent.journal.entries, agent.journal.reflections)
+    if journal and (agent.journal.entries or agent.journal.reflections or agent.journal.uses):
+        files[JOURNAL_FILE] = dump_journal(agent.journal.entries, agent.journal.reflections, agent.journal.uses)
     return files
 
 
@@ -188,12 +188,12 @@ def write_workspace(
         raise FileExistsError(f"workspace already exists: {root}")
     journal_path = root / JOURNAL_FILE
     if journal and journal_path.is_file():
-        recorded, kept = load_journal_records(journal_path.read_text(encoding="utf-8"))
+        recorded, kept, uses = load_journal_lines(journal_path.read_text(encoding="utf-8"))
         saved = Journal(entries=recorded, reflections=kept)
         saved.merge(*agent.journal.entries)  # Refuses an entry that differs from the recorded one.
         for reflection in agent.journal.reflections:
             saved.record_reflection(reflection)
-        files[JOURNAL_FILE] = dump_journal(saved.entries, saved.reflections)
+        files[JOURNAL_FILE] = dump_journal(saved.entries, saved.reflections, [*uses, *agent.journal.uses])
     if overwrite and root.exists():
         for item in sorted(root.rglob("*"), reverse=True):
             relative = item.relative_to(root).as_posix()
@@ -309,6 +309,7 @@ def parse_workspace(texts: dict[str, str]) -> tuple[AgentConfig, dict[ResourceTa
     context, resources, extensions = [], [], []
     entries: list[Entry] = []
     reflections: list[Reflected] = []
+    uses: list[Used] = []
     hooks = [Hook(name=name, **fields) for name, fields in _object(texts.pop(HOOKS_FILE, "{}"), HOOKS_FILE).items()]
     mcps = [MCP(name=name, **fields) for name, fields in _object(texts.pop(MCP_FILE, "{}"), MCP_FILE).items()]
     owned = json.loads(texts.pop(OWNED_HOOKS_FILE, "[]"))
@@ -338,7 +339,7 @@ def parse_workspace(texts: dict[str, str]) -> tuple[AgentConfig, dict[ResourceTa
             harness, _, path = rest.partition("/")
             extensions.append(Extension.model_validate({"harness": harness, "path": path, "content": text}))
         elif relative == JOURNAL_FILE:
-            entries, reflections = load_journal_records(text)
+            entries, reflections, uses = load_journal_lines(text)
         elif "/" in relative and top in CONFIG_DIRS:
             raise ValueError(f"unexpected workspace file: {relative}")
         # Anything else (a README, a LICENSE, a docs folder) belongs to the repository, not the agent.
@@ -358,7 +359,7 @@ def parse_workspace(texts: dict[str, str]) -> tuple[AgentConfig, dict[ResourceTa
             "context": context,
             "resources": resources,
             "extensions": extensions,
-            "journal": Journal(entries=entries, reflections=reflections),
+            "journal": Journal(entries=entries, reflections=reflections, uses=uses),
         }
     )
     return agent, markers.identities(agent.files(), found)

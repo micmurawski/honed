@@ -7,6 +7,18 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Ratings that decay with use. A rating scale can declare, per label, how a rating's weight falls with the sessions
+  that used its section since (`Decay(after=…)`, `Decay(half_life=…)` or a function). A rating whose weight reaches 0
+  is dropped: a curator sees it neither in its prompt nor in its files, and `RATINGS.md` leaves it out
+  (`AgentConfig.release(scales=)`). The journal keeps every rating. Nothing decays unless a recipe declares it; the
+  evolve guide shows how, and lists the limits of this version.
+- Uses (`honed.sessions.UseFinder`, `find_uses`): which sections of the configuration a Claude Code session used, found
+  from its recorded tool calls without a model. `honed sessions uses WORKSPACE` shows them. A round whose recipe has a
+  decaying scale records them in the journal, one line per session.
+  **Earlier versions of honed refuse a journal with these lines**: everyone who shares the workspace needs this version
+  before a scale decays.
+- A recipe can name the scales it rates on in `SCALES`. Without it, a round's report shows all the scales at the
+  recipe's module level and in its `SCHEMA`, whatever they are called.
 - Experiments (`honed.experiment`, with `learn.sh` and `test.sh` in `examples/legal-bench`): a configuration learns on
   up to 24 LAB tasks from the agent's own reflections, without a score, then its first and its last version run the same
   held-out tasks. Run again, both scripts continue where they stopped; when `learn.sh` left a proposal open or a release

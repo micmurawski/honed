@@ -1,6 +1,11 @@
 # Design: rating measures in the lineage, and ratings that decay with use
 
-Status: proposed, not built. Two changes to how honed reads the ratings that reflections give:
+Status: partly built. Ratings decay in Claude Code projects, by rules declared on the rating scale (`Decay`) and not by
+the `decaying(…)` policy proposed below. [Concepts](../concepts.md#decay) and
+[the evolve guide](../guides/evolve-skill.md#let-ratings-decay) say what works now, and its limits. Rating measures are
+not built.
+
+Two changes to how honed reads the ratings that reflections give:
 
 1. **Rating measures:** a rating scale names what can be computed from its ratings, such as `net` (helpful − harmful)
    or `share` (helpful / (helpful + harmful)). The report's lineage view can place each version by one of them.

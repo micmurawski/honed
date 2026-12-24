@@ -13,8 +13,9 @@ followed. The repository is only read.
 from __future__ import annotations
 
 import subprocess
+from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -84,6 +85,41 @@ def branch_prefix(root: str | Path) -> str:
 def branch_name(root: str | Path, kind: str, rest: str) -> str:
     """A workspace branch: ``<prefix><kind>/<rest>``, e.g. ``honed/merge/1a2b3c4d5e6f``."""
     return f"{branch_prefix(root)}{kind}/{rest}"
+
+
+def release_refs(workspace: Path) -> dict[str, tuple[datetime, str]]:
+    """When each version of ``workspace`` was released, and its branch as a full ref: the local one, else ``origin``'s,
+    since a clone has the releases made elsewhere only there."""
+    prefix = branch_name(workspace, "release", "")
+    found: dict[str, tuple[datetime, str]] = {}
+    for refs in ("refs/heads/", "refs/remotes/origin/"):
+        lines = _git(workspace, "for-each-ref", "--format=%(refname)%00%(committerdate:iso-strict)",
+                     f"{refs}{prefix}").decode().split("\n")  # fmt: skip
+        for line in filter(None, lines):
+            ref, at = line.split("\x00", 1)
+            found.setdefault(ref.rsplit("/", 1)[-1], (datetime.fromisoformat(at), ref))
+    return found
+
+
+def workspace_releases(workspace: Path) -> list[tuple[datetime, str]]:
+    """Every release of ``workspace``, its ``origin``'s included, with when it was released, oldest first."""
+    return sorted((at, version) for version, (at, _) in release_refs(workspace).items())
+
+
+def release_at(timeline: Sequence[tuple[datetime, str]], started_at: str | None) -> str | None:
+    """The release current when a session started (``initial`` before the first one), from ``workspace_releases``."""
+    if not started_at:
+        return None
+    try:
+        at = datetime.fromisoformat(started_at)
+    except ValueError:
+        return None
+    at = at if at.tzinfo else at.replace(tzinfo=UTC)
+    current = "initial"
+    for released, version in timeline:
+        if (released if released.tzinfo else released.replace(tzinfo=UTC)) <= at:
+            current = version
+    return current
 
 
 def is_worktree(root: str | Path) -> bool:
