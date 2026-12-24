@@ -15,14 +15,15 @@ call the real MCP tools. Live checks are the cookbook scripts.
   reflection, curation, merging — and is updated together with the code.
 - Design notes: [sandboxes and the Verifier](sandbox-and-verifier.md) and
   [benchmarks in the repository](benchmarks.md) say what was built, what was not, and why;
-  [proving adaptation from experience](adaptation-benchmark.md) is the next step, proposed.
+  [proving adaptation from experience](adaptation-benchmark.md) is the next step, proposed;
+  [rating measures and decay](rating-measures-and-decay.md) is partly built.
 
 ## Layout
 
 | Package | Holds |
 | --- | --- |
 | `honed.resources` | AgentConfig, resources, workspace, journal, ratings, markers, git, installation |
-| `honed.sessions` | Transcript indexing and selection; `analysis/` contains graph and pattern views, `scanner/` behavioural matching, and `export/` harness conversions |
+| `honed.sessions` | Transcript indexing and selection; `uses.py` finds which sections a session used, `analysis/` contains graph and pattern views, `scanner/` behavioural matching, and `export/` harness conversions |
 | `honed.reflection` | Reflector, harness runtimes, the MCP tool server, Markdown rendering |
 | `honed.curation` | Curator and Merger, and mechanisms (hooks) a curator can install |
 | `honed.roles` | Base classes for the reflector, curator, merger and grader, agentic and procedural |

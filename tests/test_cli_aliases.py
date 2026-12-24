@@ -24,8 +24,8 @@ def test_every_command_has_a_short_unique_alias(path, command, parent):
     assert not {path[-1], *aliases} & set(siblings), f"honed {' '.join(path)}: an alias clashes with a sibling"
 
 
-@pytest.mark.parametrize("words", [["s", "q"], ["s", "g", "a"], ["e", "st"], ["sk", "i", "r"], ["sk", "u", "se"],
-                                   ["r", "b"], ["a", "i"], ["rp"]])
+@pytest.mark.parametrize("words", [["s", "q"], ["s", "u"], ["s", "g", "a"], ["e", "st"], ["sk", "i", "r"],
+                                   ["sk", "u", "se"], ["r", "b"], ["a", "i"], ["rp"]])
 def test_aliases_resolve(words):
     result = CliRunner().invoke(main, [*words, "--help"])
     assert result.exit_code == 0, result.output

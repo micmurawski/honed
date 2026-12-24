@@ -1,18 +1,23 @@
 import json
 import subprocess
+from datetime import UTC, datetime
 
 import pytest
 
 from honed.resources import (
     Journal,
     AgentConfig,
+    CategoricalScale,
     detect_changes,
     read_workspace,
+    workspace_files,
     write_workspace,
 )
 from honed.resources.git import _git
-from honed.resources.journal import Rated
+from honed.resources.journal import Rated, Used
+from honed.resources.ratings import Decay
 from honed.resources.targets import ResourceTarget, target_pattern
+from honed.resources.workspace import parse_workspace
 
 
 def test_round_trip_with_journal(agent, human, tmp_path):
@@ -255,6 +260,31 @@ def test_add_reflection_appends_to_the_workspace_journal(agent, tmp_path):
     assert Reflection.from_dict(saved.reflections[0].model_dump(mode="json"), SCHEMA).output == reflection.output
 
 
+def test_use_lines_survive_every_way_a_workspace_is_read_and_written(agent, tmp_path):
+    def used(day, *signals):
+        return Used(session="claude:a", revision=None, ended_at=datetime(2026, 1, day, tzinfo=UTC),
+                    uses={"skill:retry": list(signals)})
+
+    root = tmp_path / "ws"
+    workspace = agent.init_workspace(root)
+    path = root / "journal.jsonl"
+    in_file, same_end, in_agent = used(1, "read"), used(1, "skill"), used(2, "read")
+    Journal.append(path, [in_file])
+    workspace.journal.uses = [same_end, in_agent]  # The agent was read before the file got its line.
+    write_workspace(workspace, root, overwrite=True)
+    saved = AgentConfig.from_workspace(root).journal
+    assert saved.uses == [in_file, same_end, in_agent] and saved.entries == workspace.journal.entries
+
+    before = path.read_bytes()
+    Journal.load(path).dump(path)
+    assert path.read_bytes() == before
+
+    agent.journal = Journal(uses=[in_file])  # A new workspace, from a journal that has nothing else.
+    write_workspace(agent, tmp_path / "new")
+    assert AgentConfig.from_workspace(tmp_path / "new").journal.uses == [in_file]
+    assert parse_workspace(workspace_files(agent))[0].journal.uses == [in_file]
+
+
 def test_a_configuration_only_workspace_appends_without_reading_the_journal(agent, tmp_path):
     agent.init_workspace(tmp_path / "ws")
     light = AgentConfig.from_workspace(tmp_path / "ws", journal=False)
@@ -372,3 +402,55 @@ def test_release_writes_ratings_and_pushes(reviewed, tmp_path):
     local = subprocess.run(["git", "-C", str(root), "rev-parse", branch], check=True,
                            capture_output=True, text=True).stdout.strip()
     assert pushed == local
+
+
+def usefulness(**options):
+    return CategoricalScale("usefulness", ["harmful", "neutral", "helpful"], **options)
+
+
+@pytest.fixture
+def used(reviewed):
+    """``reviewed``, whose one rating is harmful, and one later session that used the rated section."""
+    workspace, _ = reviewed
+    (rating,) = workspace.journal.ratings()
+    identifier = workspace.journal.ids()[rating.target]
+    Journal.append(workspace.workspace / "journal.jsonl", [
+        Used(session="codex:later", revision=None, uses={identifier: ["read"]},
+             ended_at=datetime(2100, 1, 1, tzinfo=UTC))])
+    return workspace.reload()
+
+
+def limits_line(agent):
+    lines = (agent.workspace / "RATINGS.md").read_text().splitlines()
+    (line,) = [line for line in lines if line.strip().startswith("- Limits ")]
+    return line
+
+
+def test_a_release_writes_the_decayed_counts_of_a_given_scale(used):
+    halved = used.release(include_scales=True, scales=[usefulness(decay={"harmful": Decay(half_life=1)})])
+    assert limits_line(halved).endswith("] (harmful: 0.5, neutral: 0, helpful: 0)")
+    dropped = halved.release(include_scales=True, scales=[usefulness(decay={"harmful": Decay(after=1)})])
+    assert limits_line(dropped).endswith("]")  # No counts, and no note.
+    assert "harmful" not in (dropped.workspace / "RATINGS.md").read_text()
+    assert len(dropped.journal.ratings()) == 1  # The journal keeps it.
+
+
+def test_a_release_infers_every_scale_that_does_not_decay(used, tmp_path):
+    unused = CategoricalScale("speed", ["slow", "fast"], decay={"slow": Decay(after=1)})  # No rating is on it.
+    written = []
+    for number, options in enumerate(({}, {"scales": [usefulness()]}, {"scales": [usefulness(), unused]})):
+        candidate = used.to_worktree(tmp_path / f"candidate-{number}")
+        candidate.release("1.0.0", branch=f"release/{number}", include_scales=True, **options)
+        written.append((candidate.workspace / "RATINGS.md").read_bytes())
+    assert written[0] == written[1] == written[2] and b"] (harmful: 1)\n" in written[0]
+
+
+def test_a_release_with_a_scale_that_refuses_a_rating_changes_nothing(used):
+    def state():
+        return _git(used.workspace, "rev-parse", "HEAD"), _git(used.workspace, "status", "--porcelain")
+
+    before = state()
+    with pytest.raises(ValueError, match="'harmful' is not one of"):
+        used.release(include_scales=True,
+                     scales=[CategoricalScale("usefulness", ["bad", "good"], decay={"bad": Decay(after=1)})])
+    assert state() == before

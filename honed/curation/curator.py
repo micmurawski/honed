@@ -12,11 +12,14 @@ entries, when there are none) extends the journal; the candidate lands in the wo
 
 from __future__ import annotations
 
+import copy
+import re
+import shutil
 import tempfile
 import uuid
 from abc import abstractmethod
-from collections.abc import Sequence
-from dataclasses import dataclass, field
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -24,13 +27,13 @@ from typing import Any
 from honed.reflection import Reflection
 from honed.reflection.mcp import ToolSpec, serve
 from honed.reflection.runtimes import RUNTIMES, ReflectionError, Runtime
-from honed.resources.agent import AgentConfig
+from honed.resources.agent import RATINGS_FILE, AgentConfig
 from honed.resources.changes import detect_changes, frozen_changes
 from honed.resources.files import AgentFiles
 from honed.resources.git import _git, agent_at, branch_name, commit, commit_journal, is_worktree, record_commits
-from honed.resources.journal import Entry, Journal, Kept
+from honed.resources.journal import Entry, Journal, Kept, dump_journal, locate, take_out
 from honed.resources.ratings import RatingPolicy, RatingScale, since_last_modification
-from honed.resources.reflection import ReflectionItem
+from honed.resources.reflection import REFERENCE_PATTERN, ReflectionItem
 from honed.resources.targets import STRUCTURED_KINDS, ResourceTarget
 from honed.resources.views import agent_outline
 from honed.resources.workspace import JOURNAL_FILE, MANIFEST, mark_new_targets, read_workspace
@@ -108,24 +111,74 @@ class Curation:
         return agent
 
 
+def readable_files(journal: Journal, scales: Sequence[RatingScale]) -> dict[str, str | None]:
+    """The files an agent's clone shows differently from its commits, as the ``view`` of ``CurationTools``: the journal
+    when ``Journal.readable`` leaves something out; and no ``RATINGS.md`` when a scale decays, since the last
+    release's may show a rating dropped since. Empty when nothing differs."""
+    view: dict[str, str | None] = {}
+    readable = journal.readable(scales)
+    if readable != journal:
+        view[JOURNAL_FILE] = dump_journal(readable.entries, readable.reflections, readable.uses)
+    if any(scale.decays for scale in scales):
+        view[RATINGS_FILE] = None
+    return view
+
+
 class CurationTools:
     """``commit_change`` and ``finish``, acting on the curator's clone. A person amending a workspace uses them too,
-    with ``frozen_allowed``: frozen parts are only kept from curators and mergers."""
+    with ``frozen_allowed``: frozen parts are only kept from curators and mergers.
 
-    def __init__(self, clone: Path, author: str, *, email: str = "curator@honed.local", frozen_allowed: bool = False):
+    ``view`` gives files that the clone shows differently from its commits: the text of each, or ``None`` for one that
+    must be absent. They are written now and kept that way until ``end_view``; git is told to skip them, so every
+    commit has them as its parent does."""
+
+    def __init__(self, clone: Path, author: str, *, email: str = "curator@honed.local", frozen_allowed: bool = False,
+                 view: Mapping[str, str | None] | None = None):
         self.clone, self.author, self.email, self.frozen_allowed = clone, author, email, frozen_allowed
+        self.view = dict(view or {})
         self.commits: list[Commit] = []
         self.summary: str | None = None
+        self._skipped = _git(clone, "ls-files", "--", *self.view).decode().splitlines() if self.view else []
+        if self._skipped:
+            _git(clone, "update-index", "--skip-worktree", "--", *self._skipped)
+        self._restore_view()
+
+    def _restore_view(self) -> list[str]:
+        """Write the viewed files that are not as in the view; returns their paths."""
+        restored = []
+        for path, text in self.view.items():
+            file = self.clone / path
+            if file.is_dir() and not file.is_symlink():
+                shutil.rmtree(file)
+            elif file.is_file() and text is not None and file.read_bytes() == text.encode():
+                continue
+            elif file.exists() or file.is_symlink():
+                file.unlink()
+            elif text is None:
+                continue
+            if text is not None:
+                file.write_bytes(text.encode())
+            restored.append(path)
+        return restored
+
+    def end_view(self) -> None:
+        """Put the committed files back in place of the view, once the agent's work is over."""
+        self._restore_view()
+        if self._skipped:
+            _git(self.clone, "update-index", "--no-skip-worktree", "--", *self._skipped)
+            _git(self.clone, "checkout", "-q", "HEAD", "--", *self._skipped)
+        self.view, self._skipped = {}, []
 
     def _pending(self) -> list[str]:
         status = _git(self.clone, "status", "--porcelain", "-uall").decode()
         return [line[3:].split(" -> ")[-1].strip('"') for line in status.splitlines() if line.strip()]
 
     def _discard_protected(self) -> list[str]:
+        restored = self._restore_view()
         touched = [path for path in self._pending() if path in PROTECTED]
         for path in touched:
             _git(self.clone, "checkout", "-q", "HEAD", "--", path)
-        return touched
+        return restored + touched
 
     def _discard_frozen(self) -> list[str]:
         """Restore the files of frozen resources the edits touched; refuse edits to frozen sections of other files."""
@@ -258,8 +311,9 @@ class BaseCurator(Role):
         """Curate ``agent``'s workspace in response to ``reflections`` (already added to its journal).
 
         With ``scales``, the prompt lists every section with its ratings so far on them (under
-        ``policy``, default ``since_last_modification``). Uncommitted journal entries are committed,
-        so the curator reads the current journal. ``extra`` is stored on every entry.
+        ``policy``, default ``since_last_modification``), and neither the reflections (``shown``) nor the
+        clone's files (``readable_files``) show a rating dropped by their decay. Uncommitted
+        journal entries are committed, so the curator reads the current journal. ``extra`` is stored on every entry.
         """
         root = agent.checked_workspace("curate")
         policy = policy or since_last_modification
@@ -269,7 +323,8 @@ class BaseCurator(Role):
             raise ValueError(f"commit or undo the workspace's pending edits first: {dirty}")
         base = _git(root, "rev-parse", "HEAD").decode().strip()
         journal = Journal.load(root / JOURNAL_FILE)
-        items = _items(reflections, journal)
+        rated_on = [scales] if isinstance(scales, RatingScale) else scales
+        given, items = shown(reflections, _items(reflections, journal), journal, rated_on)
         identifier = "curation_" + uuid.uuid4().hex
         branch = branch_name(root, "curation", identifier.removeprefix("curation_")[:12])
         stamp = {"curation": identifier, **self.stamp(), **extra}
@@ -277,12 +332,13 @@ class BaseCurator(Role):
             clone = Path(directory).resolve() / "agent"
             _git(Path(directory), "clone", "-q", "--no-checkout", str(root), str(clone))
             _git(clone, "checkout", "-q", "-b", branch, base)
-            tools = CurationTools(clone, self.author)
-            context = CurationContext(prompt, agent, reflections, items, clone, tools, outline, agent.frozen)
+            tools = CurationTools(clone, self.author, view=readable_files(journal, rated_on))
+            context = CurationContext(prompt, agent, given, items, clone, tools, outline, agent.frozen)
             summary, record = self.work(context)
             if summary is None:
                 raise CurationError("no_finish", f"The curator ended without calling finish "
                                     f"({len(tools.commits)} commit(s) made)")
+            tools.end_view()
             if record.get("usage"):  # On every entry; the curation's ID tells readers to count it once.
                 stamp["usage"] = record["usage"]
             recorded: list[Entry] = list(record_commits(clone, journal, since=base, **stamp))
@@ -372,6 +428,63 @@ def _items(reflections: Sequence[Reflection], journal: Journal) -> list[_Item]:
                 raise ValueError(f"{reflection.id} is not in the journal; add it with agent.add_reflection first")
             items.append(_Item(reflection, item, tuple(dict.fromkeys(targets))))
     return items
+
+
+def shown(reflections: Sequence[Reflection], items: Sequence[_Item], journal: Journal,
+          scales: Sequence[RatingScale]) -> tuple[list[Reflection], list[_Item]]:
+    """The reflections and items a curator is given: without the ratings dropped on ``scales``.
+
+    A rating still counted on some of its sections keeps only those; one dropped on all of them is taken out of its
+    reflection's output. A reflection whose ratings are all gone is left out. Items keep their IDs."""
+    dropped = journal.dropped(scales)
+    if not dropped:
+        return list(reflections), list(items)
+    counted = {(entry.item_id, entry.scale, lineage.id) for lineage in journal.lineages() for entry in lineage.entries
+               if entry.kind == "rated" and entry.id not in dropped}
+    left: list[Reflection] = []
+    left_items: list[_Item] = []
+    for reflection in reflections:
+        targets = [(entry.item, tuple(target for target in entry.targets if
+                                      (reflection.item_id(entry.item), entry.item.scale, target[1]) in counted))
+                   for entry in items if entry.reflection is reflection]
+        live = [(item, landed) for item, landed in targets if landed]
+        if targets and not live:
+            continue
+        if len(live) < len(targets):
+            reflection = _without(reflection, [item for item, landed in targets if not landed])
+            live = list(zip(reflection.items, (landed for _, landed in live), strict=True))
+        left.append(reflection)
+        left_items += [_Item(reflection, item, landed) for item, landed in live]
+    return left, left_items
+
+
+def _without(reflection: Reflection, hidden: Sequence[ReflectionItem]) -> Reflection:
+    """``reflection`` without the ``hidden`` ratings. Their object goes too, unless it holds another rating: then
+    only the value goes, and the reference when that other rating is further inside."""
+    output = copy.deepcopy(reflection.output)
+    kept = [item for item in reflection.items if not any(item is other for other in hidden)]
+    # Found before anything is removed, while the items' paths are still positions in the output.
+    found = {item.path: locate(output, item.path) for item in reflection.items}
+    for path in dict.fromkeys(item.path for item in hidden):
+        holder, held = found[path]
+        beside = any(item.path == path for item in kept)
+        if beside or any(item.path.startswith(f"{path}/") for item in kept):
+            here = [item for item in reflection.items if item.path == path]
+            # The fields that are no metadata: the reference, and the ratings in the order of their items.
+            fields = [key for key, value in held.items() if key not in here[0].metadata and value is not None]
+            reference = next(key for key in fields if re.match(REFERENCE_PATTERN, str(held[key])))
+            fields.remove(reference)
+            for key, item in zip(fields, here, strict=False):
+                if any(item is other for other in hidden):
+                    del held[key]
+            if not beside:
+                del held[reference]
+        else:
+            take_out(holder, held)
+    # An item's metadata may hold rated objects itself, so it is read again from what is left.
+    items = tuple(replace(item, metadata={key: found[item.path][1][key] for key in item.metadata
+                                          if key in found[item.path][1]}) for item in kept)
+    return replace(reflection, output=output, items=items)
 
 
 def _kept_targets(items: list[_Item], journal: Journal) -> list[ResourceTarget]:

@@ -36,20 +36,31 @@ from honed.curation.curator import CurationTools
 from honed.harnesses import Harness
 from honed.reflection import Prompt, Reflection
 from honed.resources import AgentConfig, bump_version
-from honed.resources.git import GitError, _git, agent_at, branch_name, commit, commit_journal, record_commits
-from honed.resources.journal import Journal, load_journal
+from honed.resources.git import (
+    GitError,
+    _git,
+    agent_at,
+    branch_name,
+    commit,
+    commit_journal,
+    record_commits,
+    release_at,  # noqa: F401 -- callers import it from here
+    workspace_releases,
+)
+from honed.resources.journal import Journal, Used, load_journal
+from honed.resources.ratings import RatingScale
 from honed.resources.reflection import ReflectionSchema
 from honed.resources.workspace import JOURNAL_FILE
 from honed.sessions import Session, Sessions, Thread, default_index
 from honed.sessions.query import quoted
 from honed.sessions.reflections import Partition
+from honed.sessions.uses import EVOLVE_COMMAND, USE_HARNESSES, UseFinder, find_uses
 
 from .defaults import SCHEMA
 from .estimate import Estimate, estimate
 from .setup import CACHE, WORKSPACE, project_harness, project_root, recipe_folder, remote_of
 
 SESSION_LIMIT = 20
-EVOLVE_COMMAND = "honed evolve"
 
 
 class Batch(list[Session]):
@@ -313,31 +324,7 @@ def _installed_at(workspace: Path, release: AgentConfig) -> datetime | None:
 
 def releases(project: str | Path = ".") -> list[tuple[datetime, str]]:
     """Every release of the project's evolved configuration with when it was released, oldest first."""
-    workspace = _place(project).workspace
-    prefix = branch_name(workspace, "release", "")
-    lines = _git(workspace, "for-each-ref", "--format=%(refname:short)%00%(committerdate:iso-strict)",
-                 f"refs/heads/{prefix}").decode().split("\n")  # fmt: skip
-    found = []
-    for line in filter(None, lines):
-        name, at = line.split("\x00", 1)
-        found.append((datetime.fromisoformat(at), name.rsplit("/", 1)[-1]))
-    return sorted(found)
-
-
-def release_at(timeline: Sequence[tuple[datetime, str]], started_at: str | None) -> str | None:
-    """The release installed when a session started (``initial`` before the first release), from ``releases``."""
-    if not started_at:
-        return None
-    try:
-        at = datetime.fromisoformat(started_at)
-    except ValueError:
-        return None
-    at = at if at.tzinfo else at.replace(tzinfo=UTC)
-    current = "initial"
-    for released, version in timeline:
-        if (released if released.tzinfo else released.replace(tzinfo=UTC)) <= at:
-            current = version
-    return current
+    return workspace_releases(_place(project).workspace)
 
 
 def load_recipe(path: Path) -> ModuleType:
@@ -356,6 +343,58 @@ def load_recipe(path: Path) -> ModuleType:
     if not callable(getattr(module, "propose", None)):
         raise TypeError(f"the recipe {path} must define propose(evolution)")
     return module
+
+
+def recipe_scales(module: ModuleType) -> list[RatingScale]:
+    """The scales a recipe rates on: its ``SCALES``, or else those at its module level, then its ``SCHEMA``'s others."""
+    if (declared := getattr(module, "SCALES", None)) is not None:
+        return list(declared)
+    scales: dict[str, RatingScale] = {}
+    for attribute, scale in vars(module).items():
+        if not isinstance(scale, RatingScale) or (other := scales.setdefault(scale.name, scale)) is scale:
+            continue
+        if scale.decays or other.decays:
+            raise ValueError(f"the recipe has two different scales named {scale.name!r}, and one decays: set SCALES "
+                             "to the scales it rates on")
+        if attribute in ("USEFULNESS", "FAILURE_MODES"):  # The names reports took their scales from before SCALES.
+            scales[scale.name] = scale
+    if (schema := getattr(module, "SCHEMA", None)) is not None:
+        for name, scale in ReflectionSchema.of(schema).scales.items():
+            scales.setdefault(name, scale)
+    return list(scales.values())
+
+
+def _installed_scales(place: Place) -> list[RatingScale]:
+    """The scales of the project's installed recipe; none when it is missing or does not load."""
+    try:
+        return recipe_scales(load_recipe(recipe_folder(place.root, place.harness) / "evolve.py"))
+    except Exception:  # noqa: BLE001 -- a recipe is the user's code: importing it can raise anything
+        return []
+
+
+def record_uses(sessions: Sessions, project: Path, workspace: Path, harness: str, *,
+                finder: UseFinder | None = None) -> int:
+    """Record in ``workspace``'s journal what the project's sessions of ``harness`` used (``find_uses``), and commit it
+    on the current branch; returns how many sessions were recorded, without a commit when none was. A session recorded
+    before with the same end adds nothing, and one without a recorded end is left out. The index is read as it is."""
+    found = find_uses(sessions, project, workspace, harnesses=[harness], finder=finder)
+    lines = [Used(session=item.session, revision=item.revision, ended_at=datetime.fromisoformat(item.ended_at),
+                  uses=item.uses) for item in found if item.ended_at is not None]
+    new = Journal.load(workspace / JOURNAL_FILE).record_uses(*lines)
+    if new:
+        Journal.append(workspace / JOURNAL_FILE, new)
+        commit_journal(workspace, f"Record the uses of {len(new)} session(s)")
+    return len(new)
+
+
+def _record_project_uses(place: Place) -> str:
+    """Index the project's sessions and record their uses in its workspace; returns what the round's log says."""
+    if place.harness not in USE_HARNESSES:
+        return f"no uses recorded: they are not detected in {place.harness} sessions yet"
+    with Sessions(default_index()) as sessions:
+        sessions.add_harness_store(place.harness, place.root)
+        sessions.add_reflections(place.root, workspace=place.workspace)  # They say which version a session used.
+        return f"recorded the uses of {record_uses(sessions, place.root, place.workspace, place.harness)} session(s)"
 
 
 def _changes(workspace: Path, base: str, head: str) -> tuple[Change, ...]:
@@ -395,8 +434,9 @@ def write_waiting_page(path: Path, message: str) -> None:
 def run(project: str | Path = ".", *, recipe: str | Path | Recipe | None = None,
         scales: Sequence[Any] = (), estimate_only: bool = False) -> Proposal:
     """Run a round (see the module): returns the proposal, or why there is none. ``recipe`` replaces the installed
-    evolve skill's ``evolve.py``: another script, or a ``propose`` function. With ``estimate_only`` the recipe stops
-    once it has estimated the round's cost (``Evolution.estimate``), before any model call."""
+    evolve skill's ``evolve.py``: another script, or a ``propose`` function. ``scales`` replace the recipe's
+    (``recipe_scales``); a function has only these. With ``estimate_only`` the recipe stops once it has estimated the
+    round's cost (``Evolution.estimate``), before any model call."""
     place = _place(project)
     root, workspace, cache = place.root, place.workspace, place.cache
     with _locked(cache):
@@ -406,6 +446,13 @@ def run(project: str | Path = ".", *, recipe: str | Path | Recipe | None = None,
             raise ValueError(f"the workspace has uncommitted edits: {_pending(workspace)}")
         if _behind_remote(workspace):
             raise ValueError(f"{_main(workspace)} is behind origin; fetch and fast-forward it first")
+        if callable(recipe):
+            module = ModuleType("honed_recipe")
+            module.propose = recipe  # type: ignore[attr-defined]
+        else:
+            module = load_recipe(Path(recipe) if recipe is not None
+                                 else recipe_folder(root, place.harness) / "evolve.py")
+        rated_on: list[RatingScale] = list(scales) or recipe_scales(module)  # Before anything is recorded.
         drift = AgentConfig.from_workspace(workspace).sync_installation(root, [place.harness])
         release = drift.agent
         base = _git(workspace, "rev-parse", "HEAD").decode().strip()
@@ -413,8 +460,14 @@ def run(project: str | Path = ".", *, recipe: str | Path | Recipe | None = None,
         state_file = cache / "round.json"
         state = json.loads(state_file.read_text()) if state_file.is_file() else {}
         stamp = datetime.now(UTC).astimezone().strftime("%Y%m%d-%H%M%S")
-        round_id = state["round"] if state.get("base") == base else stamp
-        if round_id == stamp:  # A new round: never one an earlier round in the same second named.
+        resumed = state.get("base") == base
+        recorded = None  # What was recorded; a resumed round's candidates branched from what it recorded before.
+        if not resumed and not estimate_only and any(scale.decays for scale in rated_on):
+            recorded = _record_project_uses(place)
+            release = release.reload()
+            base = _git(workspace, "rev-parse", "HEAD").decode().strip()
+        round_id = state["round"] if resumed else stamp
+        if not resumed:  # A new round: never one an earlier round in the same second named.
             taken = _git(workspace, "branch", "--list", branch_name(workspace, "candidate", f"{stamp}*")).decode()
             suffix = 1
             while (cache / "rounds" / round_id).exists() or f"{round_id}/" in taken:
@@ -424,12 +477,6 @@ def run(project: str | Path = ".", *, recipe: str | Path | Recipe | None = None,
         folder.mkdir(parents=True, exist_ok=True)
         state_file.write_text(json.dumps({"round": round_id, "base": base}))
 
-        if callable(recipe):
-            module = ModuleType("honed_recipe")
-            module.propose = recipe  # type: ignore[attr-defined]
-        else:
-            module = load_recipe(Path(recipe) if recipe is not None
-                                 else recipe_folder(root, place.harness) / "evolve.py")
         with Sessions(default_index()) as sessions:  # Where sessions and their reflections are kept.
             evolution = Evolution(root, release, round_id, folder, sessions, place.harness,
                                   _installed_at(workspace, release), progress=progress_page(root),
@@ -437,6 +484,8 @@ def run(project: str | Path = ".", *, recipe: str | Path | Recipe | None = None,
             evolution.log.info(f"round {round_id} on {release.name} {release.version} ({place.harness})")
             for entry in drift.entries:
                 evolution.log.info(f"hand edit committed first: {entry.kind} {entry.target}")
+            if recorded:
+                evolution.log.info(recorded)
             try:
                 result = module.propose(evolution)
             except Exception:
@@ -463,8 +512,7 @@ def run(project: str | Path = ".", *, recipe: str | Path | Recipe | None = None,
         _finish_round(workspace, folder, state_file)
         _git(workspace, "checkout", "-q", branch_name(workspace, "proposal", version))
         report = folder / "report.html"
-        _write_report(workspace, report, list(scales) or [getattr(module, name, None)
-                                                          for name in ("USEFULNESS", "FAILURE_MODES")])
+        _write_report(workspace, report, rated_on)
         proposed = AgentConfig.from_workspace(workspace)
         diff = release.diff(proposed)
         (folder / "diff.patch").write_text(diff, encoding="utf-8")
@@ -483,10 +531,10 @@ def _finish_round(workspace: Path, folder: Path, state_file: Path) -> None:
     state_file.unlink(missing_ok=True)
 
 
-def _write_report(workspace: Path, path: Path, scales: list[Any]) -> None:
+def _write_report(workspace: Path, path: Path, scales: list[RatingScale]) -> None:
     from honed.resources.report import write_report
 
-    write_report(workspace, path, scales=[scale for scale in scales if scale is not None])
+    write_report(workspace, path, scales=scales)
 
 
 def diff(project: str | Path = ".") -> Proposal:
@@ -542,7 +590,7 @@ def apply(project: str | Path = ".", *, push: bool | None = None) -> Applied:
         if push and remote is None:
             raise ValueError("the workspace has no remote to push to: run `honed evolve remote URL` first")
         proposal_branch = _current_branch(workspace)
-        AgentConfig.from_workspace(workspace).release(version, include_scales=True)
+        AgentConfig.from_workspace(workspace).release(version, include_scales=True, scales=_installed_scales(place))
         main = _main(workspace)
         _git(workspace, "checkout", "-q", main)
         try:

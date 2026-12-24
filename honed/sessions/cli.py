@@ -6,9 +6,10 @@ import functools
 import json
 import os
 import sys
+from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import click
 
@@ -22,6 +23,9 @@ from .export import FORMATS
 from .install import INSTALLABLE, InstalledSession
 from .session import EventSequence, Session
 from .sessions import DEFAULT_INDEX, Sessions, default_index
+
+if TYPE_CHECKING:
+    from honed.resources import AgentConfig
 
 
 def _errors(command: Callable[..., None]) -> Callable[..., None]:
@@ -281,6 +285,71 @@ def show_command(index: Path, event_id: str, context: int) -> None:
             raise click.ClickException(f"Unknown event: {event_id}") from exc
         for event in events:
             click.echo(event.model_dump_json())
+
+
+@sessions.command("uses", aliases=["u"])
+@click.argument("workspace", type=click.Path(exists=True, file_okay=False, path_type=Path))
+@click.option("--project", type=click.Path(exists=True, file_okay=False, path_type=Path),
+              help="The project whose sessions to examine (default: the one WORKSPACE belongs to).")
+@click.pass_obj
+@_errors
+def uses_command(index: Path, workspace: Path, project: Path | None) -> None:
+    """Show which sections of WORKSPACE's configuration the project's sessions used, and by which signals.
+
+    \b
+    Lists each session with its start, the version it ran with and the targets it used, then each target with its
+    number of sessions. Targets are shown at their current address. Nothing is written, and the index is read as it
+    is: run `honed sessions sync` first. Only Claude Code sessions are examined so far.
+    \b
+      honed sessions uses .honed/workspace
+      honed sessions uses ../agents/reviewer --project .
+    """
+    from honed.resources.git import GitError
+    from honed.resources.workspace import read_workspace
+
+    from .query import any_of, quoted
+    from .uses import USE_HARNESSES, find_uses, project_of
+
+    root = project or project_of(workspace)
+    if root is None:
+        raise click.ClickException(f"{workspace} belongs to no project: name one with --project")
+    root = root.resolve()
+    addresses = _addresses(read_workspace(workspace))
+    with Sessions(index) as store:
+        try:
+            found = find_uses(store, root, workspace)
+        except GitError as exc:
+            raise click.ClickException(str(exc)) from exc
+        if not found:
+            indexed = store.query(f"select:session cwd:{quoted(str(root))} {any_of('harness', USE_HARNESSES)}", limit=1)
+            click.echo(f"No Claude Code session run in {root} can be examined: each is older than the workspace, ran "
+                       "`honed evolve`, or used an unknown version." if indexed else
+                       f"No Claude Code session run in {root} is indexed in {store.path}; run `honed sessions sync`.",
+                       err=True)  # fmt: skip
+            return
+    counts: Counter[str] = Counter()
+    for item in found:
+        click.echo(f"{item.session[:12]}  {(item.started_at or '')[:19]:<19}  {(item.revision or '')[:24]}")
+        used = sorted((addresses.get(identifier, identifier), signals) for identifier, signals in item.uses.items())
+        for address, signals in used:
+            click.echo(f"  {address}  {', '.join(signals)}")
+        if not used:
+            click.echo("  no uses")
+        click.echo()
+        counts.update(address for address, _ in used)
+    click.echo("Sessions per target")
+    for address, count in sorted(counts.items(), key=lambda entry: (-entry[1], entry[0])):
+        click.echo(f"{count:>5}  {address}")
+
+
+def _addresses(agent: AgentConfig) -> dict[str, str]:
+    """The current address of every target ``agent`` has or had, by lineage ID; the last one of a removed target."""
+    from honed.resources.workspace import lineage_ids
+
+    lineages = agent.journal.lineages()
+    return {**{lineage.id: f"{lineage.target} (removed)" for lineage in lineages if lineage.removed},
+            **{identifier: str(target) for target, identifier in lineage_ids(agent).items()},
+            **{lineage.id: str(lineage.target) for lineage in lineages if not lineage.removed}}
 
 
 @sessions.command("render", aliases=["r"])

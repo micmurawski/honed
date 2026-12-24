@@ -300,6 +300,36 @@ is still counted, so "three reflections called this section `outdated`" is a
 summary like any other. A label scale may normalise values (e.g. lowercase,
 trimmed) so that the same label is not counted under two spellings.
 
+A scale may also declare how its ratings decay (see Decay). Reflectors never see
+that: a scale's JSON Schema is the same with and without it.
+
+### Decay
+
+**Decay** is a rule, declared on a rating scale, that gives a rating's weight
+from the number of uses of its section since. A categorical or label scale takes
+one rule per label, and labels without a rule never decay; a numeric scale takes
+one rule for all its values. `honed` declares none by itself.
+
+```python
+CategoricalScale("usefulness", ["harmful", "neutral", "helpful"], ordered=True,
+                 decay={"harmful": Decay(after=3), "helpful": Decay(half_life=10, signals={"skill", "read"})})
+NumericScale("quality", decay=Decay(lambda uses: 1 / (1 + uses)))
+```
+
+| Rule | Weight after a number of uses |
+| --- | --- |
+| `Decay(after=N)` | 1 below N uses, 0 from N on |
+| `Decay(half_life=H)` | 0.5 ** (uses / H) |
+| `Decay(function)` | what the function returns for the number of uses: finite, 0 or more |
+
+A use has signals, the names of what saw it, such as `read`. `signals` names
+those a rule counts; without it, every signal counts except `context`, which only
+says that a context document was loaded.
+
+A **dropped rating** is one whose decay weight is 0. A **decaying scale** is a
+scale with at least one decay rule. A scale only declares its rules, and does not
+count uses itself.
+
 ### Hierarchy
 
 Sections nest by heading level, so a resource holds its sections and a section
@@ -323,9 +353,19 @@ which differs from a summary of zero counts.
 
 The journal keeps every rating; which of them a summary counts is decided by a
 **rating policy** chosen by the operator of a pipeline, not by the AgentConfig.
-Examples: count all ratings, drop ratings given before the target's last
-modification, or decay older ratings. Policies only read the journal, so
-switching policy never loses history.
+Examples: count all ratings, or drop ratings given before the target's last
+modification. Policies only read the journal, so switching policy never loses
+history.
+
+The policy gives each rating it counts a weight, and the scale's decay
+multiplies it. The number of **uses since a rating** comes from the recorded
+uses: a session counts when it used the rating's section, by a signal of the
+rule, and ended after the session the rating's reflection judged. When that
+session's end is not recorded, the rating's own time stands in. A dropped rating
+is left out, so a section whose counted ratings are all dropped has no summary.
+Weights are computed when read and never stored: `journal.decayed(scale)` gives
+each rating's uses and weight, and `journal.dropped(scales)` the dropped ratings,
+whatever the policy.
 
 A scale also defines how a summary renders next to a target (for example the
 heading suffix `(harmful: 1, neutral: 0, helpful: 3)`). Rendering is a
@@ -361,6 +401,13 @@ the caller attaches (for example who or what caused it). Each entry is one of:
 Next to the entries, the journal keeps **whole reflections** (`journal.reflections`, lines of kind `reflected`):
 what each reflector answered, on which revision, from which session. They have no target, so they are not entries;
 `add_reflection` keeps one with its Rated entries.
+
+It also keeps **recorded uses** (`journal.uses`, lines of kind `used`): one line per session, with the session's ID,
+the revision it used (`null` when unknown), when it ended, and the lineage IDs of the targets it used, each with the
+signals that showed it. These are not entries either: they have no target and no ID. A session and its end identify a
+line, so recording that pair again (`journal.record_uses`) adds nothing. A session that went on after it was recorded
+gets another line, and readers take the one with the latest end (`journal.current_uses`). Merging two clones can leave
+two different lines for one session and end; readers then take the same one of them whatever their order in the file.
 
 Current state is derived from the journal: which targets exist and since when,
 how often each has changed, and every rating summary. Because target IDs come
@@ -431,6 +478,11 @@ learning cycle may see, and when its entries are committed:
 | Reflection | No — ratings must not be biased by earlier ratings | Rated entries, once reflection finishes |
 | Curation | Yes — history and ratings guide changes | Added / Modified / Moved / Removed entries, with the changed content |
 | Merging | Yes | Every candidate's Rated entries, plus Added / Modified / Moved / Removed entries for the merger's own commits |
+
+A curator reads the journal **without dropped ratings**, the whole reflections
+that contain one, and the recorded uses. This readable view exists only in the
+files of its clone, never in a commit: the resulting branch has the complete
+journal.
 
 Several **candidates** can be developed in parallel, each by its own pipeline
 (reflections, then curation) on a branch from the same base. The **merger**
@@ -594,6 +646,57 @@ The agent environment that records sessions and runs an AgentConfig: `claude`,
 them; installation supports `claude`, `codex`, `antigravity`, and `pi`. A
 harness's **layout** is where installed configuration goes in a project.
 
+### Use
+
+A **use** says that a session used a resource target of the configuration it ran
+with. It is read from the recorded activity, without a model. A use of a target
+is a use of every section inside it. A use of a skill covers its `SKILL.md`, not
+the skill's other files. What cannot be worked out from the recording is missed,
+never guessed.
+
+### Signal
+
+What showed a use, by name. One target can have several signals in one session.
+The built-in signals, found in Claude Code sessions:
+
+| Signal | Sees | Counts as a use of |
+| --- | --- | --- |
+| `skill` | The harness's skill tool, unless the call failed, or a user typing `/<name>`, when `<name>` is a skill of the configuration | The skill's `SKILL.md` and every section in it |
+| `read` | A whole file read with the harness's file-reading tool, unless the call failed. A read with an offset or a limit is missed | The file and every section in it |
+
+A recorded path is resolved from the working folder of its call. It counts only
+in the session's project, inside the harness's skills folder or at a context
+document the harness reads. The same layout in another project or in the user's
+home is not this configuration. A path with `~`, a variable, a substitution or a
+glob is missed.
+
+### Detector
+
+What finds the uses of one signal; its name is the signal. A detector is given a
+session's **activity** and returns the uses it saw. The activity holds the
+events, the tool calls with their results, the harness, the project folder and
+the configuration used, if known. A detector reads no files and calls no model.
+A **use finder** runs a list of detectors, extends each use to the sections
+inside, and combines the signals. The list can leave out built-in detectors and
+hold custom ones, but every name in it must be different and not blank.
+
+### Uses of a project's sessions
+
+The uses of a project are found in its indexed Claude Code sessions: those run
+in the project or below it that did not run `honed evolve`. A subagent's calls
+count as its session's; the turns of an in-session reflection do not. Each
+session is matched with the configuration version it used, whatever is
+installed now:
+
+1. the revision its latest reflection judged, when the workspace holds it;
+2. else the release that was current when the session started, or the
+   workspace's first commit before the first release. In a clone of the
+   workspace, its `origin`'s releases count too.
+
+A session that started before the workspace's first commit is skipped, and so
+is one whose version is unknown. A session that used nothing is kept, with no
+uses.
+
 ### In code
 
 | Concept | `honed` |
@@ -605,6 +708,10 @@ harness's **layout** is where installed configuration goes in a project.
 | Session index | `sessions.SessionIndex` |
 | Records the index stores | `sessions.SessionMetadata`, `Run`, `Event`, `SourceConfig`, `IndexHit` |
 | Behavioral patterns | `sessions.scanner` |
+| Use; detector; what a detector is given | `sessions.Use`; `sessions.Detector`, `SkillDetector`, `ReadDetector`; `sessions.Activity`, `Call` |
+| Uses of a project's sessions | `sessions.find_uses`, `sessions.SessionUses`, `honed s uses`; `sessions.uses.project_of(workspace)` |
+| Recorded path → target | `sessions.uses.installed_target(path, cwd, project=…, harness=…, agent=…)` |
+| Use finder | `sessions.UseFinder(detectors=…).find(activity)` → lineage ID or target → signals |
 | Export to a harness format | `session.export(format)`, `sessions.export_events` (`sessions.export`) |
 | Session installation | `session.install(harness)`, `Sessions.install_all`, `honed s install` |
 | Harness names; installation layout | `harnesses.Harness`; `resources.HarnessLayout` |
@@ -783,6 +890,14 @@ lineage ID; its prompt lists each section's ratings so far by that ID, so it can
 weigh them against the text it decides to keep, rewrite, or delete. It edits files but runs no commands; it commits and finishes
 through honed's tools (see Curation tools). Codex, Claude, and Pi can curate.
 
+The files of its clone are a **readable view**. `journal.jsonl` lacks the
+ratings dropped on the curation's scales, the whole reflections that contain
+one, and all recorded uses. A rating whose metadata holds a dropped one's object
+is shown without that object. When a scale decays there is no `RATINGS.md` either,
+because the last release's may show a rating dropped since. An edit to a file of
+the view is discarded and the view restored. The candidate branch keeps the
+complete journal and its `RATINGS.md`.
+
 ### Curation prompt
 
 The instructions that turn the curator into an editor. They carry the
@@ -793,6 +908,14 @@ resource) and **the reason as the commit message**, stated in terms of the
 ratings it answers (`reflection_…#/ratings/2`). The reflections must be in the
 journal (`agent.add_reflection`) so their ratings can be followed to where their
 sections are now.
+
+A rating dropped on every section it landed on is **not shown**, and nothing says
+that one was dropped. Its value is taken out of the output, and its whole object
+with it when that holds no other rating. A rating that still counts on some of
+its sections is shown with only those. The other ratings keep their item IDs. A
+reflection whose ratings are all dropped is left out; one that never had any is
+shown. A reduced weight shows only in the list of ratings so far, as it counts.
+Procedural curators are given the same reflections and items.
 
 ### Curation tools
 
@@ -829,7 +952,8 @@ target's changes can be counted by ID. Knowing `B` is what identifies the
 curation's commits.
 A curation that changes nothing is recorded too, as a **Kept** entry for each
 target its reflections' ratings landed on, with the curator's reason, so "the
-curator looked and kept it" differs from "nobody looked". Every entry carries
+curator looked and kept it" differs from "nobody looked". A target whose ratings
+were all dropped, and so not shown, gets none. Every entry carries
 the curation's ID and the curator's harness and model.
 
 ### In code
@@ -902,7 +1026,11 @@ The step after merging: the merged candidate becomes the agent's next **version*
 are unchanged, so no journal entries are added; the revision changes with the
 version. With `include_scales=True`, the release also writes `RATINGS.md`: every
 section with its lineage ID and its ratings (of its current text) on every scale
-the journal's ratings use. It is a view, not configuration: reading the workspace
+the journal's ratings use. A scale that decays is passed in `scales=`: its ratings
+then count with their decayed weight, and dropped ones are left out, without a note.
+Every other scale is inferred from the ratings. `honed evolve apply` passes the
+scales of the project's installed recipe, or none when that recipe is missing or does
+not load. `RATINGS.md` is a view, not configuration: reading the workspace
 ignores it, so it changes no revision. With
 `push="origin"`, the release branch is pushed to that remote; nothing is ever
 pushed otherwise. The branch the agent is on is not otherwise moved: whether a
@@ -914,7 +1042,7 @@ release becomes `main` or is installed is the pipeline's decision.
 | --- | --- |
 | Candidate worktree | `agent.to_worktree(path, branch=…)` → an agent bound to a new worktree on its own branch |
 | Merging | `curation.Merger(harness).merge(prompt, [candidate, …], into=…)` → `Merge` (`agent`, `branch`, `base`, `commits`, `entries`, `proposals`, `summary`) |
-| Versioning | `agent.release(version=None, part="patch", branch=None, include_scales=False, push=None)` → the agent at its new version; `resources.bump_version` |
+| Versioning | `agent.release(version=None, part="patch", branch=None, include_scales=False, scales=(), push=None)` → the agent at its new version; `resources.bump_version` |
 
 ## Verification
 
@@ -1193,6 +1321,10 @@ Evolving a project's configuration for one harness from that harness's sessions 
   `SKILL.md`, the **recipe** `evolve.py` (`propose(evolution)`; `HARNESS` and `RUNTIME` set at install), and its
   prompts in `prompts/`. It is not part of the AgentConfig, which ignores it (`skill:evolve`); it is recorded as agent
   `honed-evolve` and never evolved.
+- **Recipe's scales**: the rating scales a round knows, and its report draws. They are the recipe's `SCALES`; without
+  it, the scales at the recipe's module level, then the others of its `SCHEMA`. A module-level scale wins over the
+  schema's of the same name. Two different module-level scales with one name are an error when either decays. The
+  `scales` given to `honed.evolve.run` win over the recipe's; a recipe given as a function has only those.
 - **Workspace submodule**: the AgentConfig's workspace is a repository of its own, a git submodule of the project at
   `.honed/workspace` (`main`, `candidate/…`, `merge/…`, `release/…`, `proposal/…`), so each project commit pins the
   workspace commit its installed files came from. A project evolves one harness. (A workspace kept inside another
@@ -1202,6 +1334,13 @@ Evolving a project's configuration for one harness from that harness's sessions 
 - **Round**: drift, then the recipe, then a **proposal**: a new version on `proposal/<version>`, not
   installed until it is **applied**. An **amendment** is a person's commit to an open proposal. An
   [experiment](#experiment) applies its round's proposal at once, without a person.
+- **Recording uses**: when one of its scales decays, a round indexes the project's sessions after committing drift and
+  records the [uses](#journal) of those not recorded yet, as one commit on the workspace's `main`
+  (`honed.evolve.round.record_uses`). The candidates branch from that commit, so a discarded proposal does not lose the
+  uses. A session without a known version or a recorded end is not recorded. A stopped round that is resumed records
+  nothing more; the next round records the sessions since. An estimate, and a round without a decaying scale, record
+  nothing. Uses are found only in Claude Code's sessions so far: in a project of another harness the round's log says
+  that none are recorded.
 - **Sourced reflection**: a reflection made already (in the session by `/reflect`, or by an earlier round, a stopped
   or discarded one included) that a round takes instead of paying again: same revision, and the same question (the
   same prompt text and schema, `evidence["asked"]`, or the same prompt `name@version` and schema). The session index

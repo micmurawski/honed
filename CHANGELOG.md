@@ -7,6 +7,18 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Ratings that decay with use. A rating scale can declare, per label, how a rating's weight falls with the sessions
+  that used its section since (`Decay(after=…)`, `Decay(half_life=…)` or a function). A rating whose weight reaches 0
+  is dropped: a curator sees it neither in its prompt nor in its files, and `RATINGS.md` leaves it out
+  (`AgentConfig.release(scales=)`). The journal keeps every rating. Nothing decays unless a recipe declares it; the
+  evolve guide shows how, and lists the limits of this version.
+- Uses (`honed.sessions.UseFinder`, `find_uses`): which sections of the configuration a Claude Code session used, found
+  from its recorded tool calls without a model. `honed sessions uses WORKSPACE` shows them. A round whose recipe has a
+  decaying scale records them in the journal, one line per session.
+  **Earlier versions of honed refuse a journal with these lines**: everyone who shares the workspace needs this version
+  before a scale decays.
+- A recipe can name the scales it rates on in `SCALES`. Without it, a round's report shows all the scales at the
+  recipe's module level and in its `SCHEMA`, whatever they are called.
 - `honed --help` opens with the thersi lockup in terminal half blocks: the dragon mark, its tail tip green on a
   colour terminal (`NO_COLOR` turns the colour off; piped output never has it), and the "thersi" caption beside it,
   or below it on terminals under 80 columns. Subcommand help and terminals narrower than the mark go without it.

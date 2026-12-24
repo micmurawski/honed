@@ -71,17 +71,96 @@ class NumericSummary:
 Summary = CountSummary | NumericSummary
 
 
+def _is_finite(value: Any) -> bool:
+    return isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value)
+
+
+class Decay:
+    """How a rating's weight falls with the uses of its section since; a scale declares it.
+
+    Exactly one of three forms: ``after=N`` drops the rating from N uses on, ``half_life=H`` halves its weight
+    every H uses, and ``function`` gives the weight for a number of uses. ``signals`` names the signals whose
+    uses count; without it, all do except ``context``.
+    """
+
+    def __init__(
+        self,
+        function: Callable[[int], float] | None = None,
+        *,
+        after: int | None = None,
+        half_life: float | None = None,
+        signals: Iterable[str] | None = None,
+    ):
+        forms = {"function": function, "after": after, "half_life": half_life}
+        given = [name for name, form in forms.items() if form is not None]
+        if len(given) != 1:
+            raise ValueError(f"a decay rule takes exactly one of a function, after and half_life, "
+                             f"not {' and '.join(given) or 'none'}")
+        if function is not None and not callable(function):
+            raise ValueError(f"function must be callable, not {function!r}")
+        if after is not None and (isinstance(after, bool) or not isinstance(after, int) or after <= 0):
+            raise ValueError(f"after must be a whole number of uses above 0, not {after!r}")
+        if half_life is not None and (not _is_finite(half_life) or half_life <= 0):
+            raise ValueError(f"half_life must be a finite number of uses above 0, not {half_life!r}")
+        if isinstance(signals, str):
+            raise ValueError(f"signals must be a collection of names, not {signals!r}")  # noqa: TRY004 -- a rejection
+        self.function = function
+        self.after = after
+        self.half_life = half_life
+        self.signals = None if signals is None else frozenset(signals)
+        self.weight(0)  # Checks a function's result.
+
+    def weight(self, uses: int) -> float:
+        """The weight of a rating whose section was used ``uses`` times since; 0 drops it."""
+        if self.after is not None:
+            return 1.0 if uses < self.after else 0.0
+        if self.half_life is not None:
+            return float(0.5 ** (uses / self.half_life))
+        assert self.function is not None
+        weight = self.function(uses)
+        if not _is_finite(weight) or weight < 0:
+            raise ValueError(f"a decay function must give a finite weight of 0 or more for {uses} uses, not {weight!r}")
+        return float(weight)
+
+    def counts(self, signals: Iterable[str]) -> bool:
+        """Whether a use seen by these signals counts."""
+        if self.signals is None:
+            return any(signal != "context" for signal in signals)
+        return not self.signals.isdisjoint(signals)
+
+
+def _label_rules(decay: Mapping[str, Decay] | None) -> dict[str, Decay]:
+    if decay is None:
+        return {}
+    if not isinstance(decay, Mapping) or not all(isinstance(rule, Decay) for rule in decay.values()):
+        raise ValueError(f"decay must map labels to Decay rules, not {decay!r}")
+    return dict(decay)
+
+
 class RatingScale(ABC):
     """Defines the values a rating may take and how ratings combine into a summary.
 
     ``description`` says what the scale measures; it reaches reflectors through the JSON Schema.
+    ``decay`` says how a rating's weight falls with the uses of its section since: a rule per label, or one for
+    all values of a numeric scale. Reflectors never see it.
     """
+
+    decay: Mapping[str, Decay] | Decay | None = None
 
     def __init__(self, name: str, *, description: str = ""):
         if not name or name != name.strip():
             raise ValueError("scale name must be a non-blank, trimmed string")
         self.name = name
         self.description = description
+
+    @property
+    def decays(self) -> bool:
+        """Whether the scale has a decay rule."""
+        return bool(self.decay)
+
+    def decay_of(self, value: RatingValue) -> Decay | None:
+        """The decay rule for ratings of this value; ``None`` when they never decay."""
+        return self.decay.get(str(value)) if isinstance(self.decay, Mapping) else self.decay
 
     @abstractmethod
     def validate(self, value: Any) -> RatingValue:
@@ -165,6 +244,7 @@ class CategoricalScale(RatingScale):
         ordered: bool = False,
         values: Mapping[str, float] | None = None,
         colors: Mapping[str, str] | None = None,
+        decay: Mapping[str, Decay] | None = None,
         description: str = "",
     ):
         super().__init__(name, description=description)
@@ -184,6 +264,9 @@ class CategoricalScale(RatingScale):
             raise ValueError(f"colors name labels the scale does not have: {sorted(unknown)}")
         if bad := [color for color in self.colors.values() if not isinstance(color, str) or not _COLOR.match(color)]:
             raise ValueError(f"colors must be #rgb, #rrggbb or colour names, not {bad}")
+        self.decay = _label_rules(decay)
+        if unknown := set(self.decay) - set(self.labels):
+            raise ValueError(f"decay names labels the scale does not have: {sorted(unknown)}")
 
     def _checked_values(self, values: Mapping[str, float] | None) -> dict[str, float] | None:
         if values is None:
@@ -246,11 +329,22 @@ class LabelScale(RatingScale):
         *,
         normalize: Callable[[str], str] = normalize_label,
         max_length: int = 100,
+        decay: Mapping[str, Decay] | None = None,
         description: str = "",
     ):
         super().__init__(name, description=description)
         self.normalize = normalize
         self.max_length = max_length
+        rules: dict[str, Decay] = {}
+        for given, rule in _label_rules(decay).items():
+            label = self.validate(given)
+            if label in rules:
+                raise ValueError(f"decay has several rules for the label {label!r}")
+            rules[label] = rule
+        self.decay = rules
+
+    def decay_of(self, value: RatingValue) -> Decay | None:
+        return super().decay_of(self.normalize(str(value)))
 
     def validate(self, value: Any) -> str:
         if not isinstance(value, str):
@@ -281,11 +375,20 @@ class NumericScale(RatingScale):
     """Finite numbers, optionally bounded (inclusive)."""
 
     def __init__(
-        self, name: str, *, minimum: float | None = None, maximum: float | None = None, description: str = ""
+        self,
+        name: str,
+        *,
+        minimum: float | None = None,
+        maximum: float | None = None,
+        decay: Decay | None = None,
+        description: str = "",
     ):
         super().__init__(name, description=description)
         if minimum is not None and maximum is not None and minimum > maximum:
             raise ValueError("minimum must not exceed maximum")
+        if decay is not None and not isinstance(decay, Decay):
+            raise ValueError(f"decay must be one Decay rule for all values, not {decay!r}")
+        self.decay = decay
         self.minimum = minimum
         self.maximum = maximum
 
