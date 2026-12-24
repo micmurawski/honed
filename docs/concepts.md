@@ -910,6 +910,87 @@ release becomes `main` or is installed is the pipeline's decision.
 | Merging | `curation.Merger(harness).merge(prompt, [candidate, …], into=…)` → `Merge` (`agent`, `branch`, `base`, `commits`, `entries`, `proposals`, `summary`) |
 | Versioning | `agent.release(version=None, part="patch", branch=None, include_scales=False, push=None)` → the agent at its new version; `resources.bump_version` |
 
+## Verification
+
+Checking that a candidate's skill does better than before, by running it
+([evaluating skills](https://agentskills.io/skill-creation/evaluating-skills); see `docs/guides/verification.md`).
+
+### Verifier
+
+The role that runs a skill's **evals** — test prompts, their input files, and
+**assertions** about the result — with the candidate (`with_skill`) and with a
+baseline (`old_skill`, or `without_skill`), several **runs** each. Each run
+installs one configuration into a fresh project and lets the agent work as its
+user would (`Runtime.task`: the project's settings, every tool), in a
+**sandbox**, since it runs commands. Unlike the reflector and the curator, it
+changes nothing: what it makes is a **benchmark**.
+
+### Grading
+
+Code checks a run's assertions first. An assertion whose deliverable is missing fails. A **script** passes when the
+shell command exits with 0. A **contains** or **pattern** assertion is matched against the deliverables. A **grader**
+judges the rest and gives each assertion, passed or failed, its **evidence**:
+
+- The agentic grader reads the run's project read-only and hands in through `submit_grading`, which refuses a grading
+  that is incomplete or unsupported.
+- The procedural grader reads the deliverables as text, and asks a model one cached call per criterion.
+
+### Benchmark
+
+Per configuration, the mean and standard deviation of the pass rate, time and
+tokens, and the **delta** between them; plus the assertions to look at again:
+ones that pass in every run of both configurations (they do not tell the skill
+apart), fail in every run, or pass only sometimes (flaky). Its summary is
+committed to the candidate's `verifications.jsonl`, a **verification record**
+that names the revision verified and the sandbox it ran in; the report's
+**Lineage** places every candidate by it.
+
+### In code
+
+| Concept | Python |
+| --- | --- |
+| Evals | `verification.Evals.load(path)` → `Evals` (`skill_name`, `evals`: `Eval` with `prompt`, `expected_output`, `files`, `assertions`) |
+| Verifying | `verification.Verifier(harness, sandbox=…).verify(candidate, evals, into=…, baseline=None, runs=1)` → `Benchmark` (`runs`, `summary(configuration)`, `delta`, `assertions()`) |
+| A run | `Runtime.task(project, prompt)` → `TaskRun` (`answer`, `usage`, `seconds`) |
+| Replay | `verification.replay(benchmark, evals, fix, grader, into=…)` → `Benchmark` of the runs after `fix` against the originals, graded again without running the agent |
+| Recording | `verification.record_verification(agent, verification_record(benchmark, …))` → a line of the workspace's `verifications.jsonl`, committed; `Verifier.verify` does it for a workspace's candidate |
+
+### Benchmark suite
+
+A benchmark kept in the project's repository (see `docs/guides/benchmarks.md`):
+`benchmark.json` pins its **source** (a git repository at one commit, fetched
+into a cache, or a committed folder) and its **format**; `split.json` lists
+the case ids of each **split**. The loop learns from **dev**; **held-out**
+splits (test) are only reported on, once per release, and a **leakage** scan
+refuses a configuration that quotes their cases. A **score** blends the pooled
+and all-pass rates with tokens, and a candidate is promoted only when it beats
+the release by a margin.
+
+| Concept | Python |
+| --- | --- |
+| Suite | `benchmark.Suite.load(folder)` → `evals("dev")`, `held_out("test", agent=…)`, `leaks(agent, split)`, `check()` |
+| Split | `benchmark.build(cases, by=…, test=…, harder=…, balance=…)` → ids; `benchmark.Split` is `split.json` |
+| Score | `benchmark.score(summary, weights)`; `benchmark.decide(candidate, incumbent, weights)` → `Decision` |
+| A round | `honed/evolve/recipes/benchmark.py`, run with `honed evolve --recipe` |
+
+## Roles
+
+The reflector, curator, merger and grader are **roles**, and each comes in two **kinds** (see
+`docs/guides/roles.md`):
+
+- **Agentic:** an agent in a harness, working with its own tools, in a sandbox if given.
+- **Procedural:** honed's code, which calls a **model** directly, one request at a time, only where judgement is
+  needed, or not at all.
+
+Both kinds hand in the same records, through the same checks, and each record names the kind that made it.
+
+| Concept | Python |
+| --- | --- |
+| A role | `roles.Role` (`kind`, `describe()`); `BaseReflector`, `BaseCurator`, `BaseMerger`, `verification.BaseGrader` |
+| Agentic | `Reflector`, `Curator`, `Merger` (also `Agentic…`), `verification.AgenticGrader(runtime)` |
+| Procedural | `reflection.ProceduralReflector(model)`, `curation.ProceduralCurator(procedure)` (`prune_harmful`, `.with_model`), `curation.ProceduralMerger(policy)` (`.with_model`), `verification.ProceduralGrader(model)` |
+| A model | `models.AnthropicModel(id, effort=…)`, `models.ScriptedModel(function)`: `complete(prompt, system=, context=, schema=)` → `Completion` (`text`, `usage`) |
+
 ## /evolve
 
 Evolving a project's configuration for one harness from that harness's sessions run in it (see
@@ -923,7 +1004,8 @@ Evolving a project's configuration for one harness from that harness's sessions 
   `.honed/workspace` (`main`, `candidate/…`, `merge/…`, `release/…`, `proposal/…`), so each project commit pins the
   workspace commit its installed files came from. A project evolves one harness. (A workspace kept inside another
   repository instead uses a **branch prefix**, git config `honed.<agent>.prefix`, before every branch honed makes.)
-- **Runtime**: the harness that runs a round's reflections and curation.
+- **Runtime**: the harness that runs a round's reflections and curation, and its verification when the recipe has
+  `EVALS`.
 - **Round**: drift, then the recipe, then a **proposal**: a new version on `proposal/<version>`, not
   installed until it is **applied**. An **amendment** is a person's commit to an open proposal.
 - **Sourced reflection**: a reflection made already (in the session by `/reflect`, or by an earlier round, a stopped

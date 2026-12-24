@@ -13,6 +13,19 @@ examples/quickstart/run.sh [FOLDER]      # default: a new temporary folder
 
 See `examples/quickstart/README.md` for what to expect.
 
+## A legal agent evolved against LAB
+
+`examples/legal-bench` evolves a legal agent's `CLAUDE.md` against Harvey's Legal Agent Benchmark, as the
+[harness-optimization study](https://huggingface.co/spaces/joelniklaus/harness-optimization) did: the benchmark is
+pinned in the project (`benchmarks/lab/benchmark.json`, with the study's dev and test split), each round runs the
+benchmark recipe, and the held-out test split is reported on once. It needs Docker and makes many model calls; see
+[Evolve against a benchmark](../guides/benchmarks.md).
+
+```sh
+docker build -t honed-legal examples/legal-bench
+examples/legal-bench/run.sh /tmp/legal-agent 1
+```
+
 ## Graphify pipelines
 
 The [example evolution report](report.html) comes from `cookbook/evolve.py`: Graphify's skill and context evolved

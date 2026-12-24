@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -150,6 +151,7 @@ def evolution(
 
     found = _journal_reflections(whole.values()) | (_reflections(reflections) if reflections else {})
     graph = evolution_graph(root, refs, head, changes, ratings, targets)  # Gives changes and ratings their run.
+    verifications = _verifications(root, refs)
     return {
         "agent": {"name": current.name if current else root.name, "version": current.version if current else None},
         "generated_at": datetime.now(UTC).isoformat(),
@@ -165,7 +167,50 @@ def evolution(
         "reflections": found,
         "usage": _usage(found, changes, ratings),
         "graph": graph,
+        "verifications": verifications,
+        "remote": _remote(root, refs),
     }
+
+
+def _verifications(root: Path, refs: Sequence[str]) -> list[dict[str, Any]]:
+    """Every verification recorded on any of ``refs`` (``honed.verification.record``), and in the working copy,
+    each once, oldest first; with the branches whose file holds it."""
+    from honed.verification.record import VERIFICATIONS_FILE, load_verifications
+
+    found: dict[str, dict[str, Any]] = {}
+
+    def add(text: str, ref: str | None) -> None:
+        for record in load_verifications(text):
+            kept = found.setdefault(record["id"], {**record, "branches": []})
+            if ref is not None and ref not in kept["branches"]:
+                kept["branches"].append(ref)
+
+    for ref in refs:
+        try:
+            add(_git(root, "show", f"{ref}:{VERIFICATIONS_FILE}").decode(), ref)
+        except GitError:
+            continue
+    if (root / VERIFICATIONS_FILE).is_file():
+        add((root / VERIFICATIONS_FILE).read_text(encoding="utf-8"), None)
+    return sorted(found.values(), key=lambda record: record["at"])
+
+
+_GITHUB = re.compile(r"^(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)([\w.-]+/[\w.-]+?)(?:\.git)?/?$")
+
+
+def _remote(root: Path, refs: Sequence[str]) -> dict[str, Any] | None:
+    """Where the workspace's branches can be seen on GitHub: its ``origin`` remote's web URL and which of ``refs``
+    it has (as of the last fetch or push), or None when ``origin`` is not on GitHub."""
+    try:
+        url = _git(root, "remote", "get-url", "origin").decode().strip()
+    except GitError:
+        return None
+    match = _GITHUB.match(url)
+    if match is None:
+        return None
+    known = set(_git(root, "for-each-ref", "--format=%(refname:short)", "refs/remotes/origin").decode().split())
+    pushed = [ref for ref in refs if f"origin/{ref}" in known]
+    return {"web": f"https://github.com/{match.group(1)}", "pushed": pushed}
 
 
 def _branches(root: Path) -> list[str]:

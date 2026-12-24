@@ -17,6 +17,7 @@ from honed.reflection.mcp import ToolSpec, serve
 from honed.reflection.runtimes import ClaudeRuntime, CodexRuntime, ToolEndpoint
 from honed.sandbox import Docker, Host, Room, SandboxError, home_for
 from honed.sessions import InstalledSession
+from honed.verification.grading import run_in_sandbox
 
 from .sessions.test_round_trip import SESSION
 from .test_reflection import GOOD, SCHEMA, Scripted, answer
@@ -99,6 +100,16 @@ def test_credentials_given_as_variables_stay_off_the_command_line(docker, calls,
     with CodexRuntime(sandbox=sandbox).conversation(tmp_path, ToolEndpoint("http://127.0.0.1:1/m")) as talk:
         talk.send("Review")
     assert calls[0]["env"] == {"ANTHROPIC_API_KEY": "secret"}  # The docker client passes the value on.
+
+
+def test_a_grading_script_gets_the_variables_too(monkeypatch, tmp_path):
+    seen = []
+    monkeypatch.setattr(Docker, "check", lambda self: None)
+    monkeypatch.setattr("honed.verification.grading.subprocess.run", lambda command, **kwargs: seen.append(
+        (command, kwargs)) or subprocess.CompletedProcess(command, 0, "", ""))
+    run_in_sandbox(["true"], tmp_path, Docker("img", env={"TOKEN": "secret"}))
+    command, kwargs = seen[0]
+    assert "--env=TOKEN" in command and kwargs["env"]["TOKEN"] == "secret"
 
 
 def test_every_docker_sandbox_checks_its_own_files(monkeypatch, tmp_path):

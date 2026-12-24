@@ -36,12 +36,13 @@ include = ["honed*"]
 "honed.resources" = ["report.html"]
 "honed.ui" = ["theme.css", "theme.js"]
 "honed.evolve" = ["skills/evolve/SKILL.md", "skills/evolve/evolve.py", "skills/evolve/prompts/*.md",
-                   "skills/reflect/SKILL.md"]
+                   "skills/reflect/SKILL.md", "recipes/*.py"]
 
 [project.optional-dependencies]
 mcp = []  # Now a dependency; kept so `honed[mcp]` still installs.
 aeg = []  # Now a dependency; kept so `honed[aeg]` still installs. pyarrow adds Parquet tables.
 docs = ["mkdocs>=1.6,<2"]
+api = ["anthropic>=2,<3"]  # Procedural roles calling Claude directly (honed.models.AnthropicModel).
 antigravity = ["google-antigravity==0.1.19"]
 dev = [
     "pytest>=8.0.0",
@@ -65,8 +66,9 @@ extend-select = ["E501"]
 python_version = "3.11"
 files = ["honed"]
 # honed.flow was copied from the old package as it was and is not typed yet.
-# honed/evolve/skills/evolve/evolve.py is the recipe users edit, installed as a script, not library code.
-exclude = ["honed/flow/", "honed/evolve/skills/"]
+# honed/evolve/skills/evolve/evolve.py and honed/evolve/recipes/ are recipes users copy and edit: scripts, not library
+# code.
+exclude = ["honed/flow/", "honed/evolve/skills/", "honed/evolve/recipes/"]
 ignore_missing_imports = true
 check_untyped_defs = true
 disallow_untyped_defs = true

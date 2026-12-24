@@ -1,7 +1,7 @@
 # Design: sandboxes and the Verifier
 
-Status: proposal. Part 1 (sandboxes) is implemented in this change; part 2 (the Verifier) is designed here and
-built on top of it.
+Status: both parts are implemented; benchmarks built on the Verifier are in [Design: benchmarks in the repository](benchmarks.md). Part 1 (sandboxes) is in `honed.sandbox`; part 2 (the Verifier) is in
+`honed.verification`, on top of it. What differs from the design below is marked *Built:*.
 
 honed's learning cycle ends with a candidate: the curator edits a worktree of the agent's configuration, and a
 person merges it or not. Nothing checks whether the candidate's skills still work, or work better than before. The
@@ -79,6 +79,11 @@ Kept with the workspace, not in the AgentConfig, so the curator cannot edit what
             "assertions": ["The output includes a bar chart image file", "…"]}]}
 ```
 
+*Built:* evals live wherever `Evals.load(path)` is pointed at (the recipe's `EVALS` folder), and `files` are copied
+to the same relative paths in each run's project. A relative `EVALS` is taken from the project. A path that is not a
+folder holding `<skill>/evals/evals.json` stops the round in `find_sessions`, before reflection and curation are paid
+for, so a mistyped path never skips verification unnoticed.
+
 `honed.verification.Evals.load(path)` validates it (pydantic), and an assertion may also be a script check:
 `{"script": "test -f chart.png"}` — the guide's advice to grade mechanical checks with code.
 
@@ -99,12 +104,24 @@ For each eval × configuration (`with_skill`: the candidate; `without_skill` or 
    container is the sandbox). It refuses `Host()` unless `unsafe_host=True`.
 3. Keep the outputs, the transcript, and `timing.json` (`total_tokens`, `duration_ms`) from the runtime's `Usage`.
 
+*Built:* each run is `eval-<id>/<configuration>/run-<n>/` with the project in `project/` (named so an agent asked
+for `output/` does not take it for that folder; runs verified into `outputs/` before still load), plus `run.json`,
+`timing.json` and `grading.json`. Claude Code, Codex, Pi and OpenCode can run tasks. `parallel`, `retries` (a harness
+that exited without output) and `keep_sessions` (the harness's session store, never the sandbox home) are options.
+`resume=True` carries on a verification into the same folder: finished runs are kept, runs whose grading hit a
+usage limit are graded again, and `max_runs` caps the new runs of one call. When runs are left, `verify` raises
+`Incomplete` and records nothing.
+
 ### Grading
 
+- An assertion that names `deliverables` fails without a grader when one of them is missing.
 - Script assertions run in the same sandbox, in the run's outputs.
 - The rest go to a grader: a `Runtime.conversation` over the outputs (read-only, like a reflector) with a
   `submit_grading` tool. The tool refuses a grading that skips or repeats an assertion or passes one without
   evidence, so the grader retries — the same validation loop as `submit_reflection`.
+- *Built:* the grader is a role (`honed.roles`): `AgenticGrader` as above, or `ProceduralGrader`, which converts
+  the deliverables to text in the sandbox and makes one cached model call per criterion. The grader's own usage is
+  kept in `grading.json` as `grader_usage`, which benchmark budgets price rounds from.
 - Each run gets `grading.json`: `assertion_results[{text, passed, evidence}]` and `summary{passed, failed, total,
   pass_rate}`.
 
@@ -118,8 +135,11 @@ Human notes go in `feedback.json`, as in the guide.
 ### In the learning cycle
 
 - `Verification` is recorded with the candidate like a curation, so the report shows it beside the change.
+  *Built:* as a line of `verifications.jsonl` on the candidate's branch (union-merged), outside the journal; the
+  report's Lineage view places every candidate by it.
 - The `/evolve` recipe gets an optional `verify` node after `curate` (off by default: it costs runs × evals × 2
-  agent sessions plus grading), with `EVALS`, `RUNS` and `SANDBOX` settings. A candidate whose pass rate drops
+  agent sessions plus grading), with `EVALS`, `RUNS` and `SANDBOX` settings. It does not verify without `SANDBOX`:
+  the agent under test runs every tool. A candidate whose pass rate drops
   below the baseline's is marked, not discarded: merging stays a person's decision.
 
 ### Not covered
