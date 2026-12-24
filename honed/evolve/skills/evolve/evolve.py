@@ -59,8 +59,9 @@ TAIL_MIN_EVENTS = 20  # A shorter tail is not worth a reflection: the session co
 # Verify the proposal: a folder of skill evals, <skill>/evals/evals.json, in the format of
 # https://agentskills.io/skill-creation/evaluating-skills. Keep it out of the agent's files, so the curator cannot
 # change what judges it. Each eval runs RUNS times with the proposal and with the release, in SANDBOX (required: the
-# agent runs commands), and is graded; benchmark.json goes into the round's folder. None skips verification. A
-# relative path is taken from the project. A path that is not a folder of evals stops the round before it starts.
+# agent runs commands), and is graded; benchmark.json goes into the round's folder, and a summary is committed to the
+# proposal's verifications.jsonl, which the report's Lineage view reads. None skips verification. A relative path is
+# taken from the project. A path that is not a folder of evals stops the round before it starts.
 EVALS: Path | None = None
 RUNS = 1
 
@@ -215,7 +216,10 @@ def curate(evolution: Evolution, candidate: AgentConfig):
 def verify(evolution: Evolution, proposal: AgentConfig | None = None):
     """Each skill with evals, run with the proposal and with the release, graded and compared."""
     if proposal is None or EVALS is None:
-        return None
+        return
+    if SANDBOX is None:  # The agent under test runs commands: never on this machine from a recipe.
+        evolution.log.warning("not verified: verification runs the agent with every tool, so it needs SANDBOX")
+        return
     for path in evals_files(evolution):
         evals = Evals.load(path)
         if evals.skill_name not in proposal.skills:
@@ -233,7 +237,6 @@ def verify(evolution: Evolution, proposal: AgentConfig | None = None):
         delta = benchmark.delta
         evolution.log.info(f"  {evals.skill_name}: pass rate {delta['pass_rate']:+.0%} against the release, "
                            f"{delta['time_seconds']:+.0f}s, {delta['tokens']:+.0f} tokens ({into / 'benchmark.json'})")
-    return None
 
 
 def provenance(evolution, session):

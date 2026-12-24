@@ -179,7 +179,7 @@ def test_the_default_recipe_is_the_installed_one_and_waits_for_enough_sessions(p
     assert 'class="chip success">success' in page and "too_few" in page and "0 claude session(s)" in page
 
 
-@pytest.mark.parametrize("verifying", [False, True])
+@pytest.mark.parametrize("verifying", [None, "on this machine", "sandboxed"])
 def test_the_default_recipe_shows_its_progress_and_proposes(project, monkeypatch, tmp_path, verifying):
     import dataclasses
     import json
@@ -232,17 +232,23 @@ def test_the_default_recipe_shows_its_progress_and_proposes(project, monkeypatch
             (tmp_path / "evals" / skill / "evals" / "evals.json").write_text(
                 json.dumps({"skill_name": skill, "evals": [{"id": 1, "prompt": "Retry the upload"}]}))
         recipe = project / ".claude/skills/evolve/evolve.py"
-        recipe.write_text(recipe.read_text().replace(
-            "EVALS: Path | None = None", f"EVALS: Path | None = Path({str(tmp_path / 'evals')!r})"))
+        text = recipe.read_text().replace(
+            "EVALS: Path | None = None", f"EVALS: Path | None = Path({str(tmp_path / 'evals')!r})")
+        if verifying == "sandboxed":
+            docker = '__import__("honed.sandbox").sandbox.Docker("honed-agent")'
+            text = text.replace("\nSANDBOX = None\n", f"\nSANDBOX = {docker}\n")
+        recipe.write_text(text)
     proposal = evolve.run(project)
     assert proposal.version == "1.0.1" and proposal.sessions == 3 and "max 2" in proposal.diff
     page = Path(proposal.progress).read_text()
     assert page.count('class="chip success">success') == 6  # find_sessions … curate, then verify.
-    if verifying:
+    if verifying == "sandboxed":
         assert [entry[:4] for entry in verified] == [("retry", True, "1.0.0", 1)]
         assert verified[0][4].name == "retry" and "verifying retry: 1 eval(s)" in page
     else:
         assert verified == []
+    if verifying == "on this machine":  # The agent under test would run commands here: the round says why not.
+        assert "not verified: verification runs the agent with every tool, so it needs SANDBOX" in page
     assert "3 claude session(s)" in page and "1 rating(s) (1 harmful)" in page and "Two tries are enough" in page
     assert f"{failed[0]}: no reflection (ended without a submission); going on without it" in page
     assert (project / ".honed/cache/progress.html").read_text() == page

@@ -14,7 +14,12 @@ versions follow [Semantic Versioning](https://semver.org/).
   candidate and with the old skill or without it, grades each run by script or by a grader agent through
   `submit_grading`, and writes `grading.json`, `timing.json` and `benchmark.json` (means, deltas, assertions that do
   not discriminate or are flaky). `Runtime.task` runs an agent as its user would, for Claude Code and Codex. The
-  `/evolve` recipe verifies its proposal when `EVALS` is set.
+  `/evolve` recipe verifies its proposal when `EVALS` is set, and only in a `SANDBOX`.
+- Verifications are committed with the candidate in `verifications.jsonl` (union-merged, like the journal), with the
+  revision verified, the baseline, and the sandbox it ran in.
+- The report has a **Lineage** view: every candidate, merge and release by round and by its verified score, best on
+  top, joined to what it came from, with the best lineage drawn thick; a node shows its verification per skill and
+  links its branch on GitHub when it is pushed.
 
 ## 0.4.0
 
