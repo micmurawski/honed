@@ -31,7 +31,7 @@ from honed.resources.agent import RATINGS_FILE, AgentConfig
 from honed.resources.changes import detect_changes, frozen_changes
 from honed.resources.files import AgentFiles
 from honed.resources.git import _git, agent_at, branch_name, commit, commit_journal, is_worktree, record_commits
-from honed.resources.journal import Entry, Journal, Kept, dump_journal
+from honed.resources.journal import Entry, Journal, Kept, dump_journal, locate, take_out
 from honed.resources.ratings import RatingPolicy, RatingScale, since_last_modification
 from honed.resources.reflection import REFERENCE_PATTERN, ReflectionItem
 from honed.resources.targets import STRUCTURED_KINDS, ResourceTarget
@@ -464,7 +464,7 @@ def _without(reflection: Reflection, hidden: Sequence[ReflectionItem]) -> Reflec
     output = copy.deepcopy(reflection.output)
     kept = [item for item in reflection.items if not any(item is other for other in hidden)]
     # Found before anything is removed, while the items' paths are still positions in the output.
-    found = {item.path: _locate(output, item.path) for item in reflection.items}
+    found = {item.path: locate(output, item.path) for item in reflection.items}
     for path in dict.fromkeys(item.path for item in hidden):
         holder, held = found[path]
         beside = any(item.path == path for item in kept)
@@ -479,30 +479,12 @@ def _without(reflection: Reflection, hidden: Sequence[ReflectionItem]) -> Reflec
                     del held[key]
             if not beside:
                 del held[reference]
-        elif isinstance(holder, list):
-            holder[:] = [element for element in holder if element is not held]
         else:
-            for key in [key for key, value in holder.items() if value is held]:
-                del holder[key]
+            take_out(holder, held)
     # An item's metadata may hold rated objects itself, so it is read again from what is left.
     items = tuple(replace(item, metadata={key: found[item.path][1][key] for key in item.metadata
                                           if key in found[item.path][1]}) for item in kept)
     return replace(reflection, output=output, items=items)
-
-
-def _locate(output: Any, path: str) -> tuple[Any, Any]:
-    """The value at a JSON pointer, and the list or object that holds it (``None`` for the output itself)."""
-    holder: Any = None
-    value = output
-    for part in path.split("/")[1:]:
-        key = part.replace("~1", "/").replace("~0", "~")
-        if isinstance(value, list) and key.isdigit():
-            holder, value = value, value[int(key)]
-        elif isinstance(value, dict) and key in value:
-            holder, value = value, value[key]
-        elif key != "root":  # A Pydantic root model's field, which its JSON does not have.
-            raise ValueError(f"the reflection's output has nothing at {path}")
-    return holder, value
 
 
 def _kept_targets(items: list[_Item], journal: Journal) -> list[ResourceTarget]:

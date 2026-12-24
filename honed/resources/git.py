@@ -87,16 +87,23 @@ def branch_name(root: str | Path, kind: str, rest: str) -> str:
     return f"{branch_prefix(root)}{kind}/{rest}"
 
 
-def workspace_releases(workspace: Path) -> list[tuple[datetime, str]]:
-    """Every release of ``workspace`` with when it was released, oldest first."""
+def release_refs(workspace: Path) -> dict[str, tuple[datetime, str]]:
+    """When each version of ``workspace`` was released, and its branch as a full ref: the local one, else ``origin``'s,
+    since a clone has the releases made elsewhere only there."""
     prefix = branch_name(workspace, "release", "")
-    lines = _git(workspace, "for-each-ref", "--format=%(refname:short)%00%(committerdate:iso-strict)",
-                 f"refs/heads/{prefix}").decode().split("\n")  # fmt: skip
-    found = []
-    for line in filter(None, lines):
-        name, at = line.split("\x00", 1)
-        found.append((datetime.fromisoformat(at), name.rsplit("/", 1)[-1]))
-    return sorted(found)
+    found: dict[str, tuple[datetime, str]] = {}
+    for refs in ("refs/heads/", "refs/remotes/origin/"):
+        lines = _git(workspace, "for-each-ref", "--format=%(refname)%00%(committerdate:iso-strict)",
+                     f"{refs}{prefix}").decode().split("\n")  # fmt: skip
+        for line in filter(None, lines):
+            ref, at = line.split("\x00", 1)
+            found.setdefault(ref.rsplit("/", 1)[-1], (datetime.fromisoformat(at), ref))
+    return found
+
+
+def workspace_releases(workspace: Path) -> list[tuple[datetime, str]]:
+    """Every release of ``workspace``, its ``origin``'s included, with when it was released, oldest first."""
+    return sorted((at, version) for version, (at, _) in release_refs(workspace).items())
 
 
 def release_at(timeline: Sequence[tuple[datetime, str]], started_at: str | None) -> str | None:

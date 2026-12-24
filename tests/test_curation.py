@@ -459,15 +459,27 @@ def test_a_dropped_rating_leaves_the_ratings_inside_and_around_its_object(agent,
     limits, style = judged(LIMITS, "harmful", "The limit looped."), judged(STYLE, "harmful", "Too plain.")
     reflection = review(workspace, {"ref": STYLE, "usefulness": "harmful", "analysis": "It retried forever.",
                                     "main": limits, "others": [style, limits]}, Outer)
-    contexts = []
+    contexts, journals = [], []
 
     def procedure(context):
         contexts.append(context)
+        journals.append((context.clone / "journal.jsonl").read_text())
         return "Nothing to change."
 
-    ProceduralCurator(procedure).curate("Fix it.", [reflection], use(workspace, used), scales=[decaying])
+    workspace = use(workspace, used)
+    curation = ProceduralCurator(procedure).curate("Fix it.", [reflection], workspace, scales=[decaying])
     (given,), items = contexts[0].reflections, contexts[0].items
     limits, style = {**limits, "sure": None}, {**style, "sure": None}
+    in_clone = {entry.item_id.partition("#")[2]: entry.metadata
+                for entry in load_journal_lines(journals[0])[0] if entry.kind == "rated"}
+    if used == "Style":
+        assert in_clone == {"/main": {"why": limits["why"]}, "/others/1": {"why": limits["why"]}}
+    else:  # The rating around them no longer holds the dropped ones.
+        assert in_clone == {"": {"analysis": "It retried forever.", "others": [style]},
+                            "/others/0": {"why": style["why"]}}
+        assert limits["why"] not in journals[0]
+    base = show(workspace.workspace, curation.base, "journal.jsonl").splitlines()
+    assert set(base) <= set(show(workspace.workspace, curation.branch, "journal.jsonl").splitlines())
     if used == "Style":
         assert given.output == {"analysis": "It retried forever.", "main": limits, "others": [limits]}
         assert [entry.item.path for entry in items] == ["/main", "/others/1"]

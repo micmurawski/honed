@@ -257,8 +257,11 @@ The limits of this version:
 - After a round run with `--recipe FILE`, `apply` uses the installed recipe's scales, so `RATINGS.md` may not have the
   decayed counts.
 - `rollback` writes `RATINGS.md` without decay.
-- A round that stopped before decay was turned on is resumed without recording uses, so its curator can still see
-  ratings that should be dropped. Apart from that round, later rounds record uses as usual.
+- Recording uses commits to the workspace's `main` without a release, so `main` can be ahead of its remote and behind it
+  at once. A round then stops and says to fast-forward `main`, which git cannot do. Merge the remote's `main` instead,
+  with `git merge origin/main` in `.honed/workspace`: the journals are merged line by line.
+- A round that stopped before decay was turned on, or an `--estimate` that failed, is resumed without recording uses, so
+  its curator can still see ratings that should be dropped. Apart from that round, later rounds record uses as usual.
 
 ## Ignored
 

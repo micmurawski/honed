@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import difflib
 import hashlib
 import json
@@ -516,10 +517,15 @@ class Journal(BaseModel):
 
     def readable(self, scales: Iterable[RatingScale] = ()) -> Journal:
         """What an agent working on the configuration may read: the journal without the ratings dropped on
-        ``scales``, the whole reflections that contain one, and what sessions used."""
-        dropped = self.dropped(scales)
-        hidden = {rating.extra.get("reflection") for rating in self.ratings() if rating.id in dropped}
-        return Journal(entries=[entry for entry in self.entries if entry.id not in dropped],
+        ``scales``, the whole reflections that contain one, and what sessions used. A rating's metadata may hold the
+        objects of ratings further inside: those of ratings dropped on every section they landed on are taken out."""
+        dropped, ratings = self.dropped(scales), self.ratings()
+        hidden = {rating.extra.get("reflection") for rating in ratings if rating.id in dropped}
+        counted = {(rating.item_id, rating.scale) for rating in ratings if rating.id not in dropped}
+        gone = sorted({rating.item_id for rating in ratings
+                       if rating.id in dropped and (rating.item_id, rating.scale) not in counted})
+        return Journal(entries=[_without_inside(entry, gone) if entry.kind == "rated" else entry
+                                for entry in self.entries if entry.id not in dropped],
                        reflections=[reflection for reflection in self.reflections if reflection.id not in hidden])
 
     def summaries(self, scale: RatingScale, policy: RatingPolicy = count_all) -> dict[ResourceTarget, Summary]:
@@ -539,6 +545,47 @@ class Journal(BaseModel):
             if summary is not None:
                 result[lineage.target] = summary
         return result
+
+
+def locate(output: Any, path: str) -> tuple[Any, Any]:
+    """The value at a JSON pointer into a reflection's output, and the list or object that holds it (``None`` for the
+    output itself)."""
+    holder: Any = None
+    value = output
+    for part in path.split("/")[1:]:
+        key = part.replace("~1", "/").replace("~0", "~")
+        if isinstance(value, list) and key.isdigit():
+            holder, value = value, value[int(key)]
+        elif isinstance(value, dict) and key in value:
+            holder, value = value, value[key]
+        elif key != "root":  # A Pydantic root model's field, which its JSON does not have.
+            raise ValueError(f"the reflection's output has nothing at {path}")
+    return holder, value
+
+
+def take_out(holder: Any, held: Any) -> None:
+    """Remove ``held``, as ``locate`` found it, from the list or object that holds it."""
+    if isinstance(holder, list):
+        holder[:] = [element for element in holder if element is not held]
+    else:
+        for key in [key for key, value in holder.items() if value is held]:
+            del holder[key]
+
+
+def _without_inside(rating: Rated, gone: Iterable[str]) -> Rated:
+    """``rating`` without the objects in its metadata that are the items ``gone`` (by item ID). Other ratings in such
+    an object have entries of their own."""
+    inside = [item.removeprefix(rating.item_id) for item in gone if item.startswith(f"{rating.item_id}/")]
+    if not inside:
+        return rating
+    metadata = copy.deepcopy(rating.metadata)
+    try:
+        # All found before any is removed, while their paths are still positions.
+        for holder, held in [locate(metadata, path) for path in inside]:
+            take_out(holder, held)
+    except (ValueError, IndexError):  # Not where the item's ID says: better no metadata than a dropped rating.
+        metadata = {}
+    return rating.model_copy(update={"metadata": metadata})
 
 
 _RECORD: TypeAdapter[Any] = TypeAdapter(

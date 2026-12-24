@@ -690,7 +690,8 @@ installed now:
 
 1. the revision its latest reflection judged, when the workspace holds it;
 2. else the release that was current when the session started, or the
-   workspace's first commit before the first release.
+   workspace's first commit before the first release. In a clone of the
+   workspace, its `origin`'s releases count too.
 
 A session that started before the workspace's first commit is skipped, and so
 is one whose version is unknown. A session that used nothing is kept, with no
@@ -891,7 +892,8 @@ through honed's tools (see Curation tools). Codex, Claude, and Pi can curate.
 
 The files of its clone are a **readable view**. `journal.jsonl` lacks the
 ratings dropped on the curation's scales, the whole reflections that contain
-one, and all recorded uses. When a scale decays there is no `RATINGS.md` either,
+one, and all recorded uses. A rating whose metadata holds a dropped one's object
+is shown without that object. When a scale decays there is no `RATINGS.md` either,
 because the last release's may show a rating dropped since. An edit to a file of
 the view is discarded and the view restored. The candidate branch keeps the
 complete journal and its `RATINGS.md`.

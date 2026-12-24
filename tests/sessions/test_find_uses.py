@@ -3,7 +3,7 @@
 import pytest
 
 from honed.resources import AgentConfig, ResourceTarget, Skill
-from honed.resources.git import commit_configuration
+from honed.resources.git import _git, commit_configuration, workspace_releases
 from honed.sessions import Sessions, UseFinder
 from honed.sessions.uses import SessionUses, find_uses
 
@@ -106,6 +106,20 @@ def test_each_session_gets_its_own_version_oldest_first(sessions, tmp_path, proj
     assert [item.revision.partition("@")[0] for item in results] == ["1.0.0", "1.0.1", "1.0.2"]
     # "Asking" is Usage renamed: it keeps the ID.
     assert [set(item.uses) for item in results] == [ids("Usage"), ids("Usage", "Examples"), ids("Usage")]
+
+
+def test_a_clone_gives_the_same_uses_as_the_workspace_it_was_cloned_from(sessions, tmp_path, project, workspace):
+    for month in ("01", "02", "03"):
+        record(tmp_path, project, f"2026-{month}-10", READ, native=f"s{month}")
+    expected = found(sessions, tmp_path, project, workspace)
+    assert [item.revision.partition("@")[0] for item in expected] == ["1.0.0", "1.0.1", "1.0.2"]
+    clone = tmp_path.resolve() / "clone"
+    _git(tmp_path, "clone", "-q", str(workspace), str(clone))
+    assert not _git(clone, "branch", "--list", "release/*").strip()  # Its releases are only origin's.
+    assert find_uses(sessions, project, clone) == expected
+    _git(clone, "branch", "release/1.0.2", "origin/release/1.0.2")  # As after applying one release itself.
+    assert find_uses(sessions, project, clone) == expected
+    assert workspace_releases(clone) == workspace_releases(workspace)
 
 
 def test_the_latest_reflection_says_the_version_when_the_workspace_holds_it(sessions, tmp_path, project, workspace):

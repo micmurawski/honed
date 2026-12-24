@@ -16,9 +16,9 @@ from honed.resources.agent import SKILL_FILE, AgentConfig
 from honed.resources.git import (
     GitError,
     _git,
-    branch_name,
     branch_prefix,
     release_at,
+    release_refs,
     snapshot_at,
     workspace_commits,
     workspace_releases,
@@ -215,7 +215,7 @@ class _Versions:
 
     def __init__(self, workspace: Path):
         self._workspace = workspace
-        self._releases = workspace_releases(workspace)
+        self._releases, self._refs = workspace_releases(workspace), release_refs(workspace)
         self._read: dict[str, _Version | None] = {}
         self._first = next((commit for commit in workspace_commits(workspace) if self._snapshot(commit.sha)), None)
         # Newest first: a change's journal entries are in a later commit of the same revision.
@@ -233,8 +233,7 @@ class _Versions:
         version = release_at(self._releases, started_at)
         if version is None:
             return None
-        released = any(name == version for _, name in self._releases)
-        return self._at(branch_name(self._workspace, "release", version) if released else self._first.sha)
+        return self._at(self._refs[version][1] if version in self._refs else self._first.sha)
 
     def _holding(self, revision: str) -> str | None:
         """The newest commit on the workspace's branches that holds ``revision``."""
