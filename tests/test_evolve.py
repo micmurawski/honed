@@ -427,7 +427,7 @@ def test_a_later_round_reuses_the_reflections_of_one_that_was_discarded(project,
     assert Path(again.progress).parent.name == f"{stamp}-3"
 
     recipe = project / ".claude/skills/evolve/prompts/reflect.md"  # A new question: reflect again.
-    recipe.write_text(recipe.read_text().replace("version: 1", "version: 2") + "\nAlso note anything slow.\n")
+    recipe.write_text(recipe.read_text().replace("version: 2", "version: 3") + "\nAlso note anything slow.\n")
     evolve.discard(project)
     evolve.run(project)
     assert len(reflected) == 6
@@ -625,7 +625,7 @@ def test_a_round_sources_existing_reflections_and_reflects_only_on_the_rest(proj
     evolve.run(project)
     assert handed == []  # Every session is covered now, by the first round's reflections too.
     evolve.discard(project)
-    prompt_file.write_text(prompt_file.read_text().replace("version: 1", "version: 2"))  # A new question.
+    prompt_file.write_text(prompt_file.read_text().replace("version: 2", "version: 3"))  # A new question.
     evolve.run(project)
     assert sorted(native for native, _, _ in handed) == ["s1", "s2", "s3"]
 
