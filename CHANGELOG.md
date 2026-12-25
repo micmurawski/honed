@@ -119,6 +119,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- "You've hit your 5-hour limit" and the weekly one are recognised as usage limits. A run that met one was kept as a
+  failed run; now it raises `LimitReached` and is made again.
 - An experiment keeps every reflection in its journal, also from a group whose evolution released nothing. They went
   with the candidate, so a later curator could not see that a problem had come back.
 - `honed.benchmark.decide` compares the rounded margin: a candidate exactly `min_delta` ahead (0.03 against 0.02) was
