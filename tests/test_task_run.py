@@ -78,9 +78,12 @@ def test_a_task_run_keeps_what_the_agent_left_and_has_no_grading(agent, evals, t
         Benchmark("retry", [run]).summary(WITH_SKILL)
 
 
-def test_a_usage_limit_leaves_the_run_unfinished(agent, evals, tmp_path):
-    limited = Agent(ReflectionError("incomplete", "Claude AI usage limit reached"))
-    with pytest.raises(LimitReached, match="usage limit"):
+@pytest.mark.parametrize("message", ["Claude AI usage limit reached",
+                                     "Claude turn failed: You've hit your 5-hour limit · resets 1:50pm (UTC)",
+                                     "Claude turn failed: You've hit your weekly limit · resets 1:50pm (UTC)"])
+def test_a_usage_limit_leaves_the_run_unfinished(agent, evals, tmp_path, message):
+    limited = Agent(ReflectionError("incomplete", message))
+    with pytest.raises(LimitReached, match="limit"):
         run_task(evals, evals.evals[0], agent, limited, tmp_path / "run", unsafe_host=True)
     assert (tmp_path / "run" / "project").is_dir() and not (tmp_path / "run" / "run.json").exists()
 

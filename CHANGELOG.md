@@ -98,6 +98,9 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- The evolve skill's `reflect` question (version 2) asks first what is missing, wrong or undeveloped in the finished work,
+  then for every tool failure. Its `curate` prompt (version 3) counts problems over sessions, holds what only one shows,
+  and makes at most four edits. Both are untested against scores.
 - A run stopped by the harness, the sandbox, the provider or the grader has no result, instead of counting as failing
   every assertion: it is left out of a verification's rates and means, counted as `no_result`, and made (or graded)
   again by `resume=True`. A run that reaches its time limit still fails. A benchmark round promotes nothing while a run
@@ -116,6 +119,12 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Graders see the margin comments of a Word file, as LAB's do, after its text. They were left out, so an agent that
+  wrote its analysis in comments lost the assertions about it. Scores of such runs can be higher than before.
+- "You've hit your 5-hour limit" and the weekly one are recognised as usage limits. A run that met one was kept as a
+  failed run; now it raises `LimitReached` and is made again.
+- An experiment keeps every reflection in its journal, also from a group whose evolution released nothing. They went
+  with the candidate, so a later curator could not see that a problem had come back.
 - `honed.benchmark.decide` compares the rounded margin: a candidate exactly `min_delta` ahead (0.03 against 0.02) was
   refused by float error.
 - The benchmark recipe tells an unchanged candidate by its content, not its version string.

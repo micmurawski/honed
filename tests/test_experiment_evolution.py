@@ -8,6 +8,7 @@ import pytest
 from honed.curation import CurationError, Curator
 from honed.experiment.evolution import evolve_group, read_outcome
 from honed.experiment.session import import_session, run_session
+from honed.resources import AgentConfig
 
 from .test_curation import ScriptedCurator
 from .test_experiment_project import QUOTE, example, git, opened  # noqa: F401 -- the fixtures
@@ -20,6 +21,13 @@ def reflections(experiment, learner=None, episode=1):  # noqa: F811
     """The ids of the reflections an episode's session left in the experiment's index."""
     session = run_session(experiment, episode, "tax/learn", learner or Learner(begins=1, submits=1))
     return [found.id for found in import_session(experiment, session, experiment.release())]
+
+
+def kept(experiment):  # noqa: F811
+    """The ids of the reflections in the journal of the project's workspace."""
+    workspace = experiment.project / ".honed" / "workspace"
+    assert git(workspace, "status", "--porcelain") == ""
+    return [found.id for found in AgentConfig.from_workspace(workspace).journal.reflections]
 
 
 def rewriting(new):
@@ -96,6 +104,22 @@ def test_a_later_group_does_not_see_a_change_thrown_away(experiment):  # noqa: F
     assert second[0] in message and first[0] not in message and QUOTE not in message
 
 
+@pytest.mark.parametrize("first", [keeping(), rewriting(f"Remember that {QUOTE}.")], ids=["no change", "thrown away"])
+def test_a_later_curator_can_read_the_reflections_of_a_round_that_released_nothing(experiment, first):  # noqa: F811
+    earlier = reflections(experiment)
+    assert evolve_group(experiment, 1, earlier, Curator(runtime=first)).version is None
+    assert kept(experiment) == earlier
+    later, seen = reflections(experiment, episode=2), []
+
+    def script(root, tool):
+        seen.append((root / "journal.jsonl").read_text())
+        tool("finish", summary="Nothing yet.")
+
+    evolve_group(experiment, 2, later, Curator(runtime=ScriptedCurator(script)))
+    assert earlier[0] in seen[0] and later[0] in seen[0]
+    assert kept(experiment) == earlier + later
+
+
 def test_an_evolution_whose_curator_failed_runs_again(experiment):  # noqa: F811
     ids = reflections(experiment)
     with pytest.raises(CurationError):
@@ -103,6 +127,7 @@ def test_an_evolution_whose_curator_failed_runs_again(experiment):  # noqa: F811
     time.sleep(1)  # So the same round goes on.
     assert read_outcome(experiment, 1) is None
     assert evolve_group(experiment, 1, ids, Curator(runtime=rewriting(BETTER))).version == "1.0.1"
+    assert kept(experiment) == ids  # Once, not once per try.
 
 
 @pytest.mark.parametrize("change, kind, reason", [(True, "candidate", None), (False, "no change", "The rule helped.")])
