@@ -119,6 +119,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Graders see the margin comments of a Word file, as LAB's do, after its text. They were left out, so an agent that
+  wrote its analysis in comments lost the assertions about it. Scores of such runs can be higher than before.
 - "You've hit your 5-hour limit" and the weekly one are recognised as usage limits. A run that met one was kept as a
   failed run; now it raises `LimitReached` and is made again.
 - An experiment keeps every reflection in its journal, also from a group whose evolution released nothing. They went
