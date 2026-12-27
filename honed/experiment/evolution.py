@@ -25,7 +25,21 @@ from honed.verification.record import same_content
 from .session import curatable
 from .settings import HARNESS, TEST_SPLIT, Experiment, _write
 
-CURATE_INSTRUCTION = "Never write a matter's facts, names, figures or wording into the configuration."
+# What an experiment adds to the packaged prompt: its configuration is judged on tasks it has never seen, while a
+# project's own keeps what is particular to the project.
+CURATE_INSTRUCTION = """\
+These sessions are unrelated tasks, and the configuration is judged on tasks it has never seen. This goes before
+anything above:
+- Never write a task's own facts, names, figures, paths, commands or wording into the configuration, also when they are
+  called the project's own above. A tool's command that any task could need is not one of them.
+- Write rules, not cases: when a rule applies, what to do, and how to tell that it was done. If it would help only tasks
+  like the one it came from, leave it out.
+- Before you decide, group the problems that one change would remove and count the sessions in each group, earlier ones
+  too. A group is one problem with one cause: do not join different ones to reach two. Act on a group seen in
+  two or more sessions. Act on one session, also on a correction, only when it shows that a line is false, or a tool
+  failure that would come back identically, with a fix that worked.
+- Make at most four edits, the most useful for the finished work first.
+- In your summary, give the groups with their counts, and the ones you left alone."""
 _PACKAGED = Path(honed.evolve.__file__).parent / "skills" / "evolve" / "prompts" / "curate.md"
 CURATE = f"{Prompt.load(_PACKAGED).text.strip()}\n\n{CURATE_INSTRUCTION}"
 SCALES = (USEFULNESS, FAILURE_MODES)

@@ -98,9 +98,10 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
-- The evolve skill's `reflect` question (version 2) asks first what is missing, wrong or undeveloped in the finished work,
-  then for every tool failure. Its `curate` prompt (version 3) counts problems over sessions, holds what only one shows,
-  and makes at most four edits. Both are untested against scores.
+- The evolve skill's `reflect` question (version 2) asks first what the user corrected, then what the result lacks and
+  which tools failed. Its `curate` prompt (version 3) acts on one correction by the user, counts other problems over
+  sessions, and keeps the project's own facts. Both are untested against scores. An experiment adds stricter rules: no
+  facts of a task, a problem seen in two sessions, at most four edits.
 - A run stopped by the harness, the sandbox, the provider or the grader has no result, instead of counting as failing
   every assertion: it is left out of a verification's rates and means, counted as `no_result`, and made (or graded)
   again by `resume=True`. A run that reaches its time limit still fails. A benchmark round promotes nothing while a run

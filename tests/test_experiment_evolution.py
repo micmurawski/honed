@@ -56,7 +56,7 @@ def test_a_curated_change_is_released_and_installed_at_once(experiment):  # noqa
     assert BETTER in (experiment.project / "CLAUDE.md").read_text()
     (message,) = runtime.sent
     assert all(id in message for id in ids)
-    assert "Never write a matter's facts, names, figures or wording into the configuration." in message
+    assert "Never write a task's own facts, names, figures, paths, commands or wording" in message
     assert "Improve this project's agent configuration" in message  # The packaged prompt.
     assert experiment.steps() == []  # Recording the step is the caller's.
 
