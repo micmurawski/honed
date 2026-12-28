@@ -98,6 +98,10 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- The evolve skill's `reflect` question (version 2) asks first what the user corrected, then what the result lacks and
+  which tools failed. Its `curate` prompt (version 3) acts on one correction by the user, counts other problems over
+  sessions, and keeps the project's own facts. Both are untested against scores. An experiment adds stricter rules: no
+  facts of a task, a problem seen in two sessions, at most four edits.
 - A run stopped by the harness, the sandbox, the provider or the grader has no result, instead of counting as failing
   every assertion: it is left out of a verification's rates and means, counted as `no_result`, and made (or graded)
   again by `resume=True`. A run that reaches its time limit still fails. A benchmark round promotes nothing while a run
@@ -116,6 +120,21 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- `patterntype:lexical` queries no longer hang on common words: the time grew with the square of the number of matches.
+- A negated filter keeps results that have no value for it: `-action:shell` dropped every message.
+- The copies of the index that reading sessions from Python makes, each as large as the index, are deleted when nothing
+  reads them any more, or when the process ends. Copies that earlier versions left in the folder beside the index
+  (`learning.artifacts/*.sqlite`), or that a killed process leaves, stay until you delete them.
+- `at:child select:session` finds delegated sessions; it never found any. `title:` is an error instead of finding
+  nothing, as the index records no titles yet.
+- `honed sessions query` says when a filter's value is nowhere in the index (`status:failed`) and lists those that are,
+  and notes when `status:` and a call's filters may hold for different events of a thread or session.
+- Graders see the margin comments of a Word file, as LAB's do, after its text. They were left out, so an agent that
+  wrote its analysis in comments lost the assertions about it. Scores of such runs can be higher than before.
+- "You've hit your 5-hour limit" and the weekly one are recognised as usage limits. A run that met one was kept as a
+  failed run; now it raises `LimitReached` and is made again.
+- An experiment keeps every reflection in its journal, also from a group whose evolution released nothing. They went
+  with the candidate, so a later curator could not see that a problem had come back.
 - `honed.benchmark.decide` compares the rounded margin: a candidate exactly `min_delta` ahead (0.03 against 0.02) was
   refused by float error.
 - The benchmark recipe tells an unchanged candidate by its content, not its version string.

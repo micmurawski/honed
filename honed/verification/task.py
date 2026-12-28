@@ -37,8 +37,8 @@ from .setup import SetupRecord
 WITH_SKILL, WITHOUT_SKILL, OLD_SKILL, BASELINE = "with_skill", "without_skill", "old_skill", "baseline"
 ANSWER = Path(".verifier/answer.md")
 # What a provider says when the account cannot go on for now: a usage or rate limit, no credit left, overloaded.
-LIMIT_SIGNS = ("usage limit", "rate limit", "rate_limit", "hit your limit", "credit balance",
-               "insufficient_quota", "quota exceeded", "overloaded")
+LIMIT_SIGNS = ("usage limit", "rate limit", "rate_limit", "hit your limit", "hour limit", "weekly limit",
+               "credit balance", "insufficient_quota", "quota exceeded", "overloaded")
 # The run's project folder. The agent works in it, so its name must not read like a place to put files: a task asking
 # for `output/` was answered in a folder named `outputs`, the agent taking that for the folder asked for.
 PROJECT = "project"

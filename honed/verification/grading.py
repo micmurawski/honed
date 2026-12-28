@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+import zipfile
 from abc import abstractmethod
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
@@ -192,6 +193,55 @@ CONVERTERS: dict[str, list[str]] = {
 }
 
 
+# A Word file's margin comments, which pandoc's text leaves out: "- [author] on "passage": comment", in the file's
+# order. A passage is the text the comment is attached to, without tracked deletions. As LAB's grader shows them.
+COMMENTS = r"""
+import sys, zipfile
+from xml.etree import ElementTree
+W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+with zipfile.ZipFile(sys.argv[1]) as package:
+    comments = ElementTree.fromstring(package.read("word/comments.xml"))
+    body = ElementTree.fromstring(package.read("word/document.xml"))
+removed = {t for tag in ("del", "moveFrom") for part in body.iter(W + tag) for t in part.iter(W + "t")}
+passages, started, used = {}, set(), set()
+for node in body.iter():
+    number = node.get(W + "id")
+    if node.tag == W + "commentRangeStart":
+        started.add(number)
+        passages[number] = ""
+    elif node.tag == W + "commentRangeEnd":
+        started.discard(number)
+    elif node.tag == W + "commentReference":
+        used.add(number)
+    elif node.tag in (W + "p", W + "tab", W + "br") or node.tag == W + "t" and node not in removed:
+        for number in started:
+            passages[number] += node.text or "" if node.tag == W + "t" else " "
+for comment in comments.iter(W + "comment"):
+    number = comment.get(W + "id")
+    text = " ".join(" ".join("".join(t.text or "" for t in p.iter(W + "t")) for p in comment.iter(W + "p")).split())
+    if number not in used or not text:  # Word shows no comment that the body does not refer to.
+        continue
+    author, passage = comment.get(W + "author"), " ".join(passages.get(number, "").split())
+    passage = passage[:200].rstrip() + "..." if len(passage) > 200 else passage
+    print("- " + (f"[{author}] " if author else "") + (f'on "{passage}": ' if passage else "") + text)
+"""
+
+
+def _word_comments(path: str, project: Path, sandbox: Sandbox, *, timeout: float) -> str:
+    """The section with the margin comments of the Word file ``path``, or nothing when it has none."""
+    try:
+        with zipfile.ZipFile(project / path) as package:
+            if "word/comments.xml" not in package.namelist():
+                return ""
+    except (OSError, zipfile.BadZipFile):
+        return ""
+    done = run_in_sandbox(["python3", "-I", "-X", "utf8", "-c", COMMENTS, path], project, sandbox, timeout=timeout)
+    if done is None or done.returncode != 0:
+        why = "timed out" if done is None else done.stderr.strip()[-300:]
+        return f"\n\n(could not read the margin comments of {path}: {why})\n"
+    return f"\n\n## Margin comments\n\n{done.stdout}" if done.stdout.strip() else ""
+
+
 def document_text(path: str, project: Path, sandbox: Sandbox, *, timeout: float = 120) -> str:
     """The text of the file ``path`` (relative to ``project``): read as it is, or converted in the sandbox."""
     file = project / path
@@ -205,7 +255,7 @@ def document_text(path: str, project: Path, sandbox: Sandbox, *, timeout: float 
     if done is None or done.returncode != 0:
         why = "timed out" if done is None else done.stderr.strip()[-300:]
         return f"(could not convert {path} to text: {why})"
-    return done.stdout
+    return done.stdout + (_word_comments(path, project, sandbox, timeout=timeout) if kind == "docx" else "")
 
 
 def check_text(assertion: Assertion, project: Path, answer: str, sandbox: Sandbox,

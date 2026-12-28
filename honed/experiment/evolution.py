@@ -17,7 +17,7 @@ from honed.evolve.round import _pending, _proposal_version
 from honed.evolve.setup import CACHE, WORKSPACE
 from honed.reflection import Prompt
 from honed.resources import AgentConfig, bump_version
-from honed.resources.git import _git, agent_at, branch_name
+from honed.resources.git import _git, agent_at, branch_name, commit_journal
 from honed.resources.harness import installed_agents
 from honed.resources.journal import Kept
 from honed.verification.record import same_content
@@ -25,7 +25,21 @@ from honed.verification.record import same_content
 from .session import curatable
 from .settings import HARNESS, TEST_SPLIT, Experiment, _write
 
-CURATE_INSTRUCTION = "Never write a matter's facts, names, figures or wording into the configuration."
+# What an experiment adds to the packaged prompt: its configuration is judged on tasks it has never seen, while a
+# project's own keeps what is particular to the project.
+CURATE_INSTRUCTION = """\
+These sessions are unrelated tasks, and the configuration is judged on tasks it has never seen. This goes before
+anything above:
+- Never write a task's own facts, names, figures, paths, commands or wording into the configuration, also when they are
+  called the project's own above. A tool's command that any task could need is not one of them.
+- Write rules, not cases: when a rule applies, what to do, and how to tell that it was done. If it would help only tasks
+  like the one it came from, leave it out.
+- Before you decide, group the problems that one change would remove and count the sessions in each group, earlier ones
+  too. A group is one problem with one cause: do not join different ones to reach two. Act on a group seen in
+  two or more sessions. Act on one session, also on a correction, only when it shows that a line is false, or a tool
+  failure that would come back identically, with a fix that worked.
+- Make at most four edits, the most useful for the finished work first.
+- In your summary, give the groups with their counts, and the ones you left alone."""
 _PACKAGED = Path(honed.evolve.__file__).parent / "skills" / "evolve" / "prompts" / "curate.md"
 CURATE = f"{Prompt.load(_PACKAGED).text.strip()}\n\n{CURATE_INSTRUCTION}"
 SCALES = (USEFULNESS, FAILURE_MODES)
@@ -149,7 +163,8 @@ def _curate(experiment: Experiment, group: int, ids: Sequence[str], curator: Bas
         candidate = candidate.reload()
         summary = _kept_reason(evolution, candidate)
     else:
-        refused = candidate.add_reflections(reflections)
+        kept = {reflection.id for reflection in candidate.journal.reflections}  # By _keep_reflections.
+        refused = candidate.add_reflections(found for found in reflections if found.id not in kept)
         for identifier, why in refused.items():
             evolution.log.warning(f"{identifier}: not curated from ({why})")
         reflections = [reflection for reflection in reflections if reflection.id not in refused]
@@ -167,10 +182,21 @@ def _curate(experiment: Experiment, group: int, ids: Sequence[str], curator: Bas
     return Outcome("candidate", version=bump_version(evolution.release.version, "patch")), candidate
 
 
+def _keep_reflections(experiment: Experiment, ids: Sequence[str]) -> None:
+    """Record the group's reflections in the release's own journal, before anything is made from them. A candidate's
+    journal goes with the candidate, so a later curator would never see what a round that released nothing had read,
+    and a problem that comes back in every group would look new each time."""
+    release = AgentConfig.from_workspace(experiment.project / WORKSPACE)
+    kept = {reflection.id for reflection in release.journal.reflections}
+    release.add_reflections(found for found in curatable(experiment, ids) if found.id not in kept)
+    commit_journal(experiment.project / WORKSPACE)
+
+
 def evolve_group(experiment: Experiment, group: int, reflections: Sequence[str], curator: BaseCurator) -> Outcome:
     """Evolve the installed version from ``group``'s ``reflections`` (ids in the experiment's index) with ``curator``,
-    and release and install what it changed. The outcome is recorded before anything is proposed; that the group is
-    finished is the caller's to record."""
+    and release and install what it changed. The reflections stay in the journal whatever comes of them. The outcome is
+    recorded before anything is proposed; that the group is finished is the caller's to record."""
+    _keep_reflections(experiment, reflections)
 
     def propose(evolution: Evolution) -> AgentConfig | None:
         outcome, proposal = _curate(experiment, group, reflections, curator, evolution)

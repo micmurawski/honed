@@ -70,7 +70,7 @@ CURATE = (_PACKAGED / "curate.md").read_text(encoding="utf-8").split("---", 2)[-
 These sessions are runs of a benchmark, each graded criterion by criterion; how each run was graded is with it.
 Make one change: the mechanism that would fix the most failures across cases (where deliverables land, how documents
 are read, a check before finishing), not a fix for one case. Never write a case's facts, names, figures or wording
-into the configuration: it is judged on cases it has never seen.
+into the configuration: it is judged on cases it has never seen. This goes before anything above.
 
 """ + MECHANISMS
 

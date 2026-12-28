@@ -25,7 +25,7 @@ lists every field and modifier.
 | `a AND b`, `a and b` | both |
 | `a OR b`, `a or b` | either one. `AND` binds tighter, so `a b OR c` is `(a AND b) OR c` |
 | `NOT a`, `not a` | without `a` |
-| `-harness:pi` | negates a filter. A leading `-` on a bare word is text: `--force` searches for `--force` |
+| `-harness:pi` | negates a filter: it holds for everything the filter does not match, also where the value is missing. A leading `-` on a bare word is text: `--force` searches for `--force` |
 | `( … )` | groups terms. A parenthesis that does not pair up is text: `foo(` and `bar)` are searched as written |
 
 To search for `and`, `or` or `not` themselves, quote them: `'"and"'`.
@@ -87,12 +87,12 @@ Text filters ignore case unless the query has `case:yes`.
 | `harness` | `claude`, `codex`, `opencode`, `pi`, … |
 | `source` | a registered source ID |
 | `session` | a session ID, native ID or ID prefix |
-| `title` | the session title |
+| `title` | not recorded in the index yet: a query with it is an error |
 | `cwd` | the working folder and its subfolders; `~` expands to your home folder |
 | `after`, `before` | when the session started: an ISO date (`2026-10-01`) or a time ago (`12h`, `3d`, `2w`) |
 | `reflected` | `yes` or `no`: whether the session has a reflection |
 | `thread` | a thread (run) ID or ID prefix |
-| `at` | `root` for the main agent, `child` for a delegated subagent |
+| `at` | `root` for the main agent, `child` for a delegated subagent. With `select:session`, `child` finds sessions that were themselves delegated, as Codex records subagents |
 | `family` | a thread family: its root and every thread delegated below it, across sessions. Give any session ID, native ID or run ID (or a prefix) in it |
 
 ### Reflection and rating fields
@@ -134,7 +134,9 @@ Modifiers configure the whole query and may appear anywhere at its top level.
 - `select:event`: every event-level term must hold for the **same** event.
 - `select:thread` and `select:session`: each event-level term needs **some** event in that thread or session,
   and a negated term needs **none**. For example, `shell:pytest -shell:--lf select:thread` finds threads that
-  ran pytest but never ran it with `--lf`.
+  ran pytest but never ran it with `--lf`. The terms may hold for different events: `shell:pytest status:failure
+  select:thread` also finds a thread where pytest passed and another call failed (the command prints a note). To find
+  the pytest calls that failed, leave `select:` out.
 - `select:reflection`: every reflection is a result, including one whose session is not indexed yet
   (`bound:no`). Such a reflection has no session, so session terms never hold for it.
 
@@ -197,8 +199,8 @@ hnd s q 'select:reflection bound:no'                # reflections on sessions no
 from honed.sessions import Sessions
 
 with Sessions("sessions.sqlite") as sessions:
-    for match in sessions.query("shell.startswith:pytest status:failure select:thread"):
-        print(match.thread.id, match.session.native_id)
+    for match in sessions.query("shell.startswith:pytest status:failure"):  # The failed calls themselves.
+        print(match.event.run_id, match.session.native_id)
 ```
 
 A query that cannot be parsed raises `QuerySyntaxError`. Its message marks the position of the problem.

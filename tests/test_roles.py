@@ -358,6 +358,19 @@ def test_the_curate_prompts_prefer_mechanisms_for_mechanical_failures():
     from honed.curation import MECHANISMS
 
     packaged = Path(honed.evolve.__file__).parent / "skills" / "evolve" / "prompts" / "curate.md"
-    assert "hook or a script that checks it" in packaged.read_text() and "version: 2" in packaged.read_text()
+    assert "hook or a script that checks it" in packaged.read_text() and "version: 3" in packaged.read_text()
     recipe = (Path(honed.evolve.__file__).parent / "recipes" / "benchmark.py").read_text()
     assert "+ MECHANISMS" in recipe and "stop_hook_active" in MECHANISMS
+
+
+def test_only_an_experiment_keeps_the_projects_facts_out():
+    from pathlib import Path
+
+    import honed.evolve
+    from honed.experiment.evolution import CURATE
+
+    folder = Path(honed.evolve.__file__).parent / "skills" / "evolve" / "prompts"
+    curate, reflect = ((folder / f"{name}.md").read_text() for name in ("curate", "reflect"))
+    assert "the project's own facts" in curate and "once is enough" in curate and "Corrections:" in reflect
+    for strict in ("Never write a task's own facts", "two or more sessions", "at most four edits"):
+        assert strict in CURATE and strict not in curate
