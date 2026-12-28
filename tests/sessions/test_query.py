@@ -1,5 +1,8 @@
+import gc
 import json
 import re
+import subprocess
+import sys
 from datetime import UTC, datetime
 
 import pytest
@@ -7,7 +10,7 @@ from click.testing import CliRunner
 
 from honed.cli import main
 from honed.sessions import Sessions
-from honed.sessions.query import And, Not, Or, QuerySyntaxError, Term, execute, parse
+from honed.sessions.query import And, Not, Or, QuerySyntaxError, Term, compile_query, execute, parse
 
 from .test_sessions import write_jsonl
 
@@ -377,3 +380,69 @@ def test_family_follows_parent_links_across_sessions(tmp_path):
             assert sorted(m.session.native_id for m in family) == ["child", "parent"], reference
         assert sorted(m.session.native_id for m in execute(sessions.index, "family:child select:session")) == [
             "child", "parent"]
+
+
+def test_a_lexical_query_does_not_read_all_matches_again_for_each_event(store):
+    query = parse("patterntype:lexical graphify")
+    sql, params = compile_query(query)
+    plan = [row[3] for row in store.index.connection.execute(f"EXPLAIN QUERY PLAN {sql}", params)]
+    assert not any("LEFT-JOIN" in step for step in plan)
+    assert "SCAN ranked" in plan  # The matches lead, and each event is looked up once.
+    assert len(execute(store.index, "patterntype:lexical graphify OR pytest")) >= 3  # Nothing to rank by.
+
+
+def test_a_negated_filter_is_the_exact_opposite(store):
+    everything = {m.event.id for m in execute(store.index, "")}
+    for term in ("action:shell", "tool:Bash", "status:failure", "case:yes shell:pytest"):
+        modifier, _, field = term.rpartition(" ")
+        found = {m.event.id for m in execute(store.index, term)}
+        others = {m.event.id for m in execute(store.index, f"{modifier} -{field}".strip())}
+        assert found and others == everything - found
+    assert execute(store.index, "-action:shell user:graphify")  # A message has no action.
+
+
+def test_a_delegated_session_is_a_child_and_a_title_is_an_error(tmp_path, store):
+    assert sessions_of(execute(store.index, "at:root select:session")) == ["aaaa", "bbbb"]
+    assert execute(store.index, "at:child select:session") == []
+    with store.index.connection as connection:
+        connection.execute("UPDATE runs SET parent_run_id='elsewhere' WHERE session_id IN "
+                           "(SELECT id FROM sessions WHERE native_id='bbbb')")
+    assert sessions_of(execute(store.index, "at:child select:session")) == ["bbbb"]
+    assert sessions_of(execute(store.index, "at:root select:session")) == ["aaaa"]
+    with pytest.raises(QuerySyntaxError, match="does not record titles"):
+        execute(store.index, "title:router select:session")
+
+
+def test_cli_names_values_that_occur_nowhere_and_conditions_on_different_events(store):
+    def run(query):
+        result = CliRunner().invoke(main, ["sessions", "--index", str(store.path), "q", "--json", query])
+        assert result.exit_code == 0 and "results" in json.loads(result.stdout)
+        return result.stderr
+
+    unknown = run("status:failed")
+    assert "status:failed is nowhere in the index; it has " in unknown and "failure" in unknown
+    assert "nowhere" not in run("action:shell shell:nothing-like-this")
+    assert "different events" in run("shell:pytest status:failure select:thread")
+    assert "different events" not in run("shell:pytest status:failure")
+
+
+def test_index_copies_are_deleted_when_nothing_reads_them(tmp_path, store):
+    def copies():
+        gc.collect()
+        return len(list(store.artifact_dir.glob("*.sqlite")))
+
+    session = store.query("shell:graphify select:session")[0].history
+    for number in range(3):  # Each sync changes the index, and the next read copies it.
+        write_jsonl(tmp_path / "claude" / "project" / f"new{number}.jsonl",
+                    [user(f"new{number}", "hello", "2026-10-06T10:00:00Z")])
+        store.sync()
+        assert store.count("select:session") == 3 + number
+    assert copies() == 2  # The newest, and the one ``session`` still reads.
+    assert len(session.events) == 5 and session.threads
+    del session
+    assert copies() == 1
+    code = ("import sys; from honed.sessions import Sessions\n"
+            "s = Sessions(sys.argv[1]); kept = s.query('select:session')[0].history\n"
+            "s.close(); print(len(kept.events))")
+    done = subprocess.run([sys.executable, "-c", code, str(store.path)], capture_output=True, text=True, check=True)
+    assert int(done.stdout) > 0 and copies() == 1

@@ -120,6 +120,15 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- `patterntype:lexical` queries no longer hang on common words: the time grew with the square of the number of matches.
+- A negated filter keeps results that have no value for it: `-action:shell` dropped every message.
+- The copies of the index that reading sessions from Python makes, each as large as the index, are deleted when nothing
+  reads them any more, or when the process ends. Copies that earlier versions left in the folder beside the index
+  (`learning.artifacts/*.sqlite`), or that a killed process leaves, stay until you delete them.
+- `at:child select:session` finds delegated sessions; it never found any. `title:` is an error instead of finding
+  nothing, as the index records no titles yet.
+- `honed sessions query` says when a filter's value is nowhere in the index (`status:failed`) and lists those that are,
+  and notes when `status:` and a call's filters may hold for different events of a thread or session.
 - Graders see the margin comments of a Word file, as LAB's do, after its text. They were left out, so an agent that
   wrote its analysis in comments lost the assertions about it. Scores of such runs can be higher than before.
 - "You've hit your 5-hour limit" and the weekly one are recognised as usage limits. A run that met one was kept as a
