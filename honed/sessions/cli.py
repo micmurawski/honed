@@ -219,7 +219,7 @@ def query_command(
       honed sessions query 'session:abc123 select:reflection'
       honed sessions query 'select:reflection mode:in-session rated:harmful target:skill:deploy'
     """
-    from .query import describe_fields, execute
+    from .query import describe_fields, execute, split_conditions, unknown_values
 
     if show_fields:
         click.echo(describe_fields())
@@ -234,7 +234,9 @@ def query_command(
             if empty:
                 click.echo(f"No sessions are indexed in {store.path}; run `honed sessions sync PATH`.", err=True)
             else:
-                click.echo("No matches.", err=True)
+                click.echo("\n".join(["No matches.", *unknown_values(store.index, text)]), err=True)
+    if matches and (note := split_conditions(text)):
+        click.echo(f"Note: {note}.", err=True)
     if as_json:
         click.echo(json.dumps({"results": [match.to_dict() for match in matches]}, ensure_ascii=False))
         return

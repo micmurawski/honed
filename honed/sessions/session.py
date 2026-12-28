@@ -9,8 +9,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import sqlite3
+import weakref
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from functools import cached_property
 from itertools import groupby
@@ -35,6 +38,21 @@ if TYPE_CHECKING:
 
 def _hash(value: Any) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+class Snapshot:
+    """A copy of the index, as large as the index itself: its file is deleted once nothing refers to it any more,
+    or when the process ends."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        weakref.finalize(self, _delete, path, os.getpid())
+
+
+def _delete(path: Path, owner: int) -> None:
+    if os.getpid() == owner:  # Not a forked child, whose parent may still read the file.
+        with suppress(OSError):
+            path.unlink(missing_ok=True)
 
 
 def read_only_index(path: str | Path) -> SessionIndex:
@@ -340,6 +358,7 @@ class Session(EventSequence):
     artifact_id: str
     _archive: Path | None = None
     _captured: tuple | None = None
+    _snapshot: Snapshot | None = field(default=None, compare=False)  # Keeps the file at ``_archive`` while in use.
 
     @property
     def id(self) -> str:
