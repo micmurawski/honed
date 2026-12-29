@@ -23,7 +23,7 @@ note](../development/benchmarks.md) explains the choices, and what the harness-o
   "format": "lab",
   "split": "split.json",
   "runs": {"dev": 3, "test": 1},
-  "score": {"pooled": 1.0, "all_pass": 0.5, "tokens_per_million": 0.005, "min_delta": 0.01}
+  "score": {"pooled": 1.0, "all_pass": 0.0, "tokens_per_million": 0.005, "min_delta": 0.01}
 }
 ```
 
@@ -41,6 +41,10 @@ note](../development/benchmarks.md) explains the choices, and what the harness-o
 - **`score`:**
   - A configuration scores
     `pooled × pooled pass rate + all_pass × all-pass rate − tokens_per_million × tokens per run / 1e6`.
+  - `all_pass` is 0 by default: the rate is reported, not scored. It is sparse, so one lucky run can move it by more
+    than the margin.
+  - Tokens are averaged over the runs that reported them. A run stopped by its time limit reports none, and is not
+    counted as free. If one side has no token counts at all, tokens are left out of the comparison.
   - A candidate is proposed only when its score beats the release's by `min_delta`.
   - Optionally, `significance` (e.g. `0.1`) also requires the gain to hold case by case. A one-sided sign test
     counts the cases the candidate did better and worse on, and must reach that level. On 24 cases, a gain that one
@@ -95,6 +99,8 @@ A round:
 5. **Guard:**
    - A change that quotes a test case is refused.
    - With `REFUSE_DEV_QUOTES`, so is one that quotes a dev case.
+   - The scan reads everything that is installed: context, skills, hooks, MCP servers, rules, workflows, commands and
+     extensions. It finds copied text, not paraphrases.
    - Wording that several cases share ("PASS if the memo identifies…") is not counted as a quote.
 6. Runs the change on dev. The round proposes it only if its score beats the release's by `min_delta` (and, with
    `significance`, case by case). The decision is in the round's `decision.json`, with the case-by-case comparison:
@@ -117,7 +123,7 @@ promoted: a hard case missing from one side would raise its score. The next roun
 
 What is recorded:
 - **Committed:** every dev run's summary, to the configuration's `verifications.jsonl`. The report's [Lineage
-  view](report.md#lineage) then places each candidate by its dev score (the blended score, by default), including
+  view](report.md#lineage) then places each candidate by its dev score (the loop's own score, by default), including
   candidates not promoted. `honed benchmark test` records its held-out run too, which the view marks without
   scoring by it.
 - **Kept locally:** the runs, under `.honed/cache/benchmarks/<benchmark>-dev/<content hash>/`.
@@ -140,6 +146,9 @@ honed benchmark test benchmarks/lab --image honed-legal --env-file ~/.config/hon
 It first checks that the release quotes no test case. It then runs the split, records the result like any
 verification, and prints the pooled and all-pass rates. A second run on the same configuration is refused unless you
 pass `--again`, and every run stays recorded. A test split that is run often turns into a dev split.
+
+Curators and mergers do not see held-out results: `verifications.jsonl` in their clone lacks those runs. The branch
+keeps them, and so does the clone's git history, which an agent that can run git could still read.
 
 ## Replaying a fix
 

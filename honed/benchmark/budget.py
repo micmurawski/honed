@@ -66,9 +66,11 @@ def estimate_round(evals: Evals, runs: int, history: Sequence[Benchmark], *, can
     done = [run for benchmark in history for run in benchmark.runs if run.configuration == configuration]
     if not done:
         return RoundEstimate(count, criteria, None, None, "no earlier runs yet: the next round is priced from this one")
-    tokens = round(fmean(run.usage.total + _grading_usage(run).total for run in done) * count)
+    counted = [run.tokens + _grading_usage(run).total for run in done if run.tokens is not None]
+    tokens = round(fmean(counted) * count) if counted else None  # A run stopped early reports none: not 0.
     costed = [run for run in done if run.usage.cost is not None]
-    basis = f"from {len(done)} earlier run(s)"
+    basis = f"from {len(done)} earlier run(s)" + (
+        f", {len(done) - len(counted)} without token counts" if len(counted) < len(done) else "")
     if not costed:
         return RoundEstimate(count, criteria, tokens, None, basis + ", without costs (the harness reported none)")
     per_run = fmean((run.usage.cost or 0.0) + (_grading_usage(run).cost or 0.0) for run in costed)

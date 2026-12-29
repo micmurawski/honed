@@ -96,6 +96,21 @@ def same_content(revision: str | None, other: str | None) -> bool:
     return bool(revision and other) and str(revision).rsplit("@", 1)[-1] == str(other).rsplit("@", 1)[-1]
 
 
+def without_held_out(text: str) -> str:
+    """A ``verifications.jsonl`` text without its held-out runs, for an agent that changes the configuration: a test
+    score it can read is a score it can fit. Every other line is kept as it is."""
+    return "\n".join(line for line in text.split("\n") if not _held_out(line))
+
+
+def _held_out(line: str) -> bool:
+    try:
+        record = json.loads(line)
+    except ValueError:
+        return False
+    benchmark = record.get("benchmark") if isinstance(record, dict) else None
+    return isinstance(benchmark, dict) and bool(benchmark.get("held_out"))
+
+
 def load_verifications(text: str) -> list[dict[str, Any]]:
     """The verifications in a ``verifications.jsonl`` text; lines that are not a verification are skipped."""
     found = []

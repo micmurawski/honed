@@ -59,8 +59,9 @@ of its configuration, matched by content, so a release shows its merge's; its sc
 A run of a benchmark kept in the repository ([benchmarks](benchmarks.md)) records which benchmark and split it was,
 and the weights of its score (the record's `benchmark` field). When there are such runs:
 
-- The view scores nodes as the loop decides. The **score** is pooled + ½ all-pass − a token cost, with the
-  benchmark's own weights, and it is the default. **Pooled** and **all-pass** are the two rates on their own.
+- The view scores nodes as the loop decides. The **score** is the pooled rate − a token cost (plus the all-pass
+  rate, if the benchmark weighs it), and it is the default. Every run of a benchmark is scored with the weights its
+  latest run recorded. **Pooled** and **all-pass** are the two rates on their own.
 - Only dev runs place a node. A held-out (test) run is a diamond under the node, and its numbers are in the node's
   detail and the diamond's tooltip. A test score never moves a node, so the view never invites choosing by test.
 - A node's detail lists each benchmark run: split, pooled rate ± its spread between trials, all-pass rate and score.

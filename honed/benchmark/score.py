@@ -1,9 +1,10 @@
 """One number to compare configurations on a benchmark, and the rule that promotes one over another.
 
-The harness-optimization study optimised ``pooled + 0.5 × all_pass − 0.005 × tokens per task (in millions)``: the
-pooled criterion pass rate is dense, the all-pass rate is the benchmark's headline but sparse (one more all-passing
-run on 24 tasks × 3 trials moves it 1.4 points), and tokens cost money. A candidate is promoted only when it beats the
-incumbent by ``min_delta``. Both scores are computed from the raw summaries every time, with today's weights: the
+The score is ``pooled − 0.005 × tokens per task (in millions)``: the pooled criterion pass rate is dense, and tokens
+cost money. The harness-optimization study added ``0.5 × all_pass``. That rate is the headline, but sparse: one
+more all-passing run on 24 tasks × 3 trials moves it 1.4 points, which at that weight is most of the margin. So it is
+reported and not scored, unless a benchmark gives it a weight. A candidate is promoted only when it beats the incumbent
+by ``min_delta``. Both scores are computed from the raw summaries every time, with today's weights: the
 study once promoted a worse candidate because the incumbent's score was stored under older weights.
 """
 
@@ -20,7 +21,7 @@ from .stats import Paired
 class Weights(BaseModel):
     model_config = {"extra": "forbid"}
     pooled: float = 1.0
-    all_pass: float = 0.5
+    all_pass: float = 0.0  # Too sparse to decide on; a benchmark may still weigh it.
     tokens_per_million: float = 0.005
     min_delta: float = 0.01
     # With a significance (e.g. 0.1), a candidate must also win case by case: a one-sided sign test over the cases
@@ -65,9 +66,13 @@ def decide(candidate: dict[str, Any], incumbent: dict[str, Any], weights: Weight
     (the candidate's and the incumbent's ``Benchmark.per_eval``), the decision also compares them case by case, and,
     when ``weights.significance`` is set, promotes only a gain the sign test finds significant. ``no_result`` is how
     many runs of the candidate and of the incumbent have none: with any, nothing is promoted, since a hard case that
-    is missing from one side raises its score."""
+    is missing from one side raises its score. Tokens count only when both sides reported some: a side without counts
+    is not a free one."""
     from .stats import paired as compare
 
+    counted = [_mean(side, "tokens") > 0 for side in (candidate, incumbent)]
+    if any(counted) and not all(counted):
+        weights = weights.model_copy(update={"tokens_per_million": 0.0})
     ours, theirs = score(candidate, weights), score(incumbent, weights)
     noise = max(float(candidate.get("pooled_pass_rate", {}).get("stddev", 0.0)),
                 float(incumbent.get("pooled_pass_rate", {}).get("stddev", 0.0)))

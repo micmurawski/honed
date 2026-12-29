@@ -59,6 +59,39 @@ def test_the_merger_decides_every_changed_section_from_the_proposals(candidates,
                           capture_output=True, check=False).returncode == 0
 
 
+@pytest.mark.parametrize("procedural", [False, True])
+def test_a_merger_reads_no_held_out_result(agent, tmp_path, procedural):
+    from honed.curation import ProceduralMerger
+
+    from .test_curation import verified
+
+    workspace = agent.init_workspace(tmp_path / "ws")
+    text = verified(workspace, "dev", "test")
+    one, two = workspace.to_worktree(tmp_path / "c1"), workspace.to_worktree(tmp_path / "c2")
+    pipeline(one, ("max 3", "max 1", "One retry is enough"))
+    pipeline(two, ("max 3", "max 2", "Two are enough"))
+    for candidate in (one, two):
+        verified(candidate, "test")
+    seen = []
+
+    def script(root, tool):
+        seen.append((root / "verifications.jsonl").read_text())
+        edit(root, "max 3", "max 2")
+        assert not tool("commit_change", message="Two")["error"]
+        tool("finish", summary="Done.")
+
+    def policy(path, base, versions, context):
+        seen.append((context.clone / "verifications.jsonl").read_text())
+        assert path == "skills/retry/SKILL.md"  # Never asked about the verifications.
+        return versions["c2"] if "c2" in versions else list(versions.values())[1]
+
+    merger = ProceduralMerger(policy) if procedural else Merger(runtime=ScriptedCurator(script))
+    merge = merger.merge("Merge.", [one, two])
+    assert seen == [text.splitlines(keepends=True)[0]]
+    assert "max 2" in merge.agent.skills["retry"].instructions
+    assert (merge.agent.workspace / "verifications.jsonl").read_text() == text
+
+
 def test_candidates_must_share_one_base(candidates, tmp_path):
     one, two = candidates.one, candidates.two
     later = AgentConfig.from_workspace(one.workspace).to_worktree(tmp_path / "c3")

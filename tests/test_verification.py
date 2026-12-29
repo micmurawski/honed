@@ -186,6 +186,22 @@ def test_a_run_that_reaches_its_time_limit_fails_every_assertion(agent, tmp_path
         Verifier(runtime=Agent(), grader=Grader(), unsafe_host=True).verify(agent, evals, into=tmp_path / "out")
 
 
+def test_unknown_tokens_are_not_zero(tmp_path):
+    from honed.verification import Run
+
+    def run(index, usage, error=None):
+        return Run(1, WITH_SKILL, index, tmp_path, Grading([AssertionResult("works", error is None, "e")]), usage,
+                   error=error)
+
+    done = [run(1, Usage(input=1_000_000)), run(2, Usage(input=1_000_000))]
+    late = run(3, Usage(), "timeout: did not finish")
+    known = Benchmark("b", done).summary(WITH_SKILL)
+    assert known["tokens"] == {"mean": 1_000_000.0, "stddev": 0.0}
+    partly = Benchmark("b", [*done, late]).summary(WITH_SKILL)
+    assert partly["tokens"] == {"mean": 1_000_000.0, "stddev": 0.0, "unknown": 1}
+    assert partly["pass_rate"]["mean"] == 0.6667  # The run itself still counts, as a failure.
+
+
 CRASHES = [ReflectionError("runtime_failed", "claude failed: 502"), ReflectionError("sandbox", "no docker"),
            ReflectionError("incomplete", "Claude turn failed: API Error"), ReflectionError("something_new", "?")]
 

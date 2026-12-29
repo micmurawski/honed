@@ -17,7 +17,13 @@ from .grading import (
     missing_deliverables,
     run_script,
 )
-from .record import VERIFICATIONS_FILE, load_verifications, record_verification, verification_record
+from .record import (
+    VERIFICATIONS_FILE,
+    load_verifications,
+    record_verification,
+    verification_record,
+    without_held_out,
+)
 from .replay import REPLAYED, replay
 from .setup import NO_SETUP, RUN_PROTOCOL, UNKNOWN, SetupRecord, compare_setups, setup_record
 from .task import (
@@ -73,4 +79,5 @@ __all__ = [
     "run_task",
     "setup_record",
     "verification_record",
+    "without_held_out",
 ]

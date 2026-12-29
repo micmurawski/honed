@@ -124,6 +124,19 @@ def readable_files(journal: Journal, scales: Sequence[RatingScale]) -> dict[str,
     return view
 
 
+def held_out_view(clone: Path) -> dict[str, str | None]:
+    """``verifications.jsonl`` without its held-out runs, as a ``view`` of ``CurationTools``; empty when it has none.
+    No curator or merger may work from a test score. The clone's git history still holds the file as committed."""
+    from honed.verification.record import VERIFICATIONS_FILE, without_held_out
+
+    file = clone / VERIFICATIONS_FILE
+    if not file.is_file():
+        return {}
+    text = file.read_bytes().decode()
+    readable = without_held_out(text)
+    return {VERIFICATIONS_FILE: readable} if readable != text else {}
+
+
 class CurationTools:
     """``commit_change`` and ``finish``, acting on the curator's clone. A person amending a workspace uses them too,
     with ``frozen_allowed``: frozen parts are only kept from curators and mergers.
@@ -312,7 +325,8 @@ class BaseCurator(Role):
 
         With ``scales``, the prompt lists every section with its ratings so far on them (under
         ``policy``, default ``since_last_modification``), and neither the reflections (``shown``) nor the
-        clone's files (``readable_files``) show a rating dropped by their decay. Uncommitted
+        clone's files (``readable_files``) show a rating dropped by their decay; nor do
+        the files show a held-out run (``held_out_view``). Uncommitted
         journal entries are committed, so the curator reads the current journal. ``extra`` is stored on every entry.
         """
         root = agent.checked_workspace("curate")
@@ -332,7 +346,7 @@ class BaseCurator(Role):
             clone = Path(directory).resolve() / "agent"
             _git(Path(directory), "clone", "-q", "--no-checkout", str(root), str(clone))
             _git(clone, "checkout", "-q", "-b", branch, base)
-            tools = CurationTools(clone, self.author, view=readable_files(journal, rated_on))
+            tools = CurationTools(clone, self.author, view=readable_files(journal, rated_on) | held_out_view(clone))
             context = CurationContext(prompt, agent, given, items, clone, tools, outline, agent.frozen)
             summary, record = self.work(context)
             if summary is None:
