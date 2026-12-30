@@ -21,11 +21,12 @@ so a session transcript shows which version the harness read; importing removes 
 from __future__ import annotations
 
 import fnmatch
+import hashlib
 import json
 import os
 import re
 import tomllib
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass, field
 from dataclasses import replace as dataclasses_replace
 from pathlib import Path
@@ -516,9 +517,10 @@ class Installation:
 
 def install(
     agent: AgentConfig, harness: Harness | HarnessLayout, project_dir: str | Path, *, force: bool = False,
-    _keep_context: bool = False,
+    _keep_context: bool = False, _keep: Collection[str] = (),
 ) -> Installation:
-    """Install ``agent`` into ``project_dir`` for ``harness``, replacing what a previous install owned."""
+    """Install ``agent`` into ``project_dir`` for ``harness``, replacing what a previous install owned, except the
+    files ``_keep`` names: they stay the agent's, as they are."""
     harness = get_harness(harness)
     root = Path(project_dir).resolve()
     record = _read_record(root)
@@ -581,6 +583,8 @@ def install(
             stale.unlink()
             _prune(stale.parent, root)
     for relative, content in files.items():
+        if relative in _keep:
+            continue
         destination = _destination(root, relative)
         destination.parent.mkdir(parents=True, exist_ok=True)
         with destination.open("w", encoding="utf-8", newline="") as stream:
@@ -612,6 +616,10 @@ def install(
         "revision": agent.revision,
         "versioned_skills": versioned_skills,
         "files": sorted(files),
+        # What honed wrote, to tell a file someone edited since. A kept one's is of what it was edited from. Other
+        # agents' edits are found against their workspace (``honed.resources.drift``).
+        **({"hashes": {path: previous.get("hashes", {}).get(path) if path in _keep else text_hash(files[path])
+                       for path in sorted(files)}} if agent.name in TOOL_AGENTS else {}),
         "hooks": hook_keys,
         "hook_harnesses": {name: hooks[name].harnesses for name in sorted(hook_keys) if hooks[name].harnesses},
         "owns_hooks": agent.owns_hooks,
@@ -628,6 +636,11 @@ def install(
         tuple(skipped),
         RECORD,
     )
+
+
+def text_hash(text: str) -> str:
+    """The hash the install record keeps of a file's text; line endings do not count, as git may change them."""
+    return hashlib.sha256(text.replace("\r\n", "\n").encode()).hexdigest()
 
 
 def uninstall(harness: Harness | HarnessLayout, project_dir: str | Path, *, name: str | None = None) -> None:
