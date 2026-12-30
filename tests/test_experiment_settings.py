@@ -113,9 +113,17 @@ def test_the_first_start_writes_every_setting(tmp_path):
     assert json.loads((tmp_path / "trial" / "experiment.json").read_text()) == {
         "model": MODEL, "seed": 0, "tasks": 24, "evolve_every": 1, "seed_config": "lab-parity", "image": "sha256:box",
         "timeout": 3600, "harness_version": "2.1.0", "lab_commit": "d2c8fbbb91f381591e27ce7ed08d2a22969b0a00",
-        "split": "dev=010fb077f3f8 test=a898aedc4507", "name": "trial", "honed": metadata.version("honed")}
+        "split": "dev=010fb077f3f8 test=a898aedc4507", "name": "trial", "honed": metadata.version("honed"),
+        "recipe": None}
     assert start(tmp_path / "trial", timeout=3600.0, arm="trial") == settings  # The same values, given again.
     assert start(tmp_path / "other", model=MODEL, arm="placebo").name == "placebo"
+
+
+def test_an_experiment_started_before_recipes_goes_on_without_one(trial):
+    path = trial / "experiment.json"
+    path.write_text(json.dumps({name: value for name, value in json.loads(path.read_text()).items()
+                                if name != "recipe"}))
+    assert start(trial).recipe is None
 
 
 @pytest.mark.parametrize("name, value", [

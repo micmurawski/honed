@@ -105,6 +105,7 @@ missing.
 | `--model MODEL` | The model that works on the tasks and curates | none: required at the first start |
 | `--tasks N` | How many tasks to learn on | 24, the maximum |
 | `--evolve-every N` | Make a new version after every N tasks | 1 |
+| `--recipe FILE` | A script that chooses which episodes and reflections each new version is made from (`choose_episodes`, `choose_reflections`) | all of the N tasks' |
 | `--seed N` | Draws the order of the tasks | 0 |
 | `--seed-config NAME` | `lab-parity` starts with LAB's `docx`, `pptx` and `xlsx` skills, `bare` with `project/CLAUDE.md` alone | `lab-parity` |
 | `--timeout SECONDS` | The time limit of a task | 3600 |

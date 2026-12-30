@@ -7,6 +7,7 @@ its stored value, and one given with another value is refused. ``steps.jsonl`` l
 from __future__ import annotations
 
 import fcntl
+import hashlib
 import json
 import os
 import random
@@ -15,9 +16,11 @@ from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from types import ModuleType
 from typing import TYPE_CHECKING, Any
 
 from honed.benchmark import Suite
+from honed.evolve.round import load_script
 from honed.evolve.setup import WORKSPACE, honed_version
 from honed.harnesses import Harness
 from honed.reflection.runtimes import Runtime
@@ -32,13 +35,16 @@ if TYPE_CHECKING:
 SETTINGS = "experiment.json"
 STEPS = "steps.jsonl"
 LOCK = ".lock"
+RECIPE = "recipe.py"  # The experiment's copy of the script that chooses what a group curates from.
+HOOKS = ("choose_episodes", "choose_reflections")
 BENCHMARK = Path("project/benchmarks/lab")  # In the example's folder.
 LEARNING_SPLIT = "dev"
 TEST_SPLIT = "test"
 MAIN = "main"  # The workspace's branch that holds the installed version.
 HARNESS: Harness = "claude"  # The only one the example, its image and its in-session reflection are made for.
 # What an option left out at the first start means. ``tasks``: the size of the split.
-DEFAULTS: dict[str, Any] = {"tasks": None, "evolve_every": 1, "seed": 0, "seed_config": "lab-parity", "timeout": 3600}
+DEFAULTS: dict[str, Any] = {"tasks": None, "evolve_every": 1, "seed": 0, "seed_config": "lab-parity", "timeout": 3600,
+                            "recipe": None}
 
 
 class ExperimentError(RuntimeError):
@@ -61,6 +67,7 @@ class Settings:
     split: str  # The fingerprint of every split: learning reads one, testing another.
     name: str
     honed: str  # Recorded, never compared.
+    recipe: str | None = None  # The hash of the script in RECIPE; None without one, as in older experiments.
 
 
 @dataclass(frozen=True)
@@ -104,6 +111,15 @@ class Experiment:
     def release(self) -> AgentConfig:
         """The installed version: what the workspace's ``main`` holds, also while a proposal is open."""
         return self._version_at(MAIN)
+
+    def recipe(self) -> ModuleType | None:
+        """The script that chooses what each group curates from, or None. A copy that was edited is refused."""
+        if self.settings.recipe is None:
+            return None
+        path = self.folder / RECIPE
+        if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != self.settings.recipe:
+            raise ExperimentError(f"recipe: {path} is not the script the experiment was started with")
+        return load_script(path)
 
     def steps(self) -> list[dict[str, Any]]:
         """The finished steps, oldest first."""
@@ -245,13 +261,23 @@ def _using_index(index: Path) -> Iterator[None]:
             os.environ[INDEX_VARIABLE] = before
 
 
+def _recipe_text(path: Path) -> str:
+    """The script at ``path``, which must define one of ``HOOKS``: a misspelled one would change nothing unnoticed."""
+    if not any(callable(getattr(load_script(path), name, None)) for name in HOOKS):
+        raise ExperimentError(f"recipe: {path} defines neither {' nor '.join(HOOKS)}")
+    return path.read_text(encoding="utf-8")
+
+
 @contextmanager
 def open_experiment(folder: Path, *, example: Path, runtime: Runtime, given: Mapping[str, Any] = {},
                     create: bool = False) -> Iterator[Experiment]:
     """Open the experiment in ``folder``, on the benchmark in ``example``, to run its tasks with ``runtime``.
 
     ``given`` holds the options of the command: ``model``, ``arm`` (the experiment's name, by default the folder's)
-    and those in ``DEFAULTS``; one that is missing or ``None`` was left out. With ``create``, a folder without an
+    and those in ``DEFAULTS``; one that is missing or ``None`` was left out. ``recipe`` is a script's path: the
+    experiment keeps a copy and its hash, so another script is refused like any other changed setting.
+
+    With ``create``, a folder without an
     experiment gets one, whose settings are written once everything is checked, the starting configuration for text of
     the test split included. Then its project is made; one that a stop left half-made is made again. While the
     experiment is open, its session index is this process's, and no other command can open it. A folder inside
@@ -265,6 +291,9 @@ def open_experiment(folder: Path, *, example: Path, runtime: Runtime, given: Map
     if not create and not path.is_file():
         raise ExperimentError(f"no experiment in {folder}")
     options = {name: value for name, value in given.items() if value is not None}
+    recipe = _recipe_text(Path(options["recipe"])) if "recipe" in options else None
+    if recipe is not None:
+        options["recipe"] = hashlib.sha256(recipe.encode()).hexdigest()
     if unknown := sorted(options.keys() - {"model", "arm", *DEFAULTS}):
         raise ExperimentError(f"no such setting: {', '.join(unknown)}")
     suite = Suite.load(Path(example) / BENCHMARK)
@@ -283,6 +312,8 @@ def open_experiment(folder: Path, *, example: Path, runtime: Runtime, given: Map
             first = None  # That command's starting configuration may be another.
         else:
             settings = _first_settings(folder, suite, options, found)
+            if recipe is not None:
+                _write(folder / RECIPE, recipe)
             _write(path, json.dumps(asdict(settings), indent=2) + "\n")
         experiment = Experiment(folder, settings, suite)
         if not is_made(experiment.project):

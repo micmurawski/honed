@@ -125,6 +125,54 @@ def test_a_session_without_a_reflection_calls_no_curator_and_records_none(tmp_pa
     assert learned.episodes[2].used == "1.0.1" and learned.versions == ["1.0.1", "1.0.2"]
 
 
+CHOOSES = """
+def choose_episodes(episodes, group):
+    return [] if len(episodes) == 1 else episodes
+
+
+def choose_reflections(reflections):
+    return reflections[:LIMIT]
+"""
+
+
+@pytest.mark.parametrize("limit, made", [(9, ["1.0.1", "1.0.2"]), (0, [])])
+def test_a_script_chooses_the_episodes_and_reflections_a_group_curates_from(tmp_path, example, limit, made):
+    """The first group is told to wait; the second curates from its own episode and the one that waited."""
+    log, source, folder, recipe = [], example(3), tmp_path / "trial", tmp_path / "choose.py"
+    recipe.write_text(CHOOSES.replace("LIMIT", str(limit)))
+    curator = adding(log)
+    learned = start(folder, source, Worker(log), curator, recipe=recipe)
+    assert learned.versions == made and log.count("curator") == len(made)
+    steps = [json.loads(line) for line in (folder / "steps.jsonl").read_text().splitlines()]
+    evolutions = [step for step in steps if step["step"] == "evolution"]
+    assert [step["chosen"] for step in evolutions] == [[], [1, 2], [1, 2, 3]]
+    assert evolutions[0]["reason"] == "no reflection" and (limit or "chose no reflection" in evolutions[1]["reason"])
+    if made:  # Two reflections, both on 1.0.0; then one, as the first two judged an older version.
+        assert ["curating from 2" in text for text in _round_logs(folder)] == [False, True, False]
+
+
+def _round_logs(folder):
+    return [path.read_text() for path in sorted((folder / "project/.honed/cache/rounds").glob("*/round.log"))]
+
+
+def test_an_experiment_keeps_its_script_and_refuses_another(tmp_path, example):
+    source, folder, recipe = example(1), tmp_path / "trial", tmp_path / "choose.py"
+    recipe.write_text("def chose_episodes(episodes, group):\n    return group\n")
+    with pytest.raises(ExperimentError, match="defines neither choose_episodes nor choose_reflections"):
+        start(folder, source, Worker([]), adding([]), recipe=recipe)
+    assert not folder.exists()
+    recipe.write_text(CHOOSES.replace("LIMIT", "9"))
+    start(folder, source, Worker([]), adding([]), recipe=recipe)
+    recipe.write_text(CHOOSES.replace("LIMIT", "1"))
+    with pytest.raises(ExperimentError, match="recipe is"):
+        start(folder, source, Worker([]), adding([]), recipe=recipe)
+    start(folder, source, Worker([]), adding([]))  # Left out: the stored one.
+    (folder / "recipe.py").write_text("changed = True\n")
+    with (open_experiment(folder, example=source, runtime=Worker([])) as experiment,
+          pytest.raises(ExperimentError, match="not the script")):
+        experiment.recipe()
+
+
 def test_learning_never_sees_the_criteria_and_needs_no_judges_keys(tmp_path, example, monkeypatch):
     for name in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "HONED_JUDGES_ENV", "HONED_JUDGE_MODEL"):
         monkeypatch.delenv(name, raising=False)

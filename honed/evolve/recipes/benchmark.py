@@ -13,6 +13,9 @@ the benchmark weighs it), computed from raw results with today's weights. Every 
 configuration's ``verifications.jsonl``, so the report's Lineage view places each candidate by its score, the ones
 not promoted included. A refused change is recorded in the workspace's ``rejections.jsonl`` with its score, and the next
 rounds' curators are shown it. In a loop (``honed evolve loop``), the winner must also gain on cases no round has used.
+
+Three functions hold the strategy, and are yours to change: ``choose_runs`` (what is reflected on),
+``choose_reflections`` (what the curator works from) and ``loop`` (what follows a round).
 """
 
 import os
@@ -21,10 +24,10 @@ from pathlib import Path
 
 from honed.benchmark import Suite, decide, estimate_round, history, score
 from honed.curation import MECHANISMS, Curator, Merger, ProceduralMerger  # noqa: F401  (ProceduralMerger: for MERGER)
-from honed.evolve import FAILURE_MODES, SCHEMA, USEFULNESS, Evolution
+from honed.evolve import FAILURE_MODES, SCHEMA, USEFULNESS, Evolution, Rounds
 from honed.flow import Flow
 from honed.flow.decorators import node
-from honed.reflection import Prompt, ReflectionError, Reflector, Usage
+from honed.reflection import Prompt, Reflection, ReflectionError, Reflector, Usage
 from honed.resources import AgentConfig
 from honed.sandbox import Docker
 from honed.verification import WITH_SKILL, Benchmark, Incomplete, Run, Verifier
@@ -55,7 +58,7 @@ MAX_RUNS = int(os.environ["HONED_BENCHMARK_MAX_RUNS"]) if os.environ.get("HONED_
 # Only the first SAMPLE dev cases (None: all of dev): a cheap, rough first look. Its scores compare only with the same
 # sample's.
 SAMPLE = int(os.environ["HONED_BENCHMARK_SAMPLE"]) if os.environ.get("HONED_BENCHMARK_SAMPLE") else None
-REFLECT_ON = 6  # The dev cases the release did worst on, each one run's session reflected on.
+REFLECT_ON = 6  # How many runs choose_runs picks: of the dev cases the release did worst on.
 # Candidates a round curates, each from its share of the reflections (the i-th takes every CANDIDATES-th), so they
 # differ. Each runs on dev; when more than one beats the release, MERGER merges those, the merge runs on dev too, and
 # the best-scoring of them is proposed. More candidates cost more runs: see `honed benchmark estimate --candidates`.
@@ -78,6 +81,44 @@ are read, a check before finishing), not a fix for one case. Never write a case'
 into the configuration: it is judged on cases it has never seen. This goes before anything above.
 
 """ + MECHANISMS
+
+
+def choose_runs(evolution: Evolution, runs: Benchmark) -> list[Run]:
+    """Which of the release's dev runs are reflected on. Yours to change: a random sample, one per practice area, the
+    cases whose runs disagree, … Here, the worst run of each of the REFLECT_ON cases with the lowest pass rate.
+
+    ``runs.per_eval(WITH_SKILL)`` has each case's pass rate, and ``runs.of(WITH_SKILL)`` every run, with its
+    ``eval_id``, ``grading``, ``tokens`` and ``error``.
+    A stopped round asks again: give the same answer for the same runs."""
+    worst = sorted(runs.per_eval(WITH_SKILL).items(), key=lambda item: (item[1], item[0]))[:REFLECT_ON]
+    chosen = [min((run for run in runs.of(WITH_SKILL) if str(run.eval_id) == case and run.error is None),
+                  key=lambda run: run.grading.pass_rate, default=None) for case, _ in worst]
+    return [run for run in chosen if run is not None]
+
+
+def choose_reflections(evolution: Evolution, reflections: list[Reflection]) -> list[Reflection]:
+    """Which reflections the curator works from. Yours to change; here, all of them. Each has its ratings
+    (``for item in reflection``: ``item.rating``, ``item.scale``) and its session (``reflection.evidence["session"]``).
+    The ratings of one left out still count in the outline the curator sees: leave its run out to avoid that."""
+    return reflections
+
+
+def loop(rounds: Rounds) -> str | None:
+    """What ``honed evolve loop`` does. Yours to change: iterating runs a round and gives its proposal, which you
+    ``rounds.release()``, ``rounds.refuse(reason)`` or leave open, which ends the loop. Return why it ends.
+
+    Here: release what is confirmed, and stop after ``rounds.patience`` rounds in a row that released nothing. The
+    spending cap, usage limits and --rounds end the loop whatever this does."""
+    idle = 0
+    for proposal in rounds:
+        if proposal.confirmed:  # It also gained on cases no round has used (CONFIRM).
+            rounds.release()
+            idle = 0
+        else:
+            idle += 1
+        if idle >= rounds.patience:
+            return f"{idle} round(s) in a row released nothing"
+    return None
 
 
 def _suite(evolution: Evolution) -> Suite:
@@ -204,14 +245,14 @@ def baseline(evolution: Evolution):
         return None, "stop"
     candidate = evolution.candidate()  # The release, as a worktree: its dev runs are recorded there.
     runs = _dev(evolution, suite, evolution.release, candidate)
-    worst = sorted(runs.per_eval(WITH_SKILL).items(), key=lambda item: (item[1], item[0]))[:REFLECT_ON]
-    chosen = []
-    for eval_id, rate in worst:
-        run = min((r for r in runs.of(WITH_SKILL) if str(r.eval_id) == eval_id and r.error is None),
-                  key=lambda r: r.grading.pass_rate, default=None)
-        if run is not None:
-            chosen.append(run)
-            evolution.log.info(f"  to reflect on: {eval_id} ({rate:.0%} of its criteria over its runs)")
+    chosen = [run for run in choose_runs(evolution, runs) if not run.no_result]
+    if not chosen:
+        evolution.nothing("no run was chosen to reflect on")
+        return None, "stop"
+    rates = runs.per_eval(WITH_SKILL)
+    for run in chosen:
+        evolution.log.info(f"  to reflect on: {run.eval_id} run {run.index} ({run.grading.pass_rate:.0%} of its "
+                           f"criteria; {rates[str(run.eval_id)]:.0%} over the case's runs)")
     return {"suite": suite, "candidate": candidate, "incumbent": _summary(evolution, "release", runs),
             "incumbent_cases": runs.per_eval(WITH_SKILL), "incumbent_no_result": runs.no_result[WITH_SKILL],
             "to_reflect": chosen}, "go"
@@ -225,7 +266,7 @@ def stop():
 @node(batch=True, items_key="to_reflect", item="run", results_key="reflected", validate=False,
       metadata={"runtime": RUNTIME})
 def reflect(run: Run, evolution: Evolution, candidate: AgentConfig):
-    """One of the release's worst runs, reviewed with how it was graded: which lines of the configuration made it
+    """One of the chosen runs, reviewed with how it was graded: which lines of the configuration made it
     miss what it missed."""
     sessions = evolution.run_sessions(HARNESS, [run])
     if not sessions:
@@ -257,7 +298,9 @@ def reflect(run: Run, evolution: Evolution, candidate: AgentConfig):
 def curate(evolution: Evolution, candidate: AgentConfig):
     """One change per candidate, where the reflections show the configuration made runs fail."""
     # Those of the release: a candidate that a stopped round curated has moved on from the revision they judged.
-    reflections = candidate.reflections(SCHEMA, revision=evolution.release.revision)
+    made = candidate.reflections(SCHEMA, revision=evolution.release.revision)
+    reflections = choose_reflections(evolution, made)
+    evolution.log.info(f"curating from {len(reflections)} of {len(made)} reflection(s)")
     proposals = []
     for index in range(max(1, CANDIDATES)):
         name = "candidate" if index == 0 else f"candidate-{index + 1}"
@@ -283,7 +326,7 @@ def curate(evolution: Evolution, candidate: AgentConfig):
             continue
         proposals.append(proposal)
     if not reflections:
-        evolution.nothing("no reflection succeeded")
+        evolution.nothing("no reflection was chosen to curate from" if made else "no reflection succeeded")
         return None, "stop"
     if not proposals:
         evolution.nothing("the curator changed nothing")
