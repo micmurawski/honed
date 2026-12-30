@@ -31,11 +31,12 @@ honed setup "$PROJECT" --harness claude --local  # A throwaway project: its work
 cd "$PROJECT"
 git add -A && git commit -qm "shelf"  # The rest of the toy project.
 
-# 2. Work in it: three Claude Code sessions, one per task. Edits are accepted; shell commands other than Python
-#    are refused, as a cautious user would.
+# 2. Work in it: three Claude Code sessions, one per task. Edits are accepted; shell commands other than Python and
+#    /reflect's are refused, as a cautious user would.
 for task in "$HERE"/tasks/*.md; do
   echo "Session: $(basename "$task")"
-  claude -p ${MODEL:+--model "$MODEL"} --permission-mode acceptEdits --allowedTools "Bash(python3:*)" \
+  claude -p ${MODEL:+--model "$MODEL"} --permission-mode acceptEdits \
+    --allowedTools "Bash(python3:*)" "Bash(honed --version)" "Bash(honed reflect:*)" \
     < "$task" > /dev/null || echo "  (the session ended with an error; going on)"
 done
 
