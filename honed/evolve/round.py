@@ -25,6 +25,7 @@ from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -32,6 +33,7 @@ from typing import Any
 from honed.curation.curator import CurationTools
 from honed.harnesses import Harness
 from honed.reflection import Prompt, Reflection, Usage
+from honed.reflection.carry import carry
 from honed.resources import AgentConfig, bump_version
 from honed.resources.agent import RATINGS_FILE
 from honed.resources.git import (
@@ -182,11 +184,34 @@ class Evolution:
     def partition(self, histories: Sequence[Session | Thread], prompt: str | Prompt,
                   schema: ReflectionSchema | Any = SCHEMA, *, tail_min: int = 1) -> Partition:
         """``histories`` by what the reflections of the release's revision cover of them (``Sessions.partition``):
-        in-session ones, and those earlier rounds handed off, a stopped or discarded one's included. Reflections of
-        other revisions are never taken: their citations are of other lines."""
+        in-session ones, and those earlier rounds handed off, a stopped or discarded one's included. Reflections made
+        since the release but before a hand edit are taken for the sections it left as they were (``carry``); those of
+        other releases never are."""
         self._register_reflections()
-        return self._sessions.partition(histories, prompt, schema, revision=self.release.revision or "",
-                                        tail_min=tail_min)
+        parts = self._sessions.partition(
+            histories, prompt, schema, revision=self.release.revision or "", tail_min=tail_min,
+            earlier={agent.revision: partial(carry, judged=agent.files(), agent=self.release, schema=schema)
+                     for agent in self._before_hand_edits()})
+        for reflection in parts.sourced:
+            if carried := reflection.evidence.get("carried"):
+                dropped = ", ".join(carried["dropped"])
+                self.log.info(f"{reflection.id}: made before a hand edit; kept for the sections it left as they were"
+                              + (f" (left out: {dropped})" if dropped else ""))
+        return parts
+
+    def _before_hand_edits(self) -> list[AgentConfig]:
+        """The configurations the release had before the hand edits made to it since, newest first."""
+        workspace = self.release.workspace
+        assert workspace is not None
+        found: dict[str, AgentConfig] = {}
+        for sha in _git(workspace, "rev-list", "--first-parent", _main(workspace), "--", ".",
+                        f":(exclude){JOURNAL_FILE}").decode().split():
+            agent = agent_at(workspace, sha)
+            if agent is None or agent.version != self.release.version:
+                break  # Before the release: a curator's changes, or the release before it.
+            if agent.revision != self.release.revision:
+                found.setdefault(agent.revision, agent)
+        return list(found.values())
 
     def estimate(self, sessions: Sequence[Session | Thread], runtime: str, *, curations: int = 1,
                  reused: int = 0) -> Estimate:

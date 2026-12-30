@@ -707,6 +707,84 @@ def test_a_round_sources_existing_reflections_and_reflects_only_on_the_rest(proj
     assert sorted(native for native, _, _ in handed) == ["s1", "s2", "s3"]
 
 
+def test_a_round_takes_reflections_made_before_a_hand_edit(project, monkeypatch):
+    """The edit moves a rated section down and rewrites another: ratings of the first count, at its new lines."""
+    import dataclasses
+
+    import honed.curation
+    import honed.reflection
+    from honed.reflection import Prompt
+
+    def lesson(*refs):
+        return {"reasoning": "r", "error_identification": "e", "root_cause_analysis": "c", "correct_approach": "a",
+                "key_insight": "k", "ratings": [{"ref": ref, "usefulness": "harmful"} for ref in refs]}
+
+    limits, examples = "skills/retry/SKILL.md#L17", "skills/retry/SKILL.md#L13"
+    handed: list = []
+    prompts: list = []
+
+    class ScriptedReflector:
+        def __init__(self, harness, **options):
+            pass
+
+        def handoff(self, prompt, history, agent, schema, **options):
+            handed.append(history.metadata.native_id)
+            made = Reflector(runtime=Scripted([lesson("skills/retry/SKILL.md#L19")])).reflect(prompt, agent, schema)
+            return dataclasses.replace(made, mode="handoff", evidence={
+                **made.evidence, "session": history.id, "to_event": history.events[-1].id})
+
+    def curator(harness, **options):
+        def script(root, tool):
+            edit(root, "max 3", "max 2")
+            assert not tool("commit_change", message="Two tries are enough")["error"]
+            tool("finish", summary="Lowered the limit.")
+
+        class Recording(Curator):
+            def curate(self, prompt, reflections, candidate, **kwargs):
+                prompts.extend(reflections)
+                return super().curate(prompt, reflections, candidate, **kwargs)
+
+        return Recording(runtime=ScriptedCurator(script))
+
+    monkeypatch.setattr(honed.reflection, "Reflector", ScriptedReflector)
+    monkeypatch.setattr(honed.curation, "Curator", curator)
+    evolve.install_evolve_skill(project, "claude")
+    release = AgentConfig.from_workspace(project / WORKSPACE)
+    lines = release.files().files["skills/retry/SKILL.md"].splitlines()
+    assert (lines[16], lines[12]) == ("max 3", "ex1")
+    prompt = Prompt.load(project / ".claude/skills/evolve/prompts/reflect.md")
+    store = next((Path(os.environ["CLAUDE_CONFIG_DIR"]) / "projects").iterdir())
+    with Sessions() as index:
+        index.add(store, harness="claude")
+        for native, refs in (("s1", (limits,)), ("s2", (examples, limits)), ("s3", (examples,))):
+            session = index.get(native)
+            made = Reflector(runtime=Scripted([lesson(*refs)])).reflect(prompt, release, evolve.SCHEMA)
+            index.add_reflection(dataclasses.replace(made, mode="in-session", evidence={
+                **made.evidence, "native_session": native, "to_event": session.events[-1].id}))
+
+    installed = project / ".claude/skills/retry/SKILL.md"
+    installed.write_text(installed.read_text().replace("ex1", "ex1\n\nex2"))
+    proposal = evolve.run(project)
+    assert proposal.drift and proposal.version == "1.0.1"
+    assert handed == ["s3"]  # All it rated was rewritten.
+    carried = {len(r.evidence["carried"]["dropped"]): r for r in prompts if "carried" in r.evidence}
+    assert set(carried) == {0, 1} and carried[1].evidence["carried"]["dropped"] == [examples]
+    for reflection in carried.values():
+        assert [str(item.ref) for item in reflection] == ["skills/retry/SKILL.md#L19"]
+        assert reflection.evidence["carried"]["from"] == release.revision
+    log = Path(proposal.progress).with_name("round.log").read_text()
+    assert "2 covered, 0 partly covered, 1 not reflected on" in log and f"(left out: {examples})" in log
+    report = Path(proposal.report).read_text()
+    assert f"Made on {release.revision}, before the configuration was edited by hand" in report
+    evolve.discard(project)
+
+    handed.clear()  # A second edit, elsewhere: what was carried is carried again, and the round's own is too.
+    prompts.clear()
+    installed.write_text(installed.read_text().replace("Use retries.", "Use retries, sparingly."))
+    evolve.run(project)
+    assert handed == [] and len(prompts) == 3 and all(r.evidence["carried"] for r in prompts)
+
+
 RECIPE = """
 from honed.evolve import FAILURE_MODES, SCHEMA, USEFULNESS
 from honed.resources import CategoricalScale

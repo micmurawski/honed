@@ -7,6 +7,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- A round takes the reflections made before a hand edit (by `/reflect`, or by a round you discarded) for the sections
+  the edit left as they were, instead of paying for new ones. The log, the curator's prompt and the report say so.
 - `honed evolve apply --push` without a proposal pushes the releases that were held back, e.g. a loop's. `honed evolve
   status` shows a release that was not installed as `unfinished`.
 - A strategy can be a short script: `BASE = "benchmark"` and only what differs from honed's recipe. A misspelled name,

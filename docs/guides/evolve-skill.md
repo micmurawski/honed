@@ -78,9 +78,13 @@ shows what each reflector said.
 
 A session is paid for once. Once a proposal is applied, later rounds only read sessions run since. A round whose
 proposal you discard, or that changes nothing, still keeps its reflections on its candidate branch, and the next round
-reuses them instead of reflecting again. It does this when the session is unchanged (the same events), the
-configuration is the same revision, and the reflection prompt and schema are the same. To reflect on them afresh, edit
+reuses them instead of reflecting again. It does this when the session is unchanged (the same events), the installed
+version is the same, and the reflection prompt and schema are the same. To reflect on them afresh, edit
 `prompts/reflect.md` and raise its `version`.
+
+A hand edit does not waste the reflections made before it, `/reflect`'s included. The round leaves out only what they
+said of the sections you changed; a session is reflected on again when nothing its reflection rated is left. The round's
+log, the curator's prompt and the report say which reflections were made before an edit.
 
 What you refuse is remembered. `honed evolve discard -m "we need the third try on CI"` records the proposal's changes
 and your reason in the workspace's `rejections.jsonl`, and the next rounds' curators are shown the newest 20 refusals,

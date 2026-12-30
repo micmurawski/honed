@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from honed.reflection import Reflection
+from honed.reflection.carry import carried_note
 from honed.reflection.mcp import ToolSpec, serve
 from honed.reflection.runtimes import RUNTIMES, ReflectionError, Runtime
 from honed.resources.agent import RATINGS_FILE, AgentConfig
@@ -548,8 +549,9 @@ def reviews(reflections: Sequence[Reflection], items: list[_Item], outline: str 
         made = {"in-session": "by the session's own agent, in the session",
                 "handoff": "by a reviewer handed the session",
                 "rendered": "by a model reading the session's record"}.get(reflection.mode, reflection.mode)
+        note = carried_note(reflection.evidence)
         lines = [f"### `{reflection.id}` (on revision {reflection.revision}; {made})", "",
-                 reflection.to_markdown(level=4).rstrip()]
+                 *([note, ""] if note else []), reflection.to_markdown(level=4).rstrip()]
         rated = [item for item in items if item.reflection is reflection]
         if rated:
             lines += ["", "Its ratings landed on these sections (ID, current address):"]

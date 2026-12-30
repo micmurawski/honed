@@ -20,14 +20,14 @@ MODEL=haiku examples/quickstart/run.sh   # the three work sessions on a cheaper 
 
 It needs git and Claude Code, installed and signed in. When `honed` is not on PATH, the script installs it from this
 checkout with `python3 -m pip install -e` (into the active virtual environment, if there is one).
-It makes real model calls: three short sessions, three reflections, and one curation. That takes about five minutes, and
-the round costs about a dollar on Claude Code's default model (the report's **Token usage** tab shows what each run
+It makes real model calls: three short sessions, up to three reflections, and one curation. That takes about five minutes, and
+the round costs up to about a dollar on Claude Code's default model (the report's **Token usage** tab shows what each run
 cost). The sessions come on top.
 
 Expect the testing instruction to be rated harmful and rewritten to `python3 -m unittest`, and the `add-command` skill
 to be rated helpful and kept. The model decides, so the details vary from run to run. A session may also mention its new
-command in `CLAUDE.md`: the round keeps that as a hand edit. It then reflects on every session again, even those that
-reflected themselves, because their reflections judged the file before the edit. The published
+command in `CLAUDE.md`: the round keeps that as a hand edit. The round uses the reflections the sessions made with `/reflect`, and pays only for
+sessions, or long ends of them, that none covers. The published
 [evolution report](https://micmurawski.github.io/honed/examples/report.html) is a separate, larger Graphify example
 with four releases and parallel candidates that are merged between releases. The quickstart prints the path to its
 own report. Then:
