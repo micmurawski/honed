@@ -7,13 +7,16 @@ import json
 import sys
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import click
 
 from honed.utils import AliasedCommand, AliasedGroup
 
 from .setup import HARNESSES, REFLECT_HARNESSES, RUNTIMES
+
+if TYPE_CHECKING:
+    from .setup import Setup
 
 PROJECT = click.Path(file_okay=False, path_type=Path)
 
@@ -27,6 +30,19 @@ def _errors(command: Callable[..., None]) -> Callable[..., None]:
             raise click.ClickException(str(error)) from None
 
     return wrapper
+
+
+_replace_option = click.option(
+    "--replace-edited", is_flag=True, help="Replace the files of honed's skills that you edited (the recipe, its "
+    "prompts) with honed's own. Yours are saved in .honed/cache/replaced.")
+
+
+def _echo_edited(setup: Setup) -> None:
+    if setup.kept:
+        click.echo(f"Kept your edits, so not updated and not committed: {', '.join(setup.kept)} "
+                   "(--replace-edited puts honed's own back).")
+    if setup.replaced:
+        click.echo(f"Replaced {', '.join(setup.replaced)}. If you had edited them: your files are in {setup.saved}.")
 
 
 def _json_option(command: Callable[..., None]) -> Callable[..., None]:
@@ -52,22 +68,23 @@ def install() -> None:
 @click.option("--harness", required=True, type=click.Choice(HARNESSES),
               help="The harness whose configuration is evolved, from its own sessions.")
 @click.option("--runtime", type=click.Choice(RUNTIMES),
-              help="The harness that reflects and curates (default: --harness).")
+              help="The harness that reflects and curates (default: the installed recipe's, else --harness).")
 @click.option("--ignore", "ignore", multiple=True, help="Leave a target out of evolution, e.g. skill:vendor-*.")
 @click.option("--remote", help="The workspace repository's URL (e.g. git@github.com:org/project-honed.git): "
               "pushed to now, and recorded in the submodule.")
 @click.option("--no-reflect", "no_reflect", is_flag=True,
               help="Leave out the reflect skill (/reflect: the session's own agent reflects, in the session).")
+@_replace_option
 @_errors
 def install_evolve_skill_command(project: Path, harness: str, runtime: str | None, ignore: tuple[str, ...],
-                                 remote: str | None, no_reflect: bool) -> None:
+                                 remote: str | None, no_reflect: bool, replace_edited: bool) -> None:
     """Set PROJECT up for /evolve in HARNESS: adopt its configuration for that harness as an AgentConfig in a workspace
     repository, added to the project as the git submodule .honed/workspace, and install the evolve skill and the
     reflect skill beside it."""
     from .setup import WORKSPACE, install_evolve_skill
 
     setup = install_evolve_skill(project, harness, runtime=runtime, ignore=list(ignore),  # type: ignore[arg-type]
-                                 remote=remote, reflect=not no_reflect)
+                                 remote=remote, reflect=not no_reflect, replace_edited=replace_edited)
     agent = setup.agent
     click.echo(f"{agent.name} {agent.version} is set up for evolution in {setup.harness} "
                f"(runtime: {setup.runtime}; workspace: {WORKSPACE}).")
@@ -75,6 +92,7 @@ def install_evolve_skill_command(project: Path, harness: str, runtime: str | Non
     click.echo(f"  context: {', '.join(sorted(agent.context)) or '-'}")
     click.echo(f"  hooks: {', '.join(sorted(agent.hooks)) or '-'}")
     click.echo(f"  ignored: {', '.join(agent.ignore)}")
+    _echo_edited(setup)
     if not no_reflect:
         click.echo("  /reflect: installed; reflections are kept in the session index, beside their sessions")
     click.echo("Commit the installed files, .gitmodules, .honed/workspace and .gitignore"
@@ -219,14 +237,16 @@ def _ask_for_remote(project: Path, *, quiet: bool) -> tuple[str | None, str | No
               help="Run `git init` when PROJECT is not in a git repository.")
 @click.option("--commit/--no-commit", "commit", default=True, show_default=True,
               help="Commit what setup installed (and only that).")
+@_replace_option
 @_json_option
 @_errors
 def setup_command(project: Path, harness: str | None, ignore: tuple[str, ...], remote: str | None,
                   github: str | None, local: bool, no_reflect: bool, init_git: bool, commit: bool,
-                  as_json: bool) -> None:
+                  replace_edited: bool, as_json: bool) -> None:
     """Set PROJECT (default: the current folder) up for /evolve in one step: make it a git repository if it is not
     one, detect its harness, install the evolve and reflect skills, and commit them. The harness reflects on and
-    curates its own sessions; `skills install self-evolve --runtime` picks another. Safe to run again.
+    curates its own sessions; `skills install self-evolve --runtime` picks another. Safe to run again: it
+    updates the skills, and keeps a recipe or prompt you edited (--replace-edited puts honed's back).
 
     The workspace (.honed/workspace) holds every version of the configuration and why it changed. Give it a remote,
     so teammates, CI and your other machines share it: setup asks, offering a private GitHub repository it creates
@@ -249,14 +269,16 @@ def setup_command(project: Path, harness: str | None, ignore: tuple[str, ...], r
             raise click.ClickException("--create-remote needs the GitHub CLI (gh), signed in (`gh auth login`); or "
                                        "name it: --create-remote OWNER/NAME")
     done = setup_project(project, harness=harness, ignore=list(ignore),  # type: ignore[arg-type]
-                         remote=remote, github=github, reflect=not no_reflect, init_git=init_git, commit=commit)
+                         remote=remote, github=github, reflect=not no_reflect, init_git=init_git, commit=commit,
+                         replace_edited=replace_edited)
     agent = done.setup.agent
     if as_json:
         click.echo(json.dumps({"project": str(done.root), "agent": agent.name, "version": agent.version,
                                "harness": done.setup.harness, "runtime": done.setup.runtime,
                                "git_initialized": done.git_initialized, "migrated": done.migrated,
                                "commit": done.commit, "ignored": list(done.ignored), "remote": done.remote,
-                               "command": done.command}))
+                               "command": done.command, "kept": list(done.setup.kept),
+                               "replaced": list(done.setup.replaced), "saved": done.setup.saved}))
         return
     if done.git_initialized:
         click.echo(f"Initialized a git repository in {done.root}.")
@@ -266,6 +288,7 @@ def setup_command(project: Path, harness: str | None, ignore: tuple[str, ...], r
                f"(runtime: {done.setup.runtime}; workspace: {WORKSPACE}).")
     click.echo(f"  skills: {', '.join(sorted(agent.skills)) or '-'}")
     click.echo(f"  context: {', '.join(sorted(agent.context)) or '-'}")
+    _echo_edited(done.setup)
     if done.commit:
         click.echo(f"Committed the setup as {done.commit}.")
     elif commit:

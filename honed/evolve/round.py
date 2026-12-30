@@ -20,7 +20,6 @@ import asyncio
 import fcntl
 import json
 import logging
-import re
 import shutil
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
@@ -57,7 +56,16 @@ from honed.sessions.uses import EVOLVE_COMMAND, USE_HARNESSES, UseFinder, find_u
 
 from .defaults import SCHEMA
 from .estimate import Estimate, estimate
-from .setup import CACHE, WORKSPACE, honed_version, project_harness, project_root, recipe_folder, remote_of
+from .setup import (
+    CACHE,
+    WORKSPACE,
+    honed_version,
+    project_harness,
+    project_root,
+    recipe_folder,
+    recipe_runtime,
+    remote_of,
+)
 from .spending import BudgetSpent, Spending
 from .strategy import load_recipe, sources
 
@@ -725,11 +733,9 @@ def status(project: str | Path = ".") -> dict[str, Any]:
     agent = AgentConfig.from_workspace(place.workspace)
     main = agent_at(place.workspace, _main(place.workspace))
     recipe = recipe_folder(place.root, place.harness) / "evolve.py"
-    runtime = re.search(r'^RUNTIME = "([^"]*)"', recipe.read_text(encoding="utf-8"), re.MULTILINE) if (
-        recipe.is_file()) else None
     return {"project": str(place.root), "harness": place.harness, "agent": agent.name,
             "installed": main.version if main else None, "proposal": _proposal_version(place.workspace),
-            "runtime": runtime[1] if runtime else None, "recipe": str(recipe), "remote": remote_of(place.root),
+            "runtime": recipe_runtime(recipe), "recipe": str(recipe), "remote": remote_of(place.root),
             "ignored": agent.ignore,
             "skills": sorted(agent.skills), "context": sorted(agent.context), "hooks": sorted(agent.hooks),
             **_reflection_status(place, main)}

@@ -17,7 +17,12 @@ honed setup                    # or: honed setup PATH --harness claude
 It runs `git init` when the folder is not in a git repository yet (`--no-git-init` to refuse instead), detects the
 harness from the project's files (`.claude/`, `CLAUDE.md`, `.codex/`, `.pi/`, `.opencode/`) or else the only agent on
 PATH (`--harness` when it can't tell), installs the skills as below, and commits only what it installed
-(`--no-commit` to leave that to you). Run again, it reinstalls the skills.
+(`--no-commit` to leave that to you). Run it again after upgrading honed: it updates the skills.
+
+**Files you edited are kept.** Setup leaves the recipe or a prompt alone once you have changed it, says so, and leaves the
+edit for you to commit. A kept file does not get honed's changes: `--replace-edited` puts honed's own back and saves
+yours in `.honed/cache/replaced/`, to copy your changes over from. An install made before honed recorded what it wrote
+cannot tell edits apart: its changed files are updated once, with the old ones saved there too.
 
 `honed skills install self-evolve --project . --harness claude` is the same install without the git steps: the
 project must already be a git repository, and you commit. Either way, this:
@@ -34,7 +39,8 @@ project must already be a git repository, and you commit. Either way, this:
    `"ignore": ["skill:evolve"]`), so nothing evolves it.
 
 A project evolves one harness: installing for another harness is refused. `--runtime` picks the harness that runs
-reflections and curation (default: `--harness`). Run the install again to reinstall the evolve skill.
+reflections and curation (default: the installed recipe's, else `--harness`). Run the install again to update the
+skills or change the runtime, which is set in an edited recipe too.
 
 The workspace is where new versions are made; `.claude/` (or the harness's own folders) holds the installed copy the
 harness reads. Commit the installed files, `.gitignore`, `.honed/installed.json` and, with a remote, `.gitmodules`

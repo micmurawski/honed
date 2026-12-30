@@ -39,8 +39,9 @@ installs did not write.
 
 ```text
 honed setup [DIR] [--harness H] [--ignore PATTERN …] [--remote URL | --create-remote [OWNER/NAME] | --local]
-            [--no-git-init] [--no-commit]
+            [--no-git-init] [--no-commit] [--replace-edited]
 honed skills install self-evolve [--project DIR] --harness H [--runtime H] [--ignore PATTERN …] [--remote URL]
+                                 [--replace-edited]
 honed skills uninstall self-evolve [--project DIR]
 honed evolve [--project DIR] [--json] [--recipe FILE] [--open] [--estimate]
 honed evolve loop --recipe PATH --budget USD | --budget-tokens N [--rounds N] [--patience N] [--json]
@@ -50,7 +51,8 @@ honed evolve init | remote URL
 
 Set a project up for [/evolve](../guides/evolve-skill.md), and run its rounds. `honed setup` does the whole setup
 in one step (`git init` if needed, the harness detected, a commit of what it installed); `skills install self-evolve`
-is the install alone.
+is the install alone. Both update the skills when run again and keep files of theirs you edited; `--replace-edited` puts
+honed's own back and saves yours in `.honed/cache/replaced/`.
 
 ```text
 honed skills install reflect (--project DIR | --global) --harness H [--harness H …]
