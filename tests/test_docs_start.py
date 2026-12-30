@@ -85,3 +85,15 @@ def test_the_python_tutorial_runs_in_a_project_of_ones_own(worked_in, monkeypatc
     exec("\n".join(blocks), {"__name__": "tutorial"})  # noqa: S102 -- our own page
     assert "+Run the tests once." in capsys.readouterr().out
     assert "twice" in (worked_in / "CLAUDE.md").read_text()  # What is installed is left as it was.
+
+
+def test_the_quickstart_has_what_its_readme_promises():
+    """In a clone too: git once ignored the skill, so only its author had it."""
+    example = ROOT / "examples/quickstart"
+    skill = example / "project/.claude/skills/add-command/SKILL.md"
+    assert "`add-command` skill" in " ".join((example / "README.md").read_text().split()) and skill.is_file()
+    if (ROOT / ".git").exists():
+        ignored = subprocess.run(["git", "-C", str(ROOT), "check-ignore", "-q", "--no-index", str(skill)], check=False)
+        assert ignored.returncode == 1
+    assert "tests/run_all.py" in (example / "project/CLAUDE.md").read_text()  # The mistake to find.
+    assert not (example / "project/tests/run_all.py").exists()

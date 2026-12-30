@@ -7,7 +7,8 @@ the way you would, then lets honed learn from those sessions:
 1. copies `project/` into a new folder and sets it up for evolution with one command
    (`honed setup --harness claude --local`: `git init`, the evolve and reflect skills, and a commit of them; the
    workspace stays on your machine, as the project is a throwaway);
-2. runs three Claude Code sessions in it, one per file in `tasks/`;
+2. runs three Claude Code sessions in it, one per file in `tasks/`. They may edit files, run Python, and reflect on their
+   own work with `/reflect`; other shell commands are refused;
 3. runs a round (`honed evolve`): a reflector reviews `CLAUDE.md` and the skill against each session and rates the
    sections it can judge, and a curator edits the configuration from those ratings into a proposal;
 4. prints the proposal, its diff, and the path of the round's report.
@@ -19,11 +20,14 @@ MODEL=haiku examples/quickstart/run.sh   # the three work sessions on a cheaper 
 
 It needs git and Claude Code, installed and signed in. When `honed` is not on PATH, the script installs it from this
 checkout with `python3 -m pip install -e` (into the active virtual environment, if there is one).
-It makes real model calls: three short sessions, three reflections, and one curation: a few minutes, and about a dollar for the round on
-Claude Code's default model (the report's **Token usage** tab shows what each run cost).
+It makes real model calls: three short sessions, three reflections, and one curation. That takes about five minutes, and
+the round costs about a dollar on Claude Code's default model (the report's **Token usage** tab shows what each run
+cost). The sessions come on top.
 
 Expect the testing instruction to be rated harmful and rewritten to `python3 -m unittest`, and the `add-command` skill
-to be rated helpful and kept. The model decides, so the details vary from run to run. The published
+to be rated helpful and kept. The model decides, so the details vary from run to run. A session may also mention its new
+command in `CLAUDE.md`: the round keeps that as a hand edit. It then reflects on every session again, even those that
+reflected themselves, because their reflections judged the file before the edit. The published
 [evolution report](https://micmurawski.github.io/honed/examples/report.html) is a separate, larger Graphify example
 with four releases and parallel candidates that are merged between releases. The quickstart prints the path to its
 own report. Then:
