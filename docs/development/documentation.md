@@ -19,7 +19,8 @@ Missing internal pages, anchors, and navigation entries fail validation.
 
 ## Keep one home for each topic
 
-- `start/`: installation and one end-to-end tutorial.
+- `index.md`: what honed does, and the shortest way to a first applied change.
+- `start/`: installation and one tutorial of the Python API.
 - `guides/`: how to complete a task with the current public API.
 - `reference/`: command and runtime details.
 - `examples/`: a short map to executable recipes maintained in `cookbook/`.
