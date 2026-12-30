@@ -339,9 +339,20 @@ def _locked(cache: Path) -> Iterator[None]:
             fcntl.flock(lock, fcntl.LOCK_UN)
 
 
-def _no_proposal(workspace: Path) -> None:
-    if (version := _proposal_version(workspace)) is not None:
+def _no_proposal(place: Place) -> None:
+    if (version := _proposal_version(place.workspace)) is not None:
         raise ValueError(f"proposal {version} is open: apply or discard it first")
+    if (version := _not_installed(place)) is not None:  # Its old files would be taken for hand edits, undoing it.
+        raise ValueError(f"{version} was released but not installed: run `honed evolve apply` to finish it")
+
+
+def _not_installed(place: Place) -> str | None:
+    """The version of the workspace's release when the project has another one: ``apply`` stopped before installing."""
+    from honed.resources.harness import installed_agents
+
+    release = AgentConfig.from_workspace(place.workspace, journal=False)
+    installed = installed_agents(place.root).get(release.name, {}).get(place.harness)
+    return release.version if installed != release.version else None
 
 
 def _behind_remote(workspace: Path) -> bool:
@@ -471,7 +482,7 @@ def run(project: str | Path = ".", *, recipe: str | Path | Recipe | ModuleType |
     root, workspace, cache = place.root, place.workspace, place.cache
     with _locked(cache):
         write_waiting_page(progress_page(root), "Preparing the round…")
-        _no_proposal(workspace)
+        _no_proposal(place)
         if _pending(workspace):
             raise ValueError(f"the workspace has uncommitted edits: {_pending(workspace)}")
         if _behind_remote(workspace):
@@ -636,12 +647,14 @@ def amend(project: str | Path = ".", message: str = "", *, author: str = "user")
 def apply(project: str | Path = ".", *, push: bool | None = None) -> Applied:
     """Release the open proposal, move the workspace's ``main`` to it, and install it. With ``push`` (by default,
     when the workspace has a remote), ``main`` and the release branch are pushed to the workspace's ``origin``. The
-    project then shows the submodule moved, next to the installed files: commit them together."""
+    project then shows the submodule moved, next to the installed files: commit them together. A release that was made
+    but not installed, because ``apply`` stopped, is installed (and pushed)."""
     place = _place(project)
     workspace = place.workspace
     with _locked(place.cache):
         version = _proposal_version(workspace)
-        if version is None:
+        unfinished = _not_installed(place) if version is None else None
+        if version is None and unfinished is None:
             raise ValueError("no proposal is open; run `honed evolve` first")
         if pending := _pending(workspace):
             raise ValueError(f"amend or undo the workspace's edits first: {pending}")
@@ -650,16 +663,19 @@ def apply(project: str | Path = ".", *, push: bool | None = None) -> Applied:
             push = remote is not None
         if push and remote is None:
             raise ValueError("the workspace has no remote to push to: run `honed evolve remote URL` first")
-        proposal_branch = _current_branch(workspace)
-        AgentConfig.from_workspace(workspace).release(version, include_scales=True, scales=_installed_scales(place))
         main = _main(workspace)
-        _git(workspace, "checkout", "-q", main)
-        try:
+        if version is not None:
+            proposal_branch = _current_branch(workspace)
+            try:  # Before the release is made: its branch would block the next one.
+                _git(workspace, "merge-base", "--is-ancestor", main, "HEAD")
+            except GitError:
+                raise ValueError(f"{main} moved since the proposal was made; discard it and run again") from None
+            AgentConfig.from_workspace(workspace).release(version, include_scales=True,
+                                                          scales=_installed_scales(place))
+            _git(workspace, "checkout", "-q", main)
             _git(workspace, "merge", "-q", "--ff-only", proposal_branch)
-        except GitError:
-            _git(workspace, "checkout", "-q", proposal_branch)
-            raise ValueError(f"{main} moved since the proposal was made; discard it and run again") from None
-        _git(workspace, "branch", "-D", proposal_branch)
+            _git(workspace, "branch", "-D", proposal_branch)
+        version = version or unfinished or ""
         released = AgentConfig.from_workspace(workspace)
         installed = released.install(place.harness, place.root, force=True).files
         if push:
@@ -697,7 +713,7 @@ def ignore(project: str | Path, patterns: Sequence[str], *, remove: bool = False
     """Ignore ``patterns`` (or stop) in the installed release, and install it so their files are left alone."""
     place = _place(project)
     with _locked(place.cache):
-        _no_proposal(place.workspace)
+        _no_proposal(place)
         agent = AgentConfig.from_workspace(place.workspace).ignore_targets(patterns, remove=remove)
         if remove:
             agent = agent.sync_installation(place.root, [place.harness],
@@ -711,7 +727,7 @@ def rollback(project: str | Path, version: str) -> Applied:
     place = _place(project)
     workspace = place.workspace
     with _locked(place.cache):
-        _no_proposal(workspace)
+        _no_proposal(place)
         old = agent_at(workspace, branch_name(workspace, "release", version))
         if old is None:
             raise ValueError(f"no release {version}")

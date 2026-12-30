@@ -1049,3 +1049,37 @@ def test_with_the_guides_recipe_three_later_uses_drop_a_harmful_rating(project, 
     assert len(released.uses) == 4 + later  # The fixture's three sessions, the judged one and the later ones.
     ratings = (workspace / "RATINGS.md").read_text()
     assert f"helpful: {3 + later})" in ratings and ("harmful: 1" in ratings) == (not dropped)
+
+
+def test_a_release_that_was_not_installed_is_finished_by_apply_and_never_undone(project, monkeypatch):
+    evolve.install_evolve_skill(project, "claude")
+    recipe = scripted_recipe([("max 3", "max 2", "Two tries")], {})
+    evolve.run(project, recipe=recipe)
+
+    def stop(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patched, pytest.raises(KeyboardInterrupt):
+        patched.setattr(AgentConfig, "install", stop)
+        evolve.apply(project)
+    for command in (lambda: evolve.run(project, recipe=recipe), lambda: evolve.rollback(project, "1.0.1")):
+        with pytest.raises(ValueError, match="1.0.1 was released but not installed: run `honed evolve apply`"):
+            command()
+    assert evolve.apply(project).version == "1.0.1"
+    assert "max 2" in (project / ".claude/skills/retry/SKILL.md").read_text()
+    with pytest.raises(ValueError, match="no proposal is open"):
+        evolve.apply(project)
+
+
+def test_a_proposal_whose_main_moved_leaves_no_release_that_blocks_the_next(project):
+    evolve.install_evolve_skill(project, "claude")
+    workspace, recipe = project / WORKSPACE, scripted_recipe([("max 3", "max 2", "Two tries")], {})
+    evolve.run(project, recipe=recipe)
+    moved = git(workspace, "-c", "user.name=t", "-c", "user.email=t@t", "commit-tree", "main^{tree}", "-p", "main",
+                "-m", "moved")
+    git(workspace, "branch", "-f", "main", moved)
+    with pytest.raises(ValueError, match="main moved"):
+        evolve.apply(project)
+    evolve.discard(project)
+    evolve.run(project, recipe=recipe)
+    assert evolve.apply(project).version == "1.0.1"
