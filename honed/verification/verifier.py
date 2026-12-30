@@ -221,8 +221,9 @@ class Verifier:
                keep_sessions: bool = False, suite: dict[str, Any] | None = None, resume: bool = False,
                max_runs: int | None = None) -> Benchmark:
         """Run every eval ``runs`` times with ``candidate`` and with the baseline: ``baseline`` (the old skill) if
-        given, else ``candidate`` without the skill. A benchmark's evals (``Evals.benchmark``) need ``baseline``: the
-        configuration to compare with. Writes each run's files and ``benchmark.json`` into ``into``.
+        given, else ``candidate`` without the skill. ``progress`` is called with each new run; when it raises, no other
+        run starts, and the finished ones are kept for ``resume``. A benchmark's evals (``Evals.benchmark``) need
+        ``baseline``: the configuration to compare with. Writes each run's files and ``benchmark.json`` into ``into``.
 
         ``configurations`` says which of the two to run: ``(True, False)`` runs only the candidate, when the
         baseline's runs are known already (its summary is then empty). ``parallel`` runs that many at once.
@@ -286,7 +287,11 @@ class Verifier:
                 return None
             if progress is not None:
                 with lock:
-                    progress(run)
+                    try:
+                        progress(run)
+                    except BaseException:  # It asks to stop (a budget is spent): start no other run while it unwinds.
+                        stopped.append("progress stopped it")
+                        raise
             return run
 
         if parallel == 1:

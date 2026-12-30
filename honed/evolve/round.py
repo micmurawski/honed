@@ -34,7 +34,7 @@ from typing import Any
 
 from honed.curation.curator import CurationTools
 from honed.harnesses import Harness
-from honed.reflection import Prompt, Reflection
+from honed.reflection import Prompt, Reflection, Usage
 from honed.resources import AgentConfig, bump_version
 from honed.resources.git import (
     GitError,
@@ -60,6 +60,7 @@ from honed.sessions.uses import EVOLVE_COMMAND, USE_HARNESSES, UseFinder, find_u
 from .defaults import SCHEMA
 from .estimate import Estimate, estimate
 from .setup import CACHE, WORKSPACE, project_harness, project_root, recipe_folder, remote_of
+from .spending import BudgetSpent, Spending
 
 SESSION_LIMIT = 20
 
@@ -73,11 +74,15 @@ class Evolution:
     with the reflections on them, and candidates of the release, a stopped round's if it made them. Made by ``run``."""
 
     def __init__(self, project: Path, release: AgentConfig, round_id: str, folder: Path, sessions: Sessions,
-                 harness: str, since: datetime | None, *, progress: Path | None = None, estimate_only: bool = False):
+                 harness: str, since: datetime | None, *, progress: Path | None = None, estimate_only: bool = False,
+                 spending: Spending | None = None, unattended: bool = False):
         self.project, self.release, self.round, self.folder = project, release, round_id, folder
         self._sessions, self.harness, self._since = sessions, harness, since
         self.estimate_only = estimate_only  # ``honed evolve --estimate``: the recipe stops after ``estimate``.
         self.estimated: Estimate | None = None
+        self.spending = spending if spending is not None else Spending()  # What was used, and the cap on it.
+        self.unattended = unattended  # In a loop: nobody reviews the proposal, so it needs ``confirm``.
+        self.confirmed = False
         self._reflections_registered = False
         self.reason: str | None = None
         self.rejections: list[dict[str, Any]] = []  # By ``reject``; ``run`` records them when the round ends.
@@ -208,6 +213,18 @@ class Evolution:
                                          [vars(change) for change in _changes(root, base, head)],
                                          round_id=self.round, score=score))
 
+    def spend(self, usage: Usage | dict[str, Any] | None, what: str, *, unknown: bool = False) -> None:
+        """Count what ``what`` used, a ``Usage`` or its dict, against the round's budget; raises ``BudgetSpent`` when
+        it is spent. Call it after the work is kept, so a round that stops here does not pay for it again.
+        ``unknown``: it reported nothing, though it used some."""
+        used = usage if isinstance(usage, Usage) else Usage.from_dict(usage)
+        self.spending.add(used, what, unknown=unknown)
+
+    def confirm(self, why: str) -> None:
+        """Say that the proposal also gained on cases no round has used. A loop releases no other."""
+        self.confirmed = True
+        self.log.info(f"confirmed: {why}")
+
     def nothing(self, reason: str) -> None:
         """Say why the round proposes nothing (``propose`` then returns None)."""
         self.reason = reason
@@ -237,12 +254,14 @@ class Proposal:
     sessions: int = 0
     progress: str | None = None  # The round's flow, as it ran.
     estimate: Estimate | None = None  # What the recipe expected the round to cost, if it asked.
+    confirmed: bool = False  # It also gained on cases no round has used (``Evolution.confirm``).
 
     def to_dict(self) -> dict[str, Any]:
         return {"version": self.version, "base": self.base, "reason": self.reason,
                 "changes": [change.__dict__ for change in self.changes], "diff": self.diff, "report": self.report,
                 "drift": list(self.drift), "conflicts": list(self.conflicts), "sessions": self.sessions,
-                "progress": self.progress, "estimate": self.estimate.to_dict() if self.estimate else None}
+                "progress": self.progress, "estimate": self.estimate.to_dict() if self.estimate else None,
+                "confirmed": self.confirmed}
 
 
 @dataclass(frozen=True)
@@ -447,11 +466,13 @@ def write_waiting_page(path: Path, message: str) -> None:
 
 
 def run(project: str | Path = ".", *, recipe: str | Path | Recipe | None = None,
-        scales: Sequence[Any] = (), estimate_only: bool = False) -> Proposal:
+        scales: Sequence[Any] = (), estimate_only: bool = False, spending: Spending | None = None,
+        unattended: bool = False) -> Proposal:
     """Run a round (see the module): returns the proposal, or why there is none. ``recipe`` replaces the installed
     evolve skill's ``evolve.py``: another script, or a ``propose`` function. ``scales`` replace the recipe's
     (``recipe_scales``); a function has only these. With ``estimate_only`` the recipe stops once it has estimated the
-    round's cost (``Evolution.estimate``), before any model call."""
+    round's cost (``Evolution.estimate``), before any model call. ``spending`` counts what the round uses and may cap
+    it, and ``unattended`` says that nobody will review the proposal: a loop (``honed.evolve.loop``) gives both."""
     place = _place(project)
     root, workspace, cache = place.root, place.workspace, place.cache
     with _locked(cache):
@@ -495,7 +516,7 @@ def run(project: str | Path = ".", *, recipe: str | Path | Recipe | None = None,
         with Sessions(default_index()) as sessions:  # Where sessions and their reflections are kept.
             evolution = Evolution(root, release, round_id, folder, sessions, place.harness,
                                   _installed_at(workspace, release), progress=progress_page(root),
-                                  estimate_only=estimate_only)
+                                  estimate_only=estimate_only, spending=spending, unattended=unattended)
             evolution.log.info(f"round {round_id} on {release.name} {release.version} ({place.harness})")
             for entry in drift.entries:
                 evolution.log.info(f"hand edit committed first: {entry.kind} {entry.target}")
@@ -503,6 +524,9 @@ def run(project: str | Path = ".", *, recipe: str | Path | Recipe | None = None,
                 evolution.log.info(recorded)
             try:
                 result = module.propose(evolution)
+            except BudgetSpent as stop:
+                evolution.log.warning(f"stopped: {stop}")
+                raise
             except Exception:
                 evolution.log.exception("the round failed")
                 raise
@@ -535,7 +559,7 @@ def run(project: str | Path = ".", *, recipe: str | Path | Recipe | None = None,
         diff = release.diff(proposed)
         (folder / "diff.patch").write_text(diff, encoding="utf-8")
         return Proposal(version, release.version, None, _changes(workspace, base, head), diff, str(report),
-                        drifted, drift.conflicts, found, str(folder / "progress.html"), estimated)
+                        drifted, drift.conflicts, found, str(folder / "progress.html"), estimated, evolution.confirmed)
 
 
 def _finish_round(workspace: Path, folder: Path, state_file: Path) -> None:

@@ -12,7 +12,7 @@ each round adds one change, and a candidate is promoted on the score ``pooled âˆ
 the benchmark weighs it), computed from raw results with today's weights. Every dev run is recorded in the
 configuration's ``verifications.jsonl``, so the report's Lineage view places each candidate by its score, the ones
 not promoted included. A refused change is recorded in the workspace's ``rejections.jsonl`` with its score, and the next
-rounds' curators are shown it.
+rounds' curators are shown it. In a loop (``honed evolve loop``), the winner must also gain on cases no round has used.
 """
 
 import os
@@ -24,7 +24,7 @@ from honed.curation import MECHANISMS, Curator, Merger, ProceduralMerger  # noqa
 from honed.evolve import FAILURE_MODES, SCHEMA, USEFULNESS, Evolution
 from honed.flow import Flow
 from honed.flow.decorators import node
-from honed.reflection import Prompt, ReflectionError, Reflector
+from honed.reflection import Prompt, ReflectionError, Reflector, Usage
 from honed.resources import AgentConfig
 from honed.sandbox import Docker
 from honed.verification import WITH_SKILL, Benchmark, Incomplete, Run, Verifier
@@ -61,6 +61,10 @@ REFLECT_ON = 6  # The dev cases the release did worst on, each one run's session
 # the best-scoring of them is proposed. More candidates cost more runs: see `honed benchmark estimate --candidates`.
 CANDIDATES = 1
 MERGER = None  # None: an agentic Merger(RUNTIME); or a merger, e.g. ProceduralMerger("first") (no model).
+# Cases outside every split, new ones each time, that a change that won on dev must also gain on (it and the release
+# both run them, as often as dev's). None: as many as dev in a loop (`honed evolve loop`), where nobody reviews the
+# change, and none in a round of its own. 0: never; a loop then leaves its first winner open instead of releasing it.
+CONFIRM = None
 REFUSE_DEV_QUOTES = True  # A change that quotes a dev case is fitted to it: not proposed.
 
 PROMPTS = Path(__file__).resolve().parent / "prompts"
@@ -115,6 +119,29 @@ def _labels(suite: Suite) -> dict:
     return {**suite.labels("dev"), **({"sample": SAMPLE} if SAMPLE else {})}
 
 
+def _progress(evolution: Evolution):
+    """Logs each new run and counts what it used, which stops the round once its budget is spent."""
+    def report(run: Run) -> None:
+        evolution.log.info(f"  {run.eval_id} run {run.index}: " + (
+            "no result" if run.no_result else f"{run.grading.passed}/{len(run.grading.results)}")
+            + (f" ({run.error})" if run.error else ""))
+        grading = run.grading.usage if run.graded else Usage()
+        evolution.spend(run.usage + grading, f"the run of {run.eval_id}", unknown=run.tokens is None)
+
+    return report
+
+
+def _fresh_count(evolution: Evolution, suite: Suite) -> int:
+    if CONFIRM is not None:
+        return CONFIRM
+    return len(_dev_evals(suite).evals) if evolution.unattended else 0
+
+
+def _estimate(evolution: Evolution, suite: Suite, evals, candidates: int):
+    folder = evolution.project / ".honed" / "cache" / "benchmarks" / _subject(suite)
+    return estimate_round(evals, suite.runs("dev"), history(folder), candidates=candidates)
+
+
 def _dev(evolution: Evolution, suite: Suite, agent: AgentConfig, record_on: AgentConfig) -> Benchmark:
     """``agent``'s dev runs: the ones made before for the same configuration, or new ones, recorded on
     ``record_on`` (a workspace's configuration with the same content)."""
@@ -134,11 +161,7 @@ def _dev(evolution: Evolution, suite: Suite, agent: AgentConfig, record_on: Agen
     try:
         return _verifier().verify(record_on, evals, into=folder, runs=suite.runs("dev"), configurations=(True, False),
                                   parallel=PARALLEL, retries=RETRIES, keep_sessions=True, resume=True,
-                                  max_runs=MAX_RUNS, suite=_labels(suite), progress=lambda run: evolution.log.info(
-                                      f"  {run.eval_id} run {run.index}: " + (
-                                          "no result" if run.no_result
-                                          else f"{run.grading.passed}/{len(run.grading.results)}")
-                                      + (f" ({run.error})" if run.error else "")))
+                                  max_runs=MAX_RUNS, suite=_labels(suite), progress=_progress(evolution))
     except Incomplete as stopped:  # The round stays open: `honed evolve` again resumes it, these runs included.
         evolution.log.warning(f"{subject}: stopped, {stopped}")
         raise
@@ -167,10 +190,15 @@ def baseline(evolution: Evolution):
         return None, "stop"
     subject = _subject(suite)
     cached = (_runs_folder(evolution, subject, evolution.release) / "benchmark.json").is_file()
-    estimate = estimate_round(_dev_evals(suite), suite.runs("dev"),
-                              history(evolution.project / ".honed" / "cache" / "benchmarks" / subject),
-                              candidates=max(1, CANDIDATES) + (0 if cached else 1))  # And the release's, if not run.
+    needed, left = _fresh_count(evolution, suite), len(suite.unused(evolution.release))
+    if needed > left:  # Said before anything is spent.
+        evolution.nothing(f"{left} case(s) are left that no split or round has used, and confirming a change takes "
+                          f"{needed}")
+        return None, "stop"
+    estimate = _estimate(evolution, suite, _dev_evals(suite),
+                         max(1, CANDIDATES) + (0 if cached else 1))  # And the release's, if not run.
     evolution.log.info(f"this round: {estimate}")
+    evolution.spending.affords(estimate, "the round")
     if reason := estimate.over(BUDGET, tokens=BUDGET_TOKENS):
         evolution.nothing(reason)
         return None, "stop"
@@ -219,6 +247,7 @@ def reflect(run: Run, evolution: Evolution, candidate: AgentConfig):
         evolution.log.warning(f"{run.eval_id}: no reflection ({error})")
         return
     evolution.record(candidate, reflection)
+    evolution.spend(reflection.reflector.get("usage"), "the reflection")
     rated = Counter(item.rating for item in reflection)
     evolution.log.info(f"{run.eval_id}: {len(reflection)} rating(s) "
                        f"({', '.join(f'{value} {label}' for label, value in rated.items()) or 'none'})")
@@ -227,7 +256,8 @@ def reflect(run: Run, evolution: Evolution, candidate: AgentConfig):
 @node(validate=False, metadata={"runtime": RUNTIME, "candidates": CANDIDATES})
 def curate(evolution: Evolution, candidate: AgentConfig):
     """One change per candidate, where the reflections show the configuration made runs fail."""
-    reflections = candidate.reflections(SCHEMA)
+    # Those of the release: a candidate that a stopped round curated has moved on from the revision they judged.
+    reflections = candidate.reflections(SCHEMA, revision=evolution.release.revision)
     proposals = []
     for index in range(max(1, CANDIDATES)):
         name = "candidate" if index == 0 else f"candidate-{index + 1}"
@@ -246,6 +276,7 @@ def curate(evolution: Evolution, candidate: AgentConfig):
             for commit in curation.commits:
                 evolution.log.info(f"  {name} {commit.sha[:10]} {commit.message.splitlines()[0]}")
             evolution.log.info(f"{name} curator: {curation.summary}")
+            evolution.spend(curation.curator.get("usage"), "the curation")
         proposal = worktree.reload()
         if same_content(proposal.revision, evolution.release.revision):
             evolution.log.info(f"{name}: the curator changed nothing")
@@ -317,6 +348,7 @@ def verify(evolution: Evolution, suite: Suite, proposals: list, incumbent: dict,
         merger = MERGER or Merger(RUNTIME, timeout=TIMEOUT, sandbox=SANDBOX)
         merge = merger.merge(CURATE, [proposal for proposal, _, _ in winners],
                              into=evolution.folder / "candidates" / "merged")
+        evolution.spend(merge.merger.get("usage"), "the merge")
         evolution.log.info(f"merged {', '.join(merge.candidates)}: " + (merge.summary.splitlines() or [""])[0])
         if _quotes(evolution, suite, merge.agent) is None:
             decided.append(judged("merged", merge.agent))
@@ -333,7 +365,50 @@ def verify(evolution: Evolution, suite: Suite, proposals: list, incumbent: dict,
         evolution.nothing(f"not better on {_subject(suite)}: {decided[0][1].reason}")
         return {"proposal": None}
     best = max(winners, key=lambda found: score(found[2], weights))[0]
+    if not _gains_on_fresh(evolution, suite, best):
+        return {"proposal": None}
     return {"proposal": best.reload()}
+
+
+def _gains_on_fresh(evolution: Evolution, suite: Suite, best: AgentConfig) -> bool:
+    """Whether the change that won on dev also scores above the release on cases no round has used. Winning on dev is
+    partly luck, and more so the more changes are tried there. Only the best change is tried: trying the next one when
+    it fails would be looking for luck again."""
+    import json
+
+    count = _fresh_count(evolution, suite)
+    if not count:
+        return True
+    content = (best.revision or "unknown").rsplit("@", 1)[-1]
+    drawn = evolution.folder / f"fresh-{content}.json"  # Kept, so a stopped round carries on with the same cases.
+    ids = json.loads(drawn.read_text()) if drawn.is_file() else None
+    fresh = suite.fresh(count, agent=evolution.release, seed=content, ids=ids)
+    drawn.write_text(json.dumps([str(case.id) for case in fresh.evals]))
+    subject = suite.subject("fresh")
+    estimate = _estimate(evolution, suite, fresh, 2)
+    evolution.log.info(f"{subject}: {count} case(s) no round has used, for the change and the release: {estimate}")
+    evolution.spending.affords(estimate, "confirming the change")
+    runs = _verifier().verify(
+        best, fresh, baseline=evolution.release, runs=suite.runs("dev"), parallel=PARALLEL, retries=RETRIES,
+        into=evolution.project / ".honed" / "cache" / "benchmarks" / subject / f"{evolution.round}-{content}",
+        resume=True, max_runs=MAX_RUNS, suite=suite.fresh_labels(fresh), progress=_progress(evolution))
+    ours, theirs = runs.configurations
+    weights = suite.manifest.score.model_copy(update={"min_delta": 0.0001, "significance": None})  # Any gain.
+    decision = decide(runs.summary(ours), runs.summary(theirs), weights,
+                      cases=(runs.per_eval(ours), runs.per_eval(theirs)),
+                      no_result=(runs.no_result[ours], runs.no_result[theirs]))
+    evolution.log.info(f"{subject}: score {decision.candidate:.4f} against {decision.incumbent:.4f}: {decision.paired}")
+    (evolution.folder / "confirmation.json").write_text(json.dumps(decision.to_dict(), indent=2) + "\n")
+    if decision.promote:
+        evolution.confirm(f"{decision.margin:+.4f} on {count} case(s) no round had used")
+        return True
+    if any(runs.no_result.values()):
+        evolution.nothing(f"better on {_subject(suite)}, but not confirmed: {decision.reason}")
+        return False
+    reason = f"better on {_subject(suite)}, but not on {count} case(s) no round had used ({decision.margin:+.4f})"
+    evolution.reject(best, reason, score=(decision.candidate, decision.incumbent))
+    evolution.nothing(reason)
+    return False
 
 
 baseline - "stop" >> stop

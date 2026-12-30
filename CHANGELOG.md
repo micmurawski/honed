@@ -7,6 +7,11 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- A scored loop: `honed evolve loop --recipe … --budget USD` (or `--budget-tokens`) runs rounds of the benchmark recipe
+  and releases each winner before the next. A winner must also gain on cases drawn from outside every split, new ones
+  for each decision. The loop stops at its cap, after 3 rounds in a row that release nothing, or at `--rounds`. It never
+  pushes and never runs the test split. A recipe can confirm winners in a round of its own too (`CONFIRM`). A copy of
+  the benchmark recipe made before this version has to be copied again to be used in a loop.
 - Refused changes are remembered: the workspace's `rejections.jsonl` records what a benchmark round refused, with its
   verdict and scores, and what a person discarded, with the reason (`honed evolve discard -m WHY`). Every curator's
   prompt shows the newest 20, marked as rejected. A recipe records its own with `Evolution.reject`; a copy of the
@@ -130,6 +135,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A benchmark round that stopped after its curation, and was run again, proposed nothing ("no reflection succeeded").
+  It now carries on with what was curated.
 - The leak scan (`honed.benchmark.leaks`) reads hooks, MCP servers, rules, workflows, commands and extensions too. It
   read only context and skills, so a hook could quote a test case unseen.
 - A run without token counts, such as one stopped by its time limit, no longer counts as 0 tokens in a verification's
