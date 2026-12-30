@@ -13,7 +13,7 @@ quoted argument, or as several words that are joined with spaces. Quote it when 
 such as `( ) * | " $`.
 
 `hnd s q --help` prints a summary with examples. `hnd s q --fields`
-lists every field and modifier.
+lists every field and modifier. If you know Sourcegraph, start with [what differs](#differences-from-sourcegraph).
 
 ## Terms and operators
 
@@ -29,6 +29,13 @@ lists every field and modifier.
 | `( … )` | groups terms. A parenthesis that does not pair up is text: `foo(` and `bar)` are searched as written |
 
 To search for `and`, `or` or `not` themselves, quote them: `'"and"'`.
+
+Quote a value that contains spaces, with `"` or `'`: `user:"fix the build"`. Inside quotes, write the quote itself and a
+backslash as `\"` and `\\`. There are no wildcards: `graph*` searches for the star. Use `/graph\w*/`, or
+`field.startswith:`.
+
+**A word with an unknown field is text**, as in Sourcegraph, so that URLs and `localhost:8000` can be searched. A
+mistyped field is therefore not an error: `sessin:abc` searches conversations for `sessin:abc`.
 
 ## Pattern types
 
@@ -59,7 +66,10 @@ Write a filter as `field:value`. Add an operator, `field.OPERATOR:value`, to cho
 | `startswith` | a literal prefix, ignoring leading whitespace |
 | `matches` | always a regular expression |
 
-Text filters ignore case unless the query has `case:yes`.
+Text filters ignore case unless the query has `case:yes`. Attribute filters such as `tool:` always ignore it.
+
+A text filter also takes a regular expression, `shell:/^git (diff|log)/`. An attribute filter needs `matches` for one:
+`tool.matches:^mcp__`.
 
 ### Event fields
 
@@ -72,13 +82,16 @@ Text filters ignore case unless the query has `case:yes`.
 | `call` | tool call arguments (JSON) |
 | `result` | tool result output |
 | `shell` | the shell command itself, not its JSON, also inside `bash -lc` and Codex `exec` scripts |
-| `file` | file tool calls (read, write, edit) |
-| `kind` | `message`, `tool_call`, `tool_result`, `thinking`, … |
+| `file` | file tool calls (read, write, edit): all their arguments, so the path and also the text written |
+| `kind` | `message`, `tool_call`, `tool_result`, `thinking`, `metadata`, `compaction`, `unknown`. `type:` is the same field |
 | `role` | `user`, `assistant`, `tool`, `system`, `developer` |
 | `tool` | the tool name as the harness records it |
-| `action` | the normalized action: `action:shell` is the same as `shell.*` |
+| `action` | the action, named alike for all harnesses: `shell.exec`, `file.read`, `file.write`, `file.patch` (an edit), `search.text`, `search.web`, `agent.spawn`, `agent.wait`, `agent.message`, `agent.cancel`, or `custom` for any other tool. The first part alone stands for the group: `action:file` |
 | `status` | `success` or `failure`. A tool call takes the status of its result |
 | `tag` | event tags: `tag:reflection` marks the turns of an in-session reflection |
+
+`tool`, `action` and `status` hold for a call and for its result, so `tool:Bash status:failure` returns both events of
+each failed call. Add `kind:tool_call` for one result per call. `shell`, `call` and `file` match only calls.
 
 ### Session and thread fields
 
@@ -89,9 +102,9 @@ Text filters ignore case unless the query has `case:yes`.
 | `session` | a session ID, native ID or ID prefix |
 | `title` | not recorded in the index yet: a query with it is an error |
 | `cwd` | the working folder and its subfolders; `~` expands to your home folder |
-| `after`, `before` | when the session started: an ISO date (`2026-10-01`) or a time ago (`12h`, `3d`, `2w`) |
+| `after`, `before` | when the session started: an ISO date or time (`2026-10-01`, in UTC unless it names a zone) or a time ago (`12h`, `3d`, `2w`) |
 | `reflected` | `yes` or `no`: whether the session has a reflection |
-| `thread` | a thread (run) ID or ID prefix |
+| `thread` | a thread (run) ID or ID prefix. `run:` is the same field |
 | `at` | `root` for the main agent, `child` for a delegated subagent. With `select:session`, `child` finds sessions that were themselves delegated, as Codex records subagents |
 | `family` | a thread family: its root and every thread delegated below it, across sessions. Give any session ID, native ID or run ID (or a prefix) in it |
 
@@ -144,11 +157,21 @@ Modifiers configure the whole query and may appear anywhere at its top level.
 
 The default output is one line per result. `--json` prints one object, `{"results": [{"type": …, "data": {…}}]}`.
 Event results also carry `match_ranges`, the spans of their text that the query's patterns matched. Use
-`--limit` and `--offset` to page through results.
+`--limit` (at most 1,000) and `--offset` to page through results.
+
+Sessions and threads come newest first, by when the session started. So do events, in the order they were recorded within
+a session, except that `patterntype:lexical` puts the best matches first. Reflections come newest first.
+
+**The output does not say when there are more results.** If you get exactly as many as the limit (50 by default),
+raise it or read the next page.
+
+Notes go to standard error, so `--json` output stays valid:
+
+- When nothing matches, the command names each filter whose value is nowhere in the index, with the values that are:
+  `status:failed is nowhere in the index; it has success, failure`.
+- With `select:thread` or `select:session`, it warns when `status:` and a call's filter may hold for different events.
 
 `--json` output can be piped into `hnd s g` to [graph what a query selected](../guides/sessions.md#graphs-of-what-a-query-selected).
-`hnd s g q` queries graph artifacts with the same syntax and adds graph fields; see
-[Querying graph artifacts](../guides/sessions.md#querying-graph-artifacts).
 
 ## Examples
 
@@ -203,4 +226,66 @@ with Sessions("sessions.sqlite") as sessions:
         print(match.event.run_id, match.session.native_id)
 ```
 
+From Python there is no default limit: `query` returns every match unless the query has `count:` or you pass `limit=`.
+`sessions.count(text)` gives the number of matches without loading them, and ignores `count:`. A result has `session`,
+and `event`, `thread` or `reflection` by what was selected; `history` loads its whole session.
+
 A query that cannot be parsed raises `QuerySyntaxError`. Its message marks the position of the problem.
+
+## Differences from Sourcegraph
+
+The language follows [Sourcegraph's](https://sourcegraph.com/docs/code-search/queries). These parts work the same:
+`field:value`, `-field:value`, `AND`, `OR`, quotes, `/regex/`, and `patterntype:keyword`. These do not:
+
+| | Sourcegraph | Here |
+| --- | --- | --- |
+| What is searched | files, commits and repositories | events, threads, sessions and reflections. `repo:`, `rev:`, `lang:` and `context:` are searched for as text |
+| `select:` | converts results after matching | sets the unit that has to match; see [What `select` changes](#what-select-changes) |
+| `NOT ( … )` | an error | negates the whole group |
+| `patterntype:regexp` | words must follow each other on one line | words may stand anywhere in the event, in any order |
+| `patterntype:structural` | off by default | not available. `lexical` is ours |
+| `file:` | a regular expression on the path | text in a file call's arguments |
+| `type:` | `diff`, `commit`, … | the same as `kind:` |
+| `after:`, `before:` | commit dates | when the session started |
+| `count:` | 10,000 by default, or `count:all` | 50 by default on the command line. `count:all` is an error |
+| `timeout:` | 20 seconds by default | searched for as text; a query has no time limit |
+| Predicates, `repo:has.file(…)` | available | not available: filters cannot yet be tied to one event of a thread |
+| `field.operator:value` | not available | `contains`, `is`, `startswith`, `matches` |
+
+## Graph queries
+
+`hnd s g q DIR… 'QUERY'` searches [graph artifacts](../guides/sessions.md#querying-graph-artifacts) with the same
+`AND`, `OR`, `NOT`, `-field:` and quotes, but with its own fields. The guide explains how to make an artifact and what
+nodes, walks and annotations are. `hnd s g q --fields` prints this list.
+
+Two things differ from session queries. A leading `-` also negates a bare word: `-DEBUG`. And a regular expression needs
+a field: `label:/^TEST/` works, a bare `/^TEST/` is searched for as written.
+
+| Field | Matches |
+| --- | --- |
+| `graph` | the graph's kind: `aeg`, `weighted`, `workgraph`, `decision-trace` |
+| `artifact` | the artifact folder's name |
+| `label`, `kind`, `text` | a node's label, kind or text. Bare words (`content`) match its label or text |
+| `reaches` | `reaches:"A ~> B"`: a node matching A leads to one matching B |
+| `edge` | `edge:"A -> B"`: an edge between two nodes |
+| `relation` | an edge's label |
+| `path` | `path:"A -> B ->> C"`: states in order, `->` next and `->>` later. Also `*`, <code>A&#124;B</code>, `!A`, `PREFIX*`, `^`, `$` |
+| `loop` | `loop:"A B"`: a repeated cycle, at least twice or as often as `iterations>=N` says |
+| `outcome` | how a walk ended: `completed`, `abandoned`, `user_aborted`, `error`, `branch_abandoned`; `failed` is any but `completed` |
+| `case` | a walk's ID or ID prefix. Write it `case.startswith:ID`: a plain `case:` is always the modifier, so `case:ID` is ignored without an error |
+| `session`, `thread`, `harness`, `cwd`, `after`, `before` | as in session queries, for the walk's session |
+| `title` | the walk's session title; empty, as titles are not recorded yet |
+| `finding`, `critical`, `signal` | a failure mode, a critical step's category, or a WorkGraph signal |
+| `source`, `confidence` | who found a finding (`rules`, `judge`), and how sure it is (`high`, `medium`, `low`) |
+| `event` | an event ID or ID prefix |
+
+Numbers are compared with `>`, `>=`, `<`, `<=`, `=` and `!=`, without a colon: `count>20`, `edge.probability<0.1`,
+`walk.steps>=40`. Session queries have no number comparisons.
+
+| Modifier | Values |
+| --- | --- |
+| `select` | `node` (default), `graph`, `edge`, `walk`, `occurrence`, `annotation`, `session`, `thread`, `event` |
+| `count` | the maximum number of results, 50 by default |
+| `case` | `no` (default), `yes` |
+
+A kind in front of a field looks only in graphs of that kind: `aeg.finding:premature_done`.
