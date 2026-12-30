@@ -13,6 +13,7 @@
      "format": "lab",
      "split": "split.json",
      "runs": {"dev": 3, "test": 1},
+     "setup": {"model": "claude-sonnet-5-6", "judge": "claude-sonnet-5-6", "image": "honed-legal"},
      "score": {"pooled": 1.0, "all_pass": 0.0, "tokens_per_million": 0.005, "min_delta": 0.01}}
 """
 
@@ -33,6 +34,7 @@ from honed.verification.evals import Evals, Provenance, sha256
 from . import formats
 from .guard import Leak, held_out_runs, leaks
 from .score import Weights
+from .setup import RunSetup
 from .source import Source, fetch
 from .split import Split
 
@@ -52,6 +54,7 @@ class Manifest(BaseModel):
     format: str
     split: str = "split.json"
     runs: dict[str, int] = Field(default_factory=lambda: {"dev": 3, "test": 1})
+    setup: RunSetup = Field(default_factory=RunSetup)  # How the cases are run and graded, in every split.
     score: Weights = Field(default_factory=Weights)
 
 

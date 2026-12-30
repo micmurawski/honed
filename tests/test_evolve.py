@@ -12,7 +12,8 @@ import pytest
 
 from honed import evolve
 from honed.curation import Curator
-from honed.evolve.round import load_recipe, recipe_scales, record_uses
+from honed.evolve.round import recipe_scales, record_uses
+from honed.evolve.strategy import load_recipe
 from honed.reflection import Reflector
 from honed.resources import AgentConfig, CategoricalScale, ResourceTarget, install
 from honed.resources.journal import Journal

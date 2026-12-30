@@ -142,7 +142,7 @@ def which_harness(root: Path, harness: str | None) -> Harness:
 
 def _recipe(root: Path, harness: Harness) -> tuple[Prompt, ReflectionSchema]:
     """The recipe's reflect prompt, and its schema (the default one unless the recipe declares its own)."""
-    from .round import load_recipe
+    from .strategy import load_recipe
 
     folder = recipe_folder(root, harness)
     prompt = Prompt.load(folder / "prompts" / "reflect.md")

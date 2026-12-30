@@ -1175,6 +1175,19 @@ change is released only when the recipe says so, are honed's own.
 Which runs are reflected on, and which reflections are curated from, are the
 recipe's to choose too (`choose_runs`, `choose_reflections`).
 
+A recipe is a whole script, or one that names its **base**
+(`BASE = "benchmark"`, or another script's path) and defines only what differs.
+It runs inside its base; a public name the base lacks, and a step of its graph,
+are refused.
+
+A benchmark's **setup** (`benchmark.json`) is what two scores must share to be
+compared: the harness, both models, the way of grading, the image and the time
+limit. Dev and held-out runs both read it. Runs are kept, and reused, under the
+hash of the configuration's content and of the setup record with the grader.
+
+Each call that runs a round adds a line to `.honed/cache/rounds.jsonl`: the
+hashes of the recipe's files, honed's version, the outcome and what was spent.
+
 The `lab` format uses LAB's own text: a task's prompt is the system prompt of
 LAB's harness (`lab_core/harness/system_prompt.md` in the source), word for
 word, then the task's instructions. The text is not part of the configuration.
@@ -1191,6 +1204,8 @@ documents there.
 | Score | `benchmark.score(summary, weights)`; `benchmark.decide(candidate, incumbent, weights)` → `Decision` |
 | A round | `honed/evolve/recipes/benchmark.py`, run with `honed evolve --recipe` |
 | Fresh cases | `suite.fresh(count, agent=…, seed=…)`; `suite.fresh_labels(evals)` records them as used; `suite.unused(agent)` |
+| A recipe with a base | `honed.evolve.strategy.load_recipe(path)` |
+| Setup of a benchmark | `suite.manifest.setup` → `RunSetup` (`verifier()`, `sandbox()`); `benchmark.prepare(agent, evals, verifier, runs=…)` → `Prepared` (`name` of the runs folder, `setup`) |
 | A loop | `evolve.loop(project, recipe=…, rounds=…, budget=… or budget_tokens=…, patience=3)` → `Looped`; the recipe's `loop(rounds)` is given `evolve.Rounds` (iterate; `release()`, `refuse(reason)`), else `evolve.default_loop`; a recipe calls `evolution.spend(usage, what)` and `evolution.confirm(why)` |
 
 ### Experiment
@@ -1270,9 +1285,12 @@ import into the experiment's index, and, when its group is complete, the group's
 released.
 
 An experiment's own script can choose what a group's evolution curates from: `choose_episodes(episodes, group)` returns
-some of the episodes finished so far, or none to wait for a later group, and `choose_reflections(reflections)` picks
-among their reflections. Only those on the installed version can be curated from. The experiment keeps a copy of the
-script and refuses another one, and each evolution's step records the episodes chosen.
+some of the episodes finished so far, or none to wait for a later group, and
+`choose_reflections(evolution, reflections)` picks among their reflections, as
+in a recipe. The other functions of a recipe are not used, and learning names
+them. Only those on the installed version can be curated from. The experiment
+keeps a copy of the script and refuses another one, and each evolution's step
+records the episodes chosen.
 
 An episode records its task, the version it used, how its session ended, its reflections with their triggers, and the
 version made, or why there is none: no reflection, the curator's reason, what a change that was thrown away quotes, or

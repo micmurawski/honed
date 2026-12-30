@@ -7,12 +7,20 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- A strategy can be a short script: `BASE = "benchmark"` and only what differs from honed's recipe. A misspelled name,
+  or one that would change nothing, is refused. `prompts/curate.md` beside it is read, as `prompts/reflect.md` was.
+- A benchmark's `setup` in `benchmark.json`: the harness, the model under test, the judge, the way of grading, the image
+  and the time limit. Rounds and `honed benchmark test` both read it, so the test command needs no options. Runs are
+  reused only for the same setup. **A `benchmark.json` must now name `model` and `judge`**, and the recipe's `HARNESS`,
+  `MODEL`, `JUDGE` and `TASK_TIMEOUT` are gone, as is `HONED_JUDGE_MODEL` for benchmarks.
+- `.honed/cache/rounds.jsonl` records, for each call that runs a round, the recipe's hashes, honed's version, the
+  outcome and the spending. A loop says so when a round used a model without reporting it.
 - The strategy is the operator's. A recipe can define `loop(rounds)`: what `honed evolve loop` releases, refuses, and when
   it stops; the benchmark recipe comes with the default one written out. `choose_runs` (benchmark recipe),
   `choose_sessions` (default recipe) and `choose_reflections` (both) decide what is reflected on and curated from, and
-  an experiment takes a script with `choose_episodes` and `choose_reflections` (`learn.sh --recipe`). honed keeps the
-  spending cap, the usage limits and never pushing. The default recipe now reports what it spends to a loop. An
-  installed or copied recipe gets the functions when it is installed or copied again.
+  an experiment takes a script with `choose_episodes` and `choose_reflections` (`learn.sh --recipe`), or a recipe. honed
+  keeps the spending cap, the usage limits and never pushing. The default recipe now reports what it spends to a loop.
+  An installed or copied recipe gets the functions when it is installed or copied again.
 - A scored loop: `honed evolve loop --recipe … --budget USD` (or `--budget-tokens`) runs rounds of the benchmark recipe
   and releases each winner before the next. A winner must also gain on cases drawn from outside every split, new ones
   for each decision. The loop stops at its cap, after 3 rounds in a row that release nothing, or at `--rounds`. It never
@@ -141,6 +149,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A benchmark round whose sandbox cannot work (no credentials file, no image) says so before any run, instead of "no run
+  was chosen to reflect on"; runs that all fail give their error.
 - A benchmark round that stopped after its curation, and was run again, proposed nothing ("no reflection succeeded").
   It now carries on with what was curated.
 - The leak scan (`honed.benchmark.leaks`) reads hooks, MCP servers, rules, workflows, commands and extensions too. It

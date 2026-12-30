@@ -18,12 +18,10 @@ from __future__ import annotations
 
 import asyncio
 import fcntl
-import importlib.util
 import json
 import logging
 import re
 import shutil
-import sys
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -59,10 +57,12 @@ from honed.sessions.uses import EVOLVE_COMMAND, USE_HARNESSES, UseFinder, find_u
 
 from .defaults import SCHEMA
 from .estimate import Estimate, estimate
-from .setup import CACHE, WORKSPACE, project_harness, project_root, recipe_folder, remote_of
+from .setup import CACHE, WORKSPACE, honed_version, project_harness, project_root, recipe_folder, remote_of
 from .spending import BudgetSpent, Spending
+from .strategy import load_recipe, sources
 
 SESSION_LIMIT = 20
+ROUNDS = "rounds.jsonl"  # In the project's cache: a line per call of ``run``.
 
 
 class Batch(list[Session]):
@@ -86,6 +86,7 @@ class Evolution:
         self._reflections_registered = False
         self.reason: str | None = None
         self.rejections: list[dict[str, Any]] = []  # By ``reject``; ``run`` records them when the round ends.
+        self.reflected = 0  # Reflections made (``record``): each one used a model.
         self.found = 0  # How many sessions the last ``sessions`` call found.
         self.progress = progress or folder / "progress.html"  # The live page ``track`` writes.
         self.log_file = folder / "round.log"
@@ -163,6 +164,7 @@ class Evolution:
     def record(self, candidate: AgentConfig, reflection: Reflection) -> None:
         """Record a new reflection in ``candidate``, and keep it in the session index beside the session it judged,
         so later rounds (a resumed or discarded one's next included) and queries find it."""
+        self.reflected += 1
         self._sessions.add_reflection(reflection)
         candidate.add_reflection(reflection)
 
@@ -255,13 +257,14 @@ class Proposal:
     progress: str | None = None  # The round's flow, as it ran.
     estimate: Estimate | None = None  # What the recipe expected the round to cost, if it asked.
     confirmed: bool = False  # It also gained on cases no round has used (``Evolution.confirm``).
+    uncounted: bool = False  # The round used a model and reported nothing spent (``Evolution.spend``): no cap holds.
 
     def to_dict(self) -> dict[str, Any]:
         return {"version": self.version, "base": self.base, "reason": self.reason,
                 "changes": [change.__dict__ for change in self.changes], "diff": self.diff, "report": self.report,
                 "drift": list(self.drift), "conflicts": list(self.conflicts), "sessions": self.sessions,
                 "progress": self.progress, "estimate": self.estimate.to_dict() if self.estimate else None,
-                "confirmed": self.confirmed}
+                "confirmed": self.confirmed, "uncounted": self.uncounted}
 
 
 @dataclass(frozen=True)
@@ -359,30 +362,6 @@ def _installed_at(workspace: Path, release: AgentConfig) -> datetime | None:
 def releases(project: str | Path = ".") -> list[tuple[datetime, str]]:
     """Every release of the project's evolved configuration with when it was released, oldest first."""
     return workspace_releases(_place(project).workspace)
-
-
-def load_recipe(path: Path) -> ModuleType:
-    """The recipe at ``path`` (``evolve.py``), imported; it reads its prompts from next to itself."""
-    module = load_script(path)
-    if not callable(getattr(module, "propose", None)):
-        raise TypeError(f"the recipe {path} must define propose(evolution)")
-    return module
-
-
-def load_script(path: Path) -> ModuleType:
-    """The Python file at ``path``, imported anew."""
-    name = f"honed_recipe_{abs(hash(str(path.resolve())))}"
-    spec = importlib.util.spec_from_file_location(name, path)
-    if spec is None or spec.loader is None or not path.is_file():
-        raise ValueError(f"no recipe at {path}; reinstall the evolve skill")
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[name] = module
-    writes, sys.dont_write_bytecode = sys.dont_write_bytecode, True  # No __pycache__ in the installed skill.
-    try:
-        spec.loader.exec_module(module)
-    finally:
-        sys.dont_write_bytecode = writes
-    return module
 
 
 def recipe_scales(module: ModuleType) -> list[RatingScale]:
@@ -531,26 +510,40 @@ def run(project: str | Path = ".", *, recipe: str | Path | Recipe | ModuleType |
                 evolution.log.info(f"hand edit committed first: {entry.kind} {entry.target}")
             if recorded:
                 evolution.log.info(recorded)
+            before = (evolution.spending.tokens, evolution.spending.cost)
+            stopped: str | None = "interrupted"
             try:
                 result = module.propose(evolution)
+                stopped = None
             except BudgetSpent as stop:
+                stopped = str(stop)
                 evolution.log.warning(f"stopped: {stop}")
                 raise
-            except Exception:
+            except Exception as error:
+                stopped = f"{type(error).__name__}: {error}"
                 evolution.log.exception("the round failed")
                 raise
             finally:
                 evolution.close()
+                spent = (evolution.spending.tokens - before[0], evolution.spending.cost - before[1])
+                made = {"at": datetime.now(UTC).isoformat(timespec="seconds"), "round": round_id,
+                        "release": release.version, "recipe": sources(module), "honed": honed_version(),
+                        "loop": unattended, "spent": {"tokens": spent[0], "cost": round(spent[1], 6)}}
+                if stopped is not None and not estimate_only:
+                    _keep_round(cache, {**made, "stopped": stopped})
                 if evolution.progress.is_file():
                     shutil.copy(evolution.progress, folder / "progress.html")
             found, estimated = evolution.found, evolution.estimated
         drifted = tuple(f"{entry.kind} {entry.target}" for entry in drift.entries)
+        uncounted = spent == (0, 0.0) and bool(evolution.reflected)
         if result is None or result.revision == release.revision:
+            if not estimate_only:
+                _keep_round(cache, {**made, "proposed": None, "reason": evolution.reason})
             _finish_round(workspace, folder, state_file)
             record_rejections(workspace, evolution.rejections)
             return Proposal(None, release.version, evolution.reason or "the recipe proposed no change",
                             drift=drifted, conflicts=drift.conflicts, sessions=found,
-                            progress=str(folder / "progress.html"), estimate=estimated)
+                            progress=str(folder / "progress.html"), estimate=estimated, uncounted=uncounted)
 
         root_of_result = result.workspace
         assert root_of_result is not None
@@ -559,6 +552,7 @@ def run(project: str | Path = ".", *, recipe: str | Path | Recipe | ModuleType |
         record_rejections(root_of_result, evolution.rejections)
         head = _git(root_of_result, "rev-parse", "HEAD").decode().strip()
         version = bump_version(release.version, "patch")
+        _keep_round(cache, {**made, "proposed": version, "confirmed": evolution.confirmed})
         _git(workspace, "branch", "-f", branch_name(workspace, "proposal", version), head)
         _finish_round(workspace, folder, state_file)
         _git(workspace, "checkout", "-q", branch_name(workspace, "proposal", version))
@@ -568,7 +562,15 @@ def run(project: str | Path = ".", *, recipe: str | Path | Recipe | ModuleType |
         diff = release.diff(proposed)
         (folder / "diff.patch").write_text(diff, encoding="utf-8")
         return Proposal(version, release.version, None, _changes(workspace, base, head), diff, str(report),
-                        drifted, drift.conflicts, found, str(folder / "progress.html"), estimated, evolution.confirmed)
+                        drifted, drift.conflicts, found, str(folder / "progress.html"), estimated, evolution.confirmed,
+                        uncounted)
+
+
+def _keep_round(cache: Path, record: dict[str, Any]) -> None:
+    """Add a line to ``rounds.jsonl``: which recipe a call of ``run`` ran (its files' hashes) with which honed, what
+    came of it and what that call spent. A round that stopped and was carried on has a line for each call."""
+    with (cache / ROUNDS).open("a", encoding="utf-8") as stream:
+        stream.write(json.dumps(record, ensure_ascii=False) + "\n")
 
 
 def _finish_round(workspace: Path, folder: Path, state_file: Path) -> None:

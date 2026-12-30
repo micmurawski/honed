@@ -9,6 +9,7 @@ from .budget import RoundEstimate, estimate_round, history, judged_criteria
 from .formats import FORMATS, lab_task
 from .guard import Leak, held_out_runs, leaks
 from .score import Decision, Weights, decide, score
+from .setup import Prepared, RunSetup, cache_folder, prepare
 from .source import Source, SourceError, cache_root, fetch
 from .split import Split, build, proportions, quartiles
 from .stats import Paired, paired, sign_test
@@ -22,13 +23,16 @@ __all__ = [
     "Leak",
     "Manifest",
     "Paired",
+    "Prepared",
     "RoundEstimate",
+    "RunSetup",
     "Source",
     "SourceError",
     "Split",
     "Suite",
     "Weights",
     "build",
+    "cache_folder",
     "cache_root",
     "decide",
     "estimate_round",
@@ -39,6 +43,7 @@ __all__ = [
     "lab_task",
     "leaks",
     "paired",
+    "prepare",
     "proportions",
     "quartiles",
     "score",

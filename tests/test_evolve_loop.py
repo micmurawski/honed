@@ -20,9 +20,9 @@ from honed.evolve import BudgetSpent, Spending
 from honed.reflection import ReflectionError, Reflector, TaskRun, Usage
 from honed.resources import AgentConfig
 from honed.resources.rejections import read_rejections
-from honed.verification import Verifier
+from honed.verification import Verifier, compare_setups
 
-from .test_benchmark import RECIPE, PassingGrader, Worker, bench_folder, git, write_tasks
+from .test_benchmark import RECIPE, Box, PassingGrader, Worker, bench_folder, git, write_tasks
 from .test_curation import ScriptedCurator, edit
 from .test_evolve import make_project, scripted_recipe
 from .test_reflection import Scripted
@@ -81,8 +81,16 @@ def bench(agent, tmp_path, monkeypatch):
         def __init__(self):
             self.project, self.recipe, self.folder, self.made, self.prompts = project, recipe, folder, [], []
             self.workspace = project / ".honed" / "workspace"
+            self.asked = []  # The runtime and grader of each verifier made.
 
-        def script(self, change=("max 3", "max 2"), elsewhere="max 2", usage=None, agent=None):
+        def setup(self, **changed):
+            """Change the benchmark's setup; None leaves a setting out."""
+            path = folder / "benchmark.json"
+            data = json.loads(path.read_text())
+            data["setup"] = {k: v for k, v in {**data["setup"], **changed}.items() if v is not None}
+            path.write_text(json.dumps(data))
+
+        def script(self, change=("max 3", "max 2"), elsewhere="max 2", usage=None, agent=None, real_sandbox=False):
             def work(root, tool):
                 edit(root, *change)
                 assert not tool("commit_change", message="Two tries are enough")["error"]
@@ -95,8 +103,16 @@ def bench(agent, tmp_path, monkeypatch):
 
             monkeypatch.setattr(honed.reflection, "Reflector", Reviewer)
             monkeypatch.setattr(honed.curation, "Curator", curator)
-            monkeypatch.setattr(honed.verification, "Verifier", lambda *a, **k: Verifier(
-                runtime=agent or Agent(self.made, elsewhere, usage), grader=PassingGrader()))
+
+            def verifier(*, runtime, grader):  # Scripted, with the models the benchmark's setup asked for.
+                self.asked.append((runtime, grader))
+                scripted = agent or Agent(self.made, elsewhere, usage)
+                scripted.model, scripted.timeout = runtime.model, runtime.timeout
+                if real_sandbox:
+                    scripted.sandbox = runtime.sandbox
+                return Verifier(runtime=scripted, grader=PassingGrader(model=grader.runtime.model))
+
+            monkeypatch.setattr(honed.verification, "Verifier", verifier)
 
         def loop(self, **options):
             said = []
@@ -264,18 +280,138 @@ def test_the_recipe_chooses_the_runs_reflected_on_and_the_reflections_curated_fr
     assert len(bench.prompts) == curated
 
 
-def test_the_guides_examples_run(bench):
-    """The two functions docs/guides/benchmarks.md shows, put in the recipe as a reader would."""
+def based(bench, text):
+    """The bench's recipe as a script that builds on honed's."""
+    bench.recipe.write_text(f'BASE = "benchmark"\n{text}')
+
+
+def rounds_kept(bench):
+    return [json.loads(line) for line in (bench.project / ".honed/cache/rounds.jsonl").read_text().splitlines()]
+
+
+def test_the_guides_examples_run_as_scripts_of_their_own(bench):
+    """The two functions docs/guides/benchmarks.md shows, each as a whole script: neither imports what it uses."""
     guide = (Path(__file__).parents[1] / "docs/guides/benchmarks.md").read_text()
-    examples = re.findall(r"```python\n(def (?:choose_runs|loop)\(.*?)```", guide, re.DOTALL)
-    assert len(examples) == 2
-    marker = "def _suite("
-    bench.recipe.write_text(bench.recipe.read_text().replace(marker, "\n\n".join(examples) + "\n\n" + marker, 1))
-    bench.script(elsewhere="max 3")
-    looped, _ = bench.loop(rounds=1)
-    assert "but not on 2 case(s)" in looped.rounds[0].reason
+    examples = re.findall(r'```python\n(BASE = "benchmark"\n.*?)```', guide, re.DOTALL)
+    examples = [example for example in examples if "def " in example]  # The first is the BASE line alone.
+    assert len(examples) == 2 and "def choose_runs(" in examples[0] and "def loop(" in examples[1]
+    for example, released in zip(examples, [(), ("1.0.1",)], strict=True):
+        bench.recipe.write_text(example)
+        bench.script(elsewhere="max 2" if released else "max 3")
+        assert bench.loop(rounds=1)[0].released == released
+
+
+def test_a_script_changes_what_its_base_uses(bench):
+    based(bench, "REFLECT_ON = 1\n\n\ndef loop(rounds):\n    global REFLECT_ON\n    next(rounds)\n"
+                 "    REFLECT_ON = 2\n    next(rounds)\n    return 'my loop ran'\n")
+    prompts = bench.recipe.parent / "prompts"
+    prompts.mkdir()
+    (prompts / "curate.md").write_text("---\nname: mine\nversion: 1\n---\nMy own curate prompt.\n")
+    bench.script(change=("ex1", "ex2"))
+    assert bench.loop(rounds=5)[0].stopped == "my loop ran"
+    logs = [path.read_text() for path in sorted((bench.project / ".honed/cache/rounds").glob("*/round.log"))]
+    assert [log.count("to reflect on") for log in logs] == [1, 2]
+    assert "My own curate prompt." in bench.prompts[0]
+
+
+@pytest.mark.parametrize("text, why", [
+    ("def choose_run(evolution, runs): ...", "has no choose_run.*Did you mean choose_runs"),
+    ("MODEL = 'm'", "has no MODEL"), ("def guard(evolution): ...", "a step of its BASE"),
+    ("def _suite(evolution): ...", "a helper of its BASE"), ("BASE = 'nowhere'", "neither 'benchmark' nor a file"),
+    ("BASE = 'evolve.py'", "its own BASE"), ("BASE = 'bench' + 'mark'", "must be a plain string")])
+def test_a_script_that_would_change_nothing_is_refused(bench, text, why):
+    bench.recipe.write_text(text if text.startswith("BASE") else f'BASE = "benchmark"\n{text}\n')
+    with pytest.raises(ValueError, match=why):
+        evolve.run(bench.project, recipe=bench.recipe)
+
+
+def test_a_script_may_build_on_another_script_and_have_helpers_of_its_own(bench):
+    (bench.recipe.parent / "shared.py").write_text('BASE = "benchmark"\nREFLECT_ON = 1\n')
+    bench.recipe.write_text('BASE = "shared.py"\n\n\ndef _all(found):\n    return [item for item in found]\n\n\n'
+                            'def choose_reflections(evolution, reflections):\n    return _all(reflections)\n')
     bench.script()
-    assert bench.loop(rounds=1)[0].released == ("1.0.1",)
+    assert evolve.run(bench.project, recipe=bench.recipe).version == "1.0.1"
+    (kept,) = rounds_kept(bench)
+    assert [source["file"] for source in kept["recipe"]] == ["evolve.py", "shared.py", "benchmark.py"]
+
+
+def test_runs_made_with_another_model_or_judge_are_not_reused(bench):
+    bench.script(change=("ex1", "ex2"))
+    made = []
+    for changed in ({}, {}, {"model": "another"}, {"judge": "another"}, {"timeout": 60}):
+        bench.setup(**changed)
+        evolve.run(bench.project, recipe=bench.recipe)
+        made.append(len(bench.made))
+    assert made == [4, 4, 8, 12, 16]  # The release and the change on dev, again for each setup.
+    assert {record["benchmark"]["setup"]["model"] for record in bench.records()} == {"m", "another"}
+
+
+@pytest.mark.parametrize("missing, why", [({"model": None}, 'name the "model"'), ({"judge": None}, 'name the "judge"')])
+def test_a_round_without_a_named_model_or_judge_starts_no_run(bench, missing, why):
+    bench.setup(**missing)
+    bench.script()
+    with pytest.raises(ValueError, match=why):
+        evolve.run(bench.project, recipe=bench.recipe)
+    assert bench.made == []
+
+
+def test_an_image_that_cannot_be_told_starts_no_run(bench, monkeypatch):
+    monkeypatch.setattr(Box, "image_id", lambda self: "unknown")
+    bench.script()
+    with pytest.raises(ValueError, match="cannot tell the image"):
+        evolve.run(bench.project, recipe=bench.recipe)
+    assert bench.made == []
+
+
+def test_a_missing_credentials_file_is_named_before_any_run(bench, monkeypatch, tmp_path):
+    monkeypatch.setenv("HONED_BENCHMARK_ENV", str(tmp_path / "missing.env"))
+    bench.script(real_sandbox=True)
+    done = CliRunner().invoke(main, ["evolve", "--project", str(bench.project), "--recipe", str(bench.recipe)])
+    assert done.exit_code == 1 and "missing.env does not exist" in done.output and bench.made == []
+
+
+def test_runs_that_all_fail_say_why(bench):
+    class Broken(Agent):
+        def task(self, *args, **kwargs):
+            raise ReflectionError("sandbox", "the disk is full")
+
+    bench.script(agent=Broken([], ""))
+    reason = evolve.run(bench.project, recipe=bench.recipe).reason
+    assert "2 have no result" in reason and "the disk is full" in reason
+
+
+def test_the_held_out_run_is_made_and_graded_like_the_dev_runs(bench):
+    bench.setup(judge="the-judge", timeout=1234)
+    bench.script()
+    evolve.run(bench.project, recipe=bench.recipe)
+    evolve.apply(bench.project, push=False)
+    done = CliRunner().invoke(main, ["benchmark", "test", str(bench.folder), "--project", str(bench.project)])
+    assert done.exit_code == 0, done.output
+    assert {(runtime.model, runtime.timeout, grader.runtime.model) for runtime, grader in bench.asked} == {
+        ("m", 1234, "the-judge")}
+    setups = {record["benchmark"]["split"]: record["benchmark"]["setup"] for record in bench.records()}
+    assert compare_setups(setups["dev"], setups["test"], allow=("configuration", "split", "runs")) == []
+    assert setups["dev"]["grader"] == setups["test"]["grader"]
+
+
+def test_every_call_records_its_recipe_and_what_it_spent(bench):
+    bench.recipe.write_text(bench.recipe.read_text().replace("PARALLEL = 4", "PARALLEL = 1"))
+    bench.script()
+    bench.loop(budget_tokens=1000)
+    bench.loop(rounds=1)
+    first, second = rounds_kept(bench)
+    assert "the budget of 1,000 tokens" in first["stopped"] and second["proposed"] == "1.0.1" and second["confirmed"]
+    assert first["round"] == second["round"] and first["spent"]["tokens"] + second["spent"]["tokens"] == 8000
+    assert first["recipe"] == second["recipe"] and first["recipe"][0]["file"] == "evolve.py"
+
+
+def test_a_loop_says_when_its_cap_cannot_hold(bench):
+    text = bench.recipe.read_text()
+    bench.recipe.write_text(text.replace("evolution.spend(", "_uncounted(")
+                            + "\n\ndef _uncounted(*args, **kwargs):\n    pass\n")  # As a recipe from before the loop.
+    bench.script(change=("ex1", "ex2"))
+    _, said = bench.loop(rounds=1)
+    assert "the cap does not hold" in said[0]
 
 
 def test_a_round_of_its_own_confirms_nothing_unless_the_recipe_says_so(bench):

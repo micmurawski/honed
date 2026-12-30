@@ -9,6 +9,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from honed.curation import BaseCurator, Curator
+from honed.evolve.strategy import defined_names
 from honed.reflection.runtimes import ClaudeRuntime, Runtime
 from honed.sandbox import Docker
 from honed.verification.task import LimitReached
@@ -18,7 +19,10 @@ from .session import EpisodeReflection, import_session, run_session, set_aside
 from .settings import (
     DEFAULTS,
     HARNESS,
+    HOOKS,
+    IGNORED,
     LEARNING_SPLIT,
+    RECIPE,
     Experiment,
     ExperimentError,
     drawn_order,
@@ -174,8 +178,9 @@ def learn(folder: Path, *, example: Path, model: str | None = None, tasks: int |
 
     ``recipe`` is a script that chooses what each group's evolution curates from, with either of two functions:
     ``choose_episodes(episodes, group)`` is given every finished episode and the group's, and returns those whose
-    reflections are used (none: no evolution this time); ``choose_reflections(reflections)`` picks among them. Only
-    reflections on the installed version can be curated from. By default, all of the group's are.
+    reflections are used (none: no evolution this time); ``choose_reflections(evolution, reflections)`` picks among
+    them, as in a recipe. Only reflections on the installed version can be curated from. By default, all
+    of the group's are.
 
     An option left out has its stored value, or at the first start its default (``settings.DEFAULTS``). By default
     Claude Code works on the tasks and curates, with ``model``, in the image ``HONED_BENCHMARK_IMAGE`` with the
@@ -185,6 +190,9 @@ def learn(folder: Path, *, example: Path, model: str | None = None, tasks: int |
              "timeout": timeout, "arm": arm, "recipe": recipe}
     with open_experiment(folder, example=example, runtime=runtime, given=given, create=True) as experiment:
         settings = experiment.settings
+        if settings.recipe is not None and (unused := defined_names(experiment.folder / RECIPE) & set(IGNORED)):
+            echo(f"the recipe's {', '.join(sorted(unused))} are not used: an experiment learns from sessions without a "
+                 f"score, and asks a recipe only for {' and '.join(HOOKS)}")
         curator = curator or Curator(HARNESS, model=settings.model, sandbox=_sandbox())
         order = drawn_order(experiment.suite, LEARNING_SPLIT, settings.seed)[:settings.tasks]
         steps = experiment.steps()

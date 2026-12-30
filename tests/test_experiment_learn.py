@@ -21,6 +21,7 @@ from honed.sandbox import Docker
 from honed.sessions import Sessions
 from honed.verification.task import LimitReached
 
+from .test_benchmark import RECIPE
 from .test_curation import ScriptedCurator
 from .test_experiment_session import Learner
 from .test_experiment_settings import write_lab
@@ -130,7 +131,7 @@ def choose_episodes(episodes, group):
     return [] if len(episodes) == 1 else episodes
 
 
-def choose_reflections(reflections):
+def choose_reflections(evolution, reflections):
     return reflections[:LIMIT]
 """
 
@@ -155,10 +156,26 @@ def _round_logs(folder):
     return [path.read_text() for path in sorted((folder / "project/.honed/cache/rounds").glob("*/round.log"))]
 
 
+@pytest.mark.parametrize("text", [
+    None, 'BASE = "benchmark"\n\n\ndef choose_reflections(evolution, reflections):\n    return reflections[:1]\n'])
+def test_one_recipe_serves_a_round_and_an_experiment(tmp_path, example, text):
+    log, said, recipe = [], [], tmp_path / "evolve.py"
+    recipe.write_text(text or RECIPE.read_text())
+    learned = start(tmp_path / "trial", example(1), Worker(log), adding(log), recipe=recipe, echo=said.append)
+    assert learned.versions == ["1.0.1"]
+    assert (text is None) == any("loop, propose are not used" in line for line in said)  # Named: choose_runs too.
+
+
 def test_an_experiment_keeps_its_script_and_refuses_another(tmp_path, example):
     source, folder, recipe = example(1), tmp_path / "trial", tmp_path / "choose.py"
     recipe.write_text("def chose_episodes(episodes, group):\n    return group\n")
     with pytest.raises(ExperimentError, match="defines neither choose_episodes nor choose_reflections"):
+        start(folder, source, Worker([]), adding([]), recipe=recipe)
+    recipe.write_text("def choose_reflections(reflections):\n    return reflections\n")
+    with pytest.raises(ExperimentError, match=r"called as choose_reflections\(evolution, reflections\)"):
+        start(folder, source, Worker([]), adding([]), recipe=recipe)
+    recipe.write_text('BASE = "other.py"\n')
+    with pytest.raises(ExperimentError, match="another script as its BASE"):
         start(folder, source, Worker([]), adding([]), recipe=recipe)
     assert not folder.exists()
     recipe.write_text(CHOOSES.replace("LIMIT", "9"))

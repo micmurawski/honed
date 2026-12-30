@@ -63,7 +63,7 @@ with a legal benchmark, and what it takes to keep the number honest.
 | Frontier and orphan history | Candidate branches and their `verifications.jsonl` records. The report's Lineage view shows every candidate by its dev score, including those not promoted. |
 | Split pinned to a commit and seed | `benchmark.json` (source and commit) and `split.json` (ids), committed. |
 | `_touched_test()` | The loop is never given test cases (`Suite.evals("test")` refuses). Plus a leakage scan of each change, and a ledger of test runs. |
-| Judge: one call per criterion, cached | `ProceduralGrader` (the recipe's `JUDGE`): the same, after converting the deliverables to text in the sandbox. By default, `AgenticGrader`: an agent per run, all of its criteria in one conversation. |
+| Judge: one call per criterion, cached | `ProceduralGrader` (`"grading": "procedural"` in `benchmark.json`): the same, after converting the deliverables to text in the sandbox. By default, `AgenticGrader`: an agent per run, all of its criteria in one conversation. |
 | Proposer reading orphans, stacking mechanisms | `CANDIDATES` per round, each curated from its share of the reflections; the winners are merged (`MERGER`) and the merge runs too. |
 
 ## Where to keep a benchmark
@@ -89,7 +89,7 @@ What `examples/legal-bench` commits for LAB:
 benchmarks/lab/benchmark.json   harvey-labs pinned at d2c8fbb, lab_core and 24 areas, format "lab", runs, weights
 benchmarks/lab/split.json       the study's 24 dev and 100 test ids (MIT)
 benchmarks/lab/NOTICE.md        both licences
-benchmarks/evolve.py            the benchmark recipe, copied from honed/evolve/recipes/benchmark.py
+benchmarks/evolve.py            the strategy: BASE = "benchmark", and what differs from honed's recipe
 ```
 
 ## What was missing from honed
@@ -128,8 +128,8 @@ benchmarks/evolve.py            the benchmark recipe, copied from honed/evolve/r
 
 - **Cost control for benchmark rounds.** `estimate_round` prices a round from earlier runs (agent and grader usage),
   `honed benchmark estimate` prints it, and the recipe's `BUDGET` / `BUDGET_TOKENS` stop a round before it runs.
-- **A cheaper judge.** `ProceduralGrader` makes one cached call per criterion, as the study did (the recipe's
-  `JUDGE`, `honed benchmark test --judge`). See `docs/guides/roles.md`.
+- **A cheaper judge.** `ProceduralGrader` makes one cached call per criterion, as the study did
+  (`"grading": "procedural"` in `benchmark.json`). See `docs/guides/roles.md`.
 - **Statistics.** `honed.benchmark.paired` compares two configurations case by case: a sign test, and a bootstrap
   interval of the mean gain. `decide(..., cases=)` records it, and the score's `significance` makes it a gate.
 - **Causal replay.** `honed.verification.replay` and `honed benchmark replay` grade kept runs again after a
