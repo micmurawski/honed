@@ -7,6 +7,10 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Refused changes are remembered: the workspace's `rejections.jsonl` records what a benchmark round refused, with its
+  verdict and scores, and what a person discarded, with the reason (`honed evolve discard -m WHY`). Every curator's
+  prompt shows the newest 20, marked as rejected. A recipe records its own with `Evolution.reject`; a copy of the
+  benchmark recipe made before this version records none until it is copied again.
 - Ratings that decay with use. A rating scale can declare, per label, how a rating's weight falls with the sessions
   that used its section since (`Decay(after=…)`, `Decay(half_life=…)` or a function). A rating whose weight reaches 0
   is dropped: a curator sees it neither in its prompt nor in its files, and `RATINGS.md` leaves it out

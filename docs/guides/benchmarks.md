@@ -107,6 +107,9 @@ A round:
    - wins, losses and ties;
    - the mean per-case gain, with a bootstrap interval;
    - the sign test's p-value.
+7. Remembers a refusal. A change that did not score better, or that quotes a case, is recorded with its verdict and
+   scores in the workspace's `rejections.jsonl`, and the next rounds' curators are shown it. A round stopped by runs
+   without a result records nothing: that is no verdict on the change.
 
 With `CANDIDATES = 2` (or more), the round curates several candidates. Each one works from its share of the
 reflections (the i-th takes every N-th), so they differ. Each runs on dev, and the decision is per candidate:

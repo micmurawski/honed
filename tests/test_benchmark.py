@@ -32,6 +32,7 @@ from honed.benchmark.source import FETCHED, cache_root
 from honed.cli import main
 from honed.reflection import Conversation, Runtime, TaskRun, Usage
 from honed.resources import MCP, AgentConfig, AgentResource, Extension, Hook
+from honed.resources.rejections import read_rejections
 from honed.sandbox import Docker
 from honed.sessions.stores import claude_project_folder
 from honed.verification import WITH_SKILL, Benchmark, Run, Verifier, run_task, setup_record
@@ -549,7 +550,7 @@ def test_a_benchmark_round_proposes_only_a_change_that_scores_better(project, tm
     git(project, "add", "-A")
     git(project, "commit", "-q", "-m", "The benchmark")
 
-    workers, reflected = [], []
+    workers, reflected, prompts = [], [], []
     lesson = {"reasoning": "r", "error_identification": "e", "root_cause_analysis": "c", "correct_approach": "a",
               "key_insight": "k", "ratings": [{"ref": "skills/retry/SKILL.md#L17", "usefulness": "harmful"}]}
 
@@ -576,7 +577,9 @@ def test_a_benchmark_round_proposes_only_a_change_that_scores_better(project, tm
                 edit(root, "ex1", "Always flag the tax escrow clause numbered 11 as a risk to the buyer.")
             assert not tool("commit_change", message="One change")["error"]
             tool("finish", summary="Changed one thing.")
-        return Curator(runtime=ScriptedCurator(script))
+        runtime = ScriptedCurator(script)
+        runtime.sent = prompts
+        return Curator(runtime=runtime)
 
     monkeypatch.setattr(honed.verification, "Verifier", verifier)
     monkeypatch.setattr(honed.reflection, "Reflector", ScriptedReflector)
@@ -601,6 +604,10 @@ def test_a_benchmark_round_proposes_only_a_change_that_scores_better(project, tm
         assert records[0]["sandbox"] == "docker:honed-legal"
         return
     assert proposal.version is None
+    (refused,) = read_rejections(project / ".honed/workspace")
+    assert [made["reason"] for made in refused["changes"]] == ["One change"] and refused["reason"] in proposal.reason
+    assert ("score" in refused) == (change == "the same")
+    assert "tax/review-tax-matter-1" not in json.dumps(refused)  # Names no case.
     if change == "quoting dev":
         assert "the change quotes the dev split" in proposal.reason
         assert len(list(cache.iterdir())) == 1  # The candidate never ran.
@@ -609,6 +616,8 @@ def test_a_benchmark_round_proposes_only_a_change_that_scores_better(project, tm
     calls = sum(worker.calls for worker in workers)
     again = evolve.run(project, recipe=recipe)  # The next round: same release, and the same change again.
     assert again.version is None and sum(worker.calls for worker in workers) == calls  # Every run reused.
+    assert "Changes rejected before" not in prompts[0]  # The next round's curator is told of the change and its result.
+    assert "One change" in prompts[1] and "not better on lab-dev" in prompts[1] and "the release's 0." in prompts[1]
     assert "reusing the runs" in (Path(again.progress).parent / "round.log").read_text()
     assert len(list(cache.iterdir())) == 2  # One folder per configuration.
     loaded = Benchmark.load(next(iter(cache.iterdir())))
@@ -713,6 +722,7 @@ def test_a_round_makes_the_runs_without_a_result_again(project, tmp_path, monkey
 
     first = evolve.run(project, recipe=recipe)
     assert first.version is None and "1 of the incumbent have no result" in first.reason
+    assert read_rejections(project / ".honed/workspace") == []  # No verdict on the change.
     assert len(made) == 4
     second = evolve.run(project, recipe=recipe)
     log = (Path(second.progress).parent / "round.log").read_text()

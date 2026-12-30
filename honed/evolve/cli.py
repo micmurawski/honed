@@ -394,13 +394,15 @@ def apply_command(where: dict[str, Any], as_json: bool, push: bool | None) -> No
 
 
 @evolve.command("discard", aliases=["dc"])
+@click.option("-m", "--reason", help="Why it is refused: later curators are told, so they do not propose it again.")
 @click.pass_obj
 @_errors
-def discard_command(where: dict[str, Any]) -> None:
-    """Drop the open proposal."""
+def discard_command(where: dict[str, Any], reason: str | None) -> None:
+    """Drop the open proposal, and record that it was refused."""
     from .round import discard
 
-    click.echo(f"Discarded {discard(where['project'])}.")
+    click.echo(f"Discarded {discard(where['project'], reason)}. Later rounds are told it was refused"
+               + ("." if reason else "; say why with -m next time."))
 
 
 @evolve.command("ignore", aliases=["ig"])
