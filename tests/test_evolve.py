@@ -4,6 +4,7 @@ scripted runtimes, amend the proposal, apply it, and pick up a hand edit on the 
 import json
 import os
 import re
+import shutil
 import subprocess
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -1083,3 +1084,151 @@ def test_a_proposal_whose_main_moved_leaves_no_release_that_blocks_the_next(proj
     evolve.discard(project)
     evolve.run(project, recipe=recipe)
     assert evolve.apply(project).version == "1.0.1"
+
+
+@pytest.fixture
+def proposed(project, tmp_path, monkeypatch):
+    """A project with a remote and an open proposal: its recipe, and a function that puts all of it back as it was."""
+    for key, value in (("COUNT", "1"), ("KEY_0", "protocol.file.allow"), ("VALUE_0", "always")):
+        monkeypatch.setenv(f"GIT_CONFIG_{key}", value)
+    shared, saved = tmp_path / "workspace.git", tmp_path / "saved"
+    git(tmp_path, "init", "-q", "--bare", str(shared))
+    evolve.install_evolve_skill(project, "claude", remote=str(shared))
+    recipe = scripted_recipe([("max 3", "max 2", "Two tries")], {})
+    evolve.run(project, recipe=recipe)
+    for name, folder in (("project", project), ("shared", shared)):
+        shutil.copytree(folder, saved / name, symlinks=True)
+
+    def restore():
+        for name, folder in (("project", project), ("shared", shared)):
+            shutil.rmtree(folder)
+            shutil.copytree(saved / name, folder, symlinks=True)
+
+    return recipe, shared, restore
+
+
+def stopping_at(monkeypatch, step):
+    """Stop at the git command, or the install, number ``step`` of those that change something; None: count them."""
+    import honed.evolve.round as round_module
+    import honed.resources.git as git_module
+
+    made, real_git, real_install = [], git_module._git, AgentConfig.install
+
+    def count(what):
+        if len(made) == step:
+            raise KeyboardInterrupt
+        made.append(what)
+
+    def stopped_git(repo, *args, **kwargs):
+        verb = next(arg for arg in args if not arg.startswith("-") and "=" not in arg)
+        if verb in {"add", "commit", "branch", "checkout", "reset", "push"}:
+            count(verb)
+        return real_git(repo, *args, **kwargs)
+
+    def stopped_install(*args, **kwargs):
+        count("install")
+        return real_install(*args, **kwargs)
+
+    monkeypatch.setattr(git_module, "_git", stopped_git)
+    monkeypatch.setattr(round_module, "_git", stopped_git)
+    monkeypatch.setattr(AgentConfig, "install", stopped_install)
+    return made
+
+
+def released(project, shared, version="1.0.1"):
+    """The project is on ``version``, whole: installed, pushed, and nothing of the release left over."""
+    workspace = project / WORKSPACE
+    status = evolve.status(project)
+    assert (status["installed"], status["proposal"], status["unfinished"]) == (version, None, None)
+    assert "max 2" in (project / ".claude/skills/retry/SKILL.md").read_text()
+    assert git(workspace, "status", "--porcelain") == "" and git(workspace, "branch", "--show-current") == "main"
+    assert git(workspace, "branch", "--list", "proposal/*") == ""
+    assert git(shared, "rev-parse", "main") == git(workspace, "rev-parse", "main")
+    assert git(shared, "rev-parse", f"release/{version}") == git(workspace, "rev-parse", f"release/{version}")
+    assert not (project / ".honed/cache/apply.json").exists()
+
+
+@pytest.mark.parametrize("way", ["apply", "discard"])
+def test_apply_can_be_repeated_or_discarded_wherever_it_stopped(project, proposed, monkeypatch, way):
+    recipe, shared, restore = proposed
+    with monkeypatch.context() as patched:
+        steps = stopping_at(patched, None)
+        evolve.apply(project)
+    released(project, shared)
+    assert {"commit", "branch", "checkout", "install", "push"} <= set(steps)
+    commits = git(shared, "rev-list", "--count", "main")
+    for step, name in enumerate(steps):
+        restore()
+        with monkeypatch.context() as patched, pytest.raises(KeyboardInterrupt):
+            stopping_at(patched, step)
+            evolve.apply(project)
+        if way == "discard":
+            try:
+                evolve.discard(project)
+            except ValueError as error:  # Too late: main has it.
+                assert re.search("released already|no proposal is open", str(error)), (step, name)
+            else:
+                assert git(project / WORKSPACE, "branch", "--list", "release/*", "proposal/*") == "", (step, name)
+                evolve.run(project, recipe=recipe)
+        assert evolve.apply(project).version == "1.0.1", (step, name)
+        released(project, shared)
+        if way == "apply":
+            assert git(shared, "rev-list", "--count", "main") == commits, (step, name)  # Nothing made twice.
+
+
+def test_a_failed_push_is_tried_again_and_one_held_back_is_not_made_unasked(project, proposed):
+    _, shared, restore = proposed
+    away = shared.with_name("away.git")
+    shared.rename(away)
+    with pytest.raises(ValueError, match="released and installed, but not pushed"):
+        evolve.apply(project)
+    away.rename(shared)
+    assert evolve.apply(project).pushed == str(shared)
+    released(project, shared)
+
+    restore()
+    assert evolve.apply(project, push=False).pushed is None
+    with pytest.raises(ValueError, match="no proposal is open.*apply --push"):
+        evolve.apply(project)
+    assert evolve.apply(project, push=True).pushed == str(shared)
+    released(project, shared)
+    with pytest.raises(ValueError, match="no proposal is open; run `honed evolve` first$"):
+        evolve.apply(project, push=True)
+
+
+def test_a_half_made_release_that_was_amended_is_released_with_the_amendment(project, proposed, monkeypatch):
+    _, shared, _ = proposed
+    with monkeypatch.context() as patched, pytest.raises(KeyboardInterrupt):
+        made = stopping_at(patched, 4)
+        evolve.apply(project)
+    assert "commit" in made
+    workspace = project / WORKSPACE
+    edit(workspace, "max 2", "max 2, then report")
+    evolve.amend(project, "Say what follows")
+    evolve.apply(project)
+    released(project, shared)
+    assert "then report" in (project / ".claude/skills/retry/SKILL.md").read_text()
+
+
+def test_someones_edits_are_never_taken_for_a_half_made_release(project, proposed):
+    workspace = project / WORKSPACE
+    manifest = json.loads((workspace / "agent.json").read_text())
+    (workspace / "agent.json").write_text(json.dumps({**manifest, "version": "1.0.1", "ignore": ["skill:mine"]}))
+    with pytest.raises(ValueError, match="amend or undo"):
+        evolve.apply(project)
+    assert "skill:mine" in (workspace / "agent.json").read_text()
+
+
+def test_rollback_to_the_first_version_and_one_that_stopped(project, proposed, monkeypatch):
+    evolve.apply(project)
+    with pytest.raises(ValueError, match="no release 9.9.9; there are 1.0.0, 1.0.1"):
+        evolve.rollback(project, "9.9.9")
+    with monkeypatch.context() as patched, pytest.raises(KeyboardInterrupt):
+        patched.setattr(AgentConfig, "install", lambda *args, **kwargs: (_ for _ in ()).throw(KeyboardInterrupt))
+        evolve.rollback(project, "1.0.0")
+    assert evolve.status(project)["unfinished"] == "1.0.2"
+    done = evolve.apply(project)
+    assert done.version == "1.0.2" and done.pushed is None  # As the rollback, which pushes nothing.
+    assert "max 3" in (project / ".claude/skills/retry/SKILL.md").read_text()
+    assert evolve.rollback(project, "1.0.1").version == "1.0.3"
+    assert "max 2" in (project / ".claude/skills/retry/SKILL.md").read_text()

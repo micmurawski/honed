@@ -13,11 +13,11 @@ import honed.evolve
 from honed.benchmark import Leak
 from honed.curation import BaseCurator
 from honed.evolve import FAILURE_MODES, USEFULNESS, Evolution
-from honed.evolve.round import _pending, _proposal_version
+from honed.evolve.round import _pending, _proposal_version, _settle
 from honed.evolve.setup import CACHE, WORKSPACE
 from honed.reflection import Prompt, Reflection
 from honed.resources import AgentConfig, bump_version
-from honed.resources.git import _git, agent_at, branch_name, commit_journal
+from honed.resources.git import _git, branch_name, commit_journal
 from honed.resources.harness import installed_agents
 from honed.resources.journal import Kept
 from honed.verification.record import same_content
@@ -84,31 +84,17 @@ class Unfinished:
 
 
 def unfinished(experiment: Experiment) -> Unfinished | None:
-    """An open proposal, a release stopped before ``main`` moved to it, or uncommitted changes, with commands that work
-    in that state: ``apply`` and ``discard`` only do with a proposal open, and ``apply`` only from where the release
-    began. None when there is nothing."""
+    """An open proposal, whose release may be half made, or uncommitted changes, with commands that work in that state.
+    None when there is nothing, or only what the next release clears by itself."""
     workspace, in_workspace = experiment.project / WORKSPACE, f"git -C {WORKSPACE.as_posix()}"
+    _settle(workspace)
     pending, version = _pending(workspace), _proposal_version(workspace)
-    # A release's branch is made before main moves. Left behind, it blocks every later release: they get its number.
-    following = version or bump_version(experiment.release().version, "patch")
-    branch = branch_name(workspace, "release", following)
-    left = bool(_git(workspace, "branch", "--list", branch).strip())
-    remove = [f"{in_workspace} branch -D {branch}"] if left else []
-    clean = [f"{in_workspace} clean -fd"] if pending else []
+    undo = [f"{in_workspace} reset --hard", f"{in_workspace} clean -fd"] if pending else []
     if version is not None:
-        head = agent_at(workspace, "HEAD")
-        committed = head is not None and head.version == version  # By the release's commit, which apply makes.
-        reset = ([f"{in_workspace} reset --hard HEAD~1"] if committed
-                 else [f"{in_workspace} reset --hard"] if pending else [])
-        half = ", and its release is half made" if remove or reset else ""
-        return Unfinished(f"proposal {version} is open{half}", {
-            "to release it": [*remove, *reset, *clean, "honed evolve apply"],
-            "to drop it": ["honed evolve discard", *remove]})
+        return Unfinished(f"proposal {version} is open", {
+            "to release it": [*undo, "honed evolve apply"], "to drop it": ["honed evolve discard"]})
     if pending:
-        return Unfinished(f"the workspace has uncommitted changes: {pending}",
-                          {"to undo them": [f"{in_workspace} reset --hard", *clean]})
-    if left:
-        return Unfinished(f"the branch {branch} is left from a release that was not finished", {"to remove it": remove})
+        return Unfinished(f"the workspace has uncommitted changes: {pending}", {"to undo them": undo})
     return None
 
 
