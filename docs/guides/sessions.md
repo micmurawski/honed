@@ -214,7 +214,8 @@ walks with both, and a negated term needs none. A kind prefix (`aeg.label:`, `wo
 graphs of that kind; with `select:event`, `thread` or `session` that joins kinds on shared events. Path patterns
 use `->` (next) and `->>` (later), `*`, `A|B`, `!A`, `PREFIX*`, `^` and `$`; `loop:"A B"` with `iterations>=N`
 finds repeated cycles; `reaches:"A ~> B"` follows edges. Numbers compare properties: `count>20`,
-`edge.probability<0.1`, `walk.steps>=40`. `--fields` lists everything. Queries warn when sessions an artifact
+`edge.probability<0.1`, `walk.steps>=40`. [Graph queries](../reference/query.md#graph-queries) lists every field, as
+does `--fields`. Queries warn when sessions an artifact
 was built from have changed in the index since.
 
 ## Export and install

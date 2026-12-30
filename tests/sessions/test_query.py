@@ -4,6 +4,7 @@ import re
 import subprocess
 import sys
 from datetime import UTC, datetime
+from pathlib import Path
 
 import pytest
 from click.testing import CliRunner
@@ -446,3 +447,29 @@ def test_index_copies_are_deleted_when_nothing_reads_them(tmp_path, store):
             "s.close(); print(len(kept.events))")
     done = subprocess.run([sys.executable, "-c", code, str(store.path)], capture_output=True, text=True, check=True)
     assert int(done.stdout) > 0 and copies() == 1
+
+
+def test_the_reference_covers_every_field_and_its_examples_run(store):
+    from honed.sessions.analysis import graphquery
+    from honed.sessions.query import ALIASES, FIELDS, MODIFIERS
+
+    page = (Path(__file__).parents[2] / "docs" / "reference" / "query.md").read_text(encoding="utf-8")
+    sessions, graphs = page.split("## Graph queries")
+    for text, names in ((sessions, FIELDS.keys() | MODIFIERS),
+                        (graphs, graphquery.FIELDS.keys() | graphquery.MODIFIERS)):
+        cells = " ".join(line.split("|")[1] for line in text.splitlines() if line.startswith("| `"))
+        documented = set(re.findall(r"`(\w+)`", cells)) | ({"content"} if "(`content`)" in text else set())
+        assert not names - documented
+    assert all(f"`{alias}:`" in sessions for alias in ALIASES)
+    examples = re.findall(r"^hnd s q (?:--json )?'(.+)'(?: +#.*)?$", sessions, re.MULTILINE)
+    assert len(examples) > 25
+    for example in examples:
+        execute(store.index, example)
+
+
+def test_what_the_reference_says_of_calls_text_and_order(store):
+    kinds = [m.event.kind for m in execute(store.index, "tool:Bash status:failure")]
+    assert sorted(kinds) == ["tool_call", "tool_result"]
+    assert parse("sessin:abc").node == Term("content", "contains", "sessin:abc", False, 0)
+    assert parse(r'user:"say \"hi\""').node.value == 'say "hi"'
+    assert [m.session.native_id for m in execute(store.index, "select:session")] == ["bbbb", "aaaa"]  # Newest first.

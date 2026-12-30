@@ -155,7 +155,7 @@ def query_command(
       shell        the shell command itself (not its JSON), also inside `bash -lc` and Codex exec
       file         file tool calls (read, write, edit)
       kind, role, tool, action, status       event attributes; a call has its result's status
-      harness, source, session, title, cwd   the session; session: takes an ID prefix or native ID
+      harness, source, session, cwd          the session; session: takes an ID prefix or native ID
       thread, at:root|child                  the thread (run): main agent or a subagent
       after:, before:                        session start: 2026-10-01, 12h, 3d, 2w
       tag                                    event tags: tag:reflection (a reflection's own turns)
@@ -164,7 +164,8 @@ def query_command(
                                              a reflection: prompt:reflect, prompt:reflect@1, prompt:p_4be1
       rated, target, failure                 a rating of it: rated:harmful target:skill:deploy
     Reflection and rating filters side by side hold for the same reflection (and one rating of it).
-    Text filters ignore case unless `case:yes`; `--fields` lists them all.
+    Text filters ignore case unless `case:yes`; `--fields` lists them all. A word with an unknown field is text, so a
+    mistyped field is searched for and is not an error.
 
     \b
     Modifiers
