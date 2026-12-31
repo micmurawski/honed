@@ -7,6 +7,11 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `honed sessions represent` (Python: `create_representation(sessions, method).query(...)`) finds what a batch of
+  sessions has in common and what goes with passing and failing, by three methods: `global_cot` (popular steps and
+  paths), `divergent_paths` (will it fail, and when did it turn) and `deviance` (which actions separate failures from
+  passes). Sessions of different harnesses can be compared together. Outcomes are yours: a JSON file, or graded
+  benchmark runs (`--runs`). Pictures as HTML or PNG. All but `deviance` need `honed[representations]`.
 - A round takes the reflections made before a hand edit (by `/reflect`, or by a round you discarded) for the sections
   the edit left as they were, instead of paying for new ones. The log, the curator's prompt and the report say so.
 - `honed evolve apply --push` without a proposal pushes the releases that were held back, e.g. a loop's. `honed evolve

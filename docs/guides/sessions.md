@@ -182,6 +182,9 @@ Use example event IDs with `honed sessions show` to inspect source records.
 The AEG adds `--abstraction`, `--compare`, `--llm`,
 `--judge N` (model: `HONED_JUDGE_MODEL`), `--revisions PROJECT` (drift by release) and `--gold FILE`.
 
+To ask what is popular or why sessions fail, instead of drawing one graph, see
+[Find patterns across sessions](session-patterns.md).
+
 ## Querying graph artifacts
 
 An export directory is an artifact: next to each kind's reports in `DIR/<kind>/` it holds `graphs.sqlite`, every

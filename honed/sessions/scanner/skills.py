@@ -128,6 +128,25 @@ def _paths(command: str, cwd: str | None) -> list[tuple[str, str, str | None]]:
     return paths
 
 
+def skills_loaded(event: Event) -> list[str]:
+    """The skills one tool call loaded: by a harness's skill tool, or by reading a ``SKILL.md`` in a skills folder,
+    which is how a harness without such a tool does it."""
+    if event.kind != "tool_call":
+        return []
+    args, tool = _arguments(event), _name(event.tool_name)
+    if tool in _INVOKE_TOOLS:
+        name = args.get("skill") or args.get("name") or args.get("command")
+        return [name.lstrip("/")] if isinstance(name, str) and name.strip("/ ") else []
+    paths = []
+    if event.action_kind == "file.read" or tool in _READ_TOOLS:
+        paths += [args[key] for key in ("file_path", "path", "filePath", "AbsolutePath", "TargetFile", "target_file")
+                  if isinstance(args.get(key), str)][:1]
+    for command, _, cwd, _ in _commands(event):
+        paths += [path for usage, path, _ in _paths(command, cwd) if usage == "read"]
+    found = [address[0] for path in paths if (address := _address(path)) and address[1] == "SKILL.md"]
+    return list(dict.fromkeys(found))
+
+
 class SkillUsage(BehavioralPattern):
     """Evidence of skill requests, invocations, reads, and script execution attempts.
 
