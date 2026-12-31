@@ -155,13 +155,7 @@ def test_labels_are_the_callers_and_a_mistyped_one_is_an_error():
 # --- the methods ----------------------------------------------------------------------------------------------------
 
 
-def needs(method):
-    if method == "global_cot":
-        pytest.importorskip("sklearn")
-
-
 def test_finds_a_planted_cause_and_draws_it(method, tmp_path):
-    needs(method)
     representation = create_representation(batch(), method, **OPTIONS[method])
     assert representation.query("reliability").rows[0]["auroc"] == 1.0
     figure = representation.plot()
@@ -170,14 +164,12 @@ def test_finds_a_planted_cause_and_draws_it(method, tmp_path):
              "deviance": ('class="run"', 20)}  # fmt: skip
     text, count = marks[method]
     assert (tmp_path / "a.html").read_text().count(text) == count
-    pytest.importorskip("resvg_py")
     figure.png(tmp_path / "a.png")
     assert (tmp_path / "a.png").read_bytes()[:4] == b"\x89PNG"
 
 
 def test_outcomes_unrelated_to_steps_give_no_finding():
     assert create_representation(batch(40, planted=False), "deviance").query("explain_failure").rows == []
-    needs("global_cot")
     representation = create_representation(batch(40, planted=False), "global_cot", **OPTIONS["global_cot"])
     assert representation.query("outcome_steps").rows == []
 
@@ -191,7 +183,6 @@ def test_the_cause_is_named_and_a_session_checked_against_it():
 
 
 def test_too_few_failures_is_refused(method):
-    needs(method)
     cases = batch()
     for case in cases[3:]:
         case.outcome = True
@@ -225,7 +216,6 @@ def test_harnesses_that_cannot_be_held_equal_are_named_in_the_answer():
 
 
 def test_a_session_never_sees_its_own_outcome(method):
-    needs(method)
     cases = batch()
     before = create_representation(cases, method, **OPTIONS[method])._score(np.arange(1, 20), np.array([0]))
     cases[0].outcome = False
@@ -248,8 +238,7 @@ def test_questions_are_checked():
 
 
 def test_stage_two_merges_what_the_judge_accepts():
-    needs("global_cot")
-    pytest.importorskip("leidenalg")
+    pytest.importorskip("leidenalg")  # GPL, so not a dependency.
     texts = ["run tests", "execute tests", "write docs"]
     cases = [StepCase(f"s{i}", [Step("message", text=text)]) for i, text in enumerate(texts)]
     vectors = {"run": [1, 0, 0], "execute": [0.6, 0.8, 0], "write": [0, 0, 1]}
@@ -295,7 +284,6 @@ def test_programs_in_a_shell_command():
 
 def test_training_learns_a_signal_hidden_under_noise(tmp_path):
     """Passing shows in one small direction; large task-by-task noise hides it from a plain average."""
-    pytest.importorskip("torch")
     from honed.sessions.analysis.representations.encoder import Encoder, train_encoder
 
     rng = np.random.default_rng(0)

@@ -66,7 +66,7 @@ A session stands for its main thread. To compare subagents, select threads: `sel
 [Global CoT Analysis](https://github.com/Centrattic/global-cot-analysis). `--text` chooses the text: `actions`
 (default), `messages`, `all`, `thinking`, or `skills`, which groups by exact skill name. It is weaker at explaining
 failure: "right order number" and "wrong order number" read alike. `--llm` adds the original's second stage, which asks a
-model whether two similar groups mean the same, and needs `pip install igraph leidenalg` (both GPL).
+model whether two similar groups mean the same.
 
 **`divergent_paths`** places each session, step by step, between the average pass and the average failure. After
 [Divergent Paths](https://arxiv.org/abs/2610.19614). It gives a chance, not a reason. By default a session is the plain
@@ -79,10 +79,11 @@ passes from failures, then the next best among sessions alike on it, and stops w
 Deviance mining is [a family of techniques](https://arxiv.org/abs/1608.08252); this one is honed's own. Add facts of your
 own with `facts=`. What it finds goes together with failure. Only trying a change on new sessions shows that it helps.
 
-## Install and privacy
+## What it needs, and privacy
 
-`deviance` and its HTML pages work with plain honed. The rest needs `pip install 'honed[representations]'`, and
-downloads a text model (about 420 MB) on first use, which runs on your computer.
+It comes with honed. `global_cot` and `divergent_paths` download a text model (about 420 MB) on first use, which runs
+on your computer. `deviance` uses no model. Only `--llm` needs more: `pip install igraph leidenalg`, left to you because
+both are GPL.
 
 Session text leaves your computer only with `--llm`, which sends redacted steps through `claude -p`. Pages and PNGs hold
 redacted text from your sessions: look before you share them.

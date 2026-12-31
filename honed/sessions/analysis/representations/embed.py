@@ -14,10 +14,8 @@ Embedder = Callable[[list[str]], np.ndarray]
 
 @lru_cache(maxsize=2)
 def _model(name: str) -> Any:
-    try:
-        from sentence_transformers import SentenceTransformer
-    except ImportError as e:
-        raise ImportError("this method needs the local text model: pip install 'honed[representations]'") from e
+    from sentence_transformers import SentenceTransformer  # Slow to import, so only when it is used.
+
     return SentenceTransformer(name, device="cpu")
 
 

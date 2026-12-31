@@ -17,6 +17,11 @@ dependencies = [
     "jsonschema>=4.23,<5",
     "mcp>=2.2,<3",  # The tools reflectors, curators and mergers hand their work in through.
     "numpy>=1.26",  # Session archetypes in `honed sessions graph aeg`.
+    # `honed sessions represent`; imported only when it runs, so other commands start as fast as without them.
+    "sentence-transformers>=3",  # The local text model.
+    "torch>=2.2",  # Trained encoders of divergent_paths.
+    "scikit-learn>=1.4",  # Grouping steps by similarity.
+    "resvg-py>=0.1.5",  # PNGs.
 ]
 
 [project.scripts]
@@ -44,18 +49,11 @@ mcp = []  # Now a dependency; kept so `honed[mcp]` still installs.
 aeg = []  # Now a dependency; kept so `honed[aeg]` still installs. pyarrow adds Parquet tables.
 docs = ["mkdocs>=1.6,<2"]
 api = ["anthropic>=2,<3"]  # Procedural roles calling Claude directly (honed.models.AnthropicModel).
-representations = [  # Text models, grouping and PNGs for `honed sessions represent`; deviance needs none.
-    "sentence-transformers>=3",
-    "scikit-learn>=1.4",
-    "resvg-py>=0.1.5",
-]
 antigravity = ["google-antigravity==0.1.19"]
 dev = [
     "pytest>=8.0.0",
     "ruff>=0.8.0",
     "mypy>=1.13",
-    "scikit-learn>=1.4",  # Grouping in tests of session representations.
-    "resvg-py>=0.1.5",
 ]
 
 [tool.pytest.ini_options]

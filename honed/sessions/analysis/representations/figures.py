@@ -98,10 +98,8 @@ summary{{cursor:pointer;padding:10px 0}}table{{border-collapse:collapse;font-siz
         return page
 
     def png(self, path: str | Path, scale: int = 2) -> None:
-        try:
-            import resvg_py
-        except ImportError as e:
-            raise ImportError("PNG files need: pip install 'honed[representations]'") from e
+        import resvg_py
+
         data = resvg_py.svg_to_bytes(svg_string=self.svg(), zoom=scale)
         Path(path).write_bytes(bytes(data))
 
