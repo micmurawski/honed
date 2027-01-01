@@ -220,6 +220,10 @@ finds repeated cycles; `reaches:"A ~> B"` follows edges. Numbers compare propert
 `edge.probability<0.1`, `walk.steps>=40`. `--fields` lists everything. Queries warn when sessions an artifact
 was built from have changed in the index since.
 
+A step is `:ok` or `:fail` only when its record shows it. `pytest | tail` ends as `tail` did, whatever the tests did: it
+is `TEST:unknown`, unless the test runner's own summary ("2 failed, 10 passed in 1.2s") is in the output. `; echo done`,
+`|| true` and commands left running in the background hide a result the same way.
+
 ## Export and install
 
 `session.export("codex")` converts a session to another harness's transcript format;
