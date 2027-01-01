@@ -73,6 +73,7 @@ _QUIET = {
     "patchText",
 }
 _OUTPUT_LIMIT = 2000
+_REQUEST_COPY = "api-request-blob"  # How Claude's record marks the copy of a request.
 
 
 @dataclass
@@ -159,13 +160,40 @@ def _call(event: Event, clean: Callable[[Any], Any]) -> Step:
                 paths=tuple(map(clean, _paths(event, arguments))), event_id=event.id)  # fmt: skip
 
 
+def _without_copies(events: Iterable[Event]) -> list[Event]:
+    """The events without what the record holds twice: Claude can keep a copy of a request beside its messages, and a
+    resumed or converted session replays its history.
+
+    A call ID names one call, unless it is short (``call_0``): harnesses reuse those. A message has no such ID, so an
+    agent that says the same twice is believed, unless the second is a request's copy or the record replays calls.
+    """
+    events = list(events)
+    seen: set[tuple[str, ...]] = set()
+    copied: set[str] = set()
+    for event in events:
+        if event.kind in {"tool_call", "tool_result"} and len(event.call_id or "") >= 16:
+            key = (event.kind, event.call_id or "")
+            if key in seen:
+                copied.add(event.id)
+            seen.add(key)
+    replays = any(event.id in copied and event.native_type != _REQUEST_COPY for event in events)
+    for event in events:
+        if event.kind in {"message", "thinking"}:
+            said = (event.kind, event.role or "", event.text.strip())
+            if said in seen and (replays or event.native_type == _REQUEST_COPY):
+                copied.add(event.id)
+            seen.add(said)
+    return [event for event in events if event.id not in copied]
+
+
 def steps_from_events(events: Iterable[Event], *, cwd: str | None = None,
                       redaction: Redaction | None = None) -> list[Step]:  # fmt: skip
-    """The steps of one ordered stream of events: each tool call with its answer, each message and thought."""
+    """The steps of one ordered stream of events: each tool call with its answer, each message and thought,
+    once each."""
     redaction = Redaction() if redaction is None else redaction
     steps: list[Step] = []
     calls: dict[str, Step] = {}
-    for event in events:
+    for event in _without_copies(events):
         clean = lambda value, at=cwd or event.cwd: _clean(value, at, redaction)
         if event.kind == "tool_call":
             step = _call(event, clean)

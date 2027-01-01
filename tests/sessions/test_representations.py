@@ -20,9 +20,10 @@ from honed.sessions.analysis.representations import (
 )
 from honed.sessions.analysis.representations.deviance import programs
 from honed.sessions.analysis.representations.labels import graded_runs, read_labels
-from honed.sessions.analysis.representations.steps import step_text
 from honed.sessions.analysis.representations.stats import auc
+from honed.sessions.analysis.representations.steps import step_text, steps_from_events
 
+from .conftest import event
 from .test_round_trip import LAYOUT, ev
 from .test_sessions import write_jsonl
 
@@ -121,6 +122,36 @@ def test_sessions_of_several_harnesses_share_one_representation(tmp_path):
     rows = create_representation(histories, "deviance").query("popular_facts").rows
     assert {row["fact"]: row["in_sessions"] for row in rows}.items() >= {
         "ran pytest": 5, "loaded the skill tdd": 5, "used read": 4}.items()  # fmt: skip
+
+
+def once(call_id="toolu_01EpEGf7QmcMGAoJo9", start=0, native_type=None):
+    """An agent says what it does, runs the tests and sees them fail."""
+    at = {"native_type": native_type}
+    return [
+        event(start, text="Running the tests.", **at),
+        event(start + 1, kind="tool_call", tool_name="Bash", action_kind="shell.exec", call_id=call_id,
+              arguments={"command": "pytest -q" if start == 0 else "cd /x && pytest -q"}, **at),
+        event(start + 2, kind="tool_result", role="tool", call_id=call_id, text="1 failed",
+              status="failure" if start == 0 else None, **at),
+    ]  # fmt: skip
+
+
+@pytest.mark.parametrize("native_type", ["api-request-blob", "response_item"])
+def test_what_the_record_holds_twice_is_one_step(native_type):
+    steps = steps_from_events([*once(), *once(start=10, native_type=native_type)])
+    assert [step.kind for step in steps] == ["message", "tool"]
+    assert steps[1].error and steps[1].commands == ("pytest -q",)  # The copy does not say that it failed.
+
+
+def test_an_agent_that_repeats_itself_is_believed():
+    for second in ("toolu_01KM5fRR72CifYJgbG", "call_0"):
+        first = "call_0" if second == "call_0" else "toolu_01EpEGf7QmcMGAoJo9"
+        steps = steps_from_events([*once(first), *once(second, start=10)])
+        assert [step.kind for step in steps] == ["message", "tool"] * 2
+
+
+def test_a_copy_without_an_original_is_kept():
+    assert len(steps_from_events(once(native_type="api-request-blob"))) == 2
 
 
 def test_steps_are_redacted_and_relative_to_the_project():
