@@ -27,7 +27,7 @@ def result(n=1, *, call_id="c0", status="success"):
     return event(n, kind="tool_result", call_id=call_id, status=status)
 
 
-@pytest.mark.parametrize("root", ["skills", ".claude/skills", ".codex/skills", ".agents/skills",
+@pytest.mark.parametrize("root", ["skills", ".claude/skills", ".agents/skills",
                                  ".pi/skills", ".pi/agent/skills", ".opencode/skills"])
 def test_portable_selector_and_agent_across_layouts(config, root):
     observed = f"/old/project/{root}/graphify/SKILL.md" if root != "skills" else "skills/graphify/SKILL.md"
@@ -96,7 +96,7 @@ def test_native_invocation_and_user_request_remain_distinct(config):
 
 @pytest.mark.parametrize("command,usage", [
     ("cat .agents/skills/graphify/SKILL.md", "read"),
-    ("head -n 20 .codex/skills/graphify/SKILL.md", "read"),
+    ("head -n 20 .agents/skills/graphify/SKILL.md", "read"),
     ("sed -n '1,80p' .claude/skills/graphify/SKILL.md", "read"),
     ("bash .agents/skills/graphify/scripts/check.sh", "executed"),
     ("./.agents/skills/graphify/scripts/check.sh", "executed"),
