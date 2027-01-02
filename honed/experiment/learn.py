@@ -173,7 +173,7 @@ def learn(folder: Path, *, example: Path, model: str | None = None, tasks: int |
     A session that fails, reaches its time limit or a usage limit, or leaves a failed reflection raises
     ``ExperimentError``. The same call again sets its run aside and starts the task from the beginning. An
     evolution that fails raises it too, and the same call again runs it from the reflections already kept, without a
-    new session. One that stopped with its proposal open or its release half made is first finished or dropped by
+    new session. One that stopped with its proposal open, its release half made or not, is first finished or dropped by
     hand, with the commands the error gives; a release that only was not installed yet is installed.
 
     ``recipe`` is a script that chooses what each group's evolution curates from, with either of two functions:

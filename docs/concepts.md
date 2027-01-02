@@ -1308,11 +1308,10 @@ again from the reflections already kept, without a new session. What a stop left
 what comes first:
 
 - **A proposal is open:** learning stops and gives the commands that release it (`honed evolve apply`) or drop it
-  (`honed evolve discard`). If its release was half made, they also undo that half and remove the release's branch,
-  which would block every later release. The next call records the version you applied, or that the proposal was
+  (`honed evolve discard`). They work when its release was half made, too. The next call records the version you applied, or that the proposal was
   discarded, and does not curate the group again.
-- **No proposal is open, but there are uncommitted changes or the branch of an unfinished release:** learning stops
-  and gives the `git` commands that remove them. The next call goes on from there. It curates the group again only if
+- **No proposal is open, but there are uncommitted changes:** learning stops and gives the `git` commands that remove
+  them. The next call goes on from there. It curates the group again only if
   its proposal was neither released nor discarded.
 - **The release is made, but not installed:** learning installs it and goes on.
 

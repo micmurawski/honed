@@ -33,6 +33,7 @@ from honed.curation.curator import CurationTools
 from honed.harnesses import Harness
 from honed.reflection import Prompt, Reflection, Usage
 from honed.resources import AgentConfig, bump_version
+from honed.resources.agent import RATINGS_FILE
 from honed.resources.git import (
     GitError,
     _git,
@@ -42,13 +43,14 @@ from honed.resources.git import (
     commit_journal,
     record_commits,
     release_at,  # noqa: F401 -- callers import it from here
+    release_refs,
     workspace_releases,
 )
 from honed.resources.journal import Journal, Used, load_journal
 from honed.resources.ratings import RatingScale
 from honed.resources.reflection import ReflectionSchema
 from honed.resources.rejections import read_rejections, record_rejections, rejection
-from honed.resources.workspace import JOURNAL_FILE
+from honed.resources.workspace import JOURNAL_FILE, MANIFEST
 from honed.sessions import Session, Sessions, Thread, default_index
 from honed.sessions.query import quoted
 from honed.sessions.reflections import Partition
@@ -70,6 +72,7 @@ from .spending import BudgetSpent, Spending
 from .strategy import load_recipe, sources
 
 SESSION_LIMIT = 20
+APPLYING = "apply.json"  # There too, while ``apply`` runs: the version, and whether to push it.
 ROUNDS = "rounds.jsonl"  # In the project's cache: a line per call of ``run``.
 
 
@@ -339,9 +342,20 @@ def _locked(cache: Path) -> Iterator[None]:
             fcntl.flock(lock, fcntl.LOCK_UN)
 
 
-def _no_proposal(workspace: Path) -> None:
-    if (version := _proposal_version(workspace)) is not None:
+def _no_proposal(place: Place) -> None:
+    if (version := _proposal_version(place.workspace)) is not None:
         raise ValueError(f"proposal {version} is open: apply or discard it first")
+    if (version := _not_installed(place)) is not None:  # Its old files would be taken for hand edits, undoing it.
+        raise ValueError(f"{version} was released but not installed: run `honed evolve apply` to finish it")
+
+
+def _not_installed(place: Place) -> str | None:
+    """The version of the workspace's release when the project has another one: ``apply`` stopped before installing."""
+    from honed.resources.harness import installed_agents
+
+    release = AgentConfig.from_workspace(place.workspace, journal=False)
+    installed = installed_agents(place.root).get(release.name, {}).get(place.harness)
+    return release.version if installed != release.version else None
 
 
 def _behind_remote(workspace: Path) -> bool:
@@ -471,7 +485,8 @@ def run(project: str | Path = ".", *, recipe: str | Path | Recipe | ModuleType |
     root, workspace, cache = place.root, place.workspace, place.cache
     with _locked(cache):
         write_waiting_page(progress_page(root), "Preparing the round…")
-        _no_proposal(workspace)
+        _settle(place.workspace)
+        _no_proposal(place)
         if _pending(workspace):
             raise ValueError(f"the workspace has uncommitted edits: {_pending(workspace)}")
         if _behind_remote(workspace):
@@ -633,38 +648,156 @@ def amend(project: str | Path = ".", message: str = "", *, author: str = "user")
         return tools.commits[-1].changed
 
 
+def _half_release(workspace: Path) -> list[str]:
+    """The files a release wrote and did not commit, because it stopped: ``agent.json`` with another version and nothing
+    else changed, and ``RATINGS.md``, a view. Empty when anything else is uncommitted: those are someone's edits."""
+    pending = {line[3:] for line in _pending(workspace)}
+    if MANIFEST not in pending or pending - {MANIFEST, RATINGS_FILE}:
+        return []
+    try:
+        now = json.loads((workspace / MANIFEST).read_text(encoding="utf-8"))
+    except ValueError:
+        return []
+    before = json.loads(_git(workspace, "show", f"HEAD:{MANIFEST}"))
+    return sorted(pending) if {**now, "version": None} == {**before, "version": None} else []
+
+
+def _merged(workspace: Path, ref: str) -> bool:
+    """Whether ``main`` has ``ref``."""
+    try:
+        _git(workspace, "merge-base", "--is-ancestor", ref, _main(workspace))
+    except GitError:
+        return False
+    return True
+
+
+def _is_release(workspace: Path, version: str) -> bool:
+    """Whether the workspace's last commit is the one that released ``version``."""
+    head = agent_at(workspace, "HEAD")
+    if head is None or head.version != version:
+        return False
+    try:
+        before = agent_at(workspace, "HEAD~1")
+    except GitError:  # The first commit.
+        return False
+    return before is None or before.version != version
+
+
+def _has(workspace: Path, ref: str) -> bool:
+    try:
+        _git(workspace, "rev-parse", "--verify", "--quiet", ref)
+    except GitError:
+        return False
+    return True
+
+
+def _settle(workspace: Path) -> None:
+    """Bring what a stopped release left to one of two states: the proposal is open, or it is released and its branch
+    is gone. Only what the release itself wrote is undone."""
+    if half := _half_release(workspace):
+        _git(workspace, "reset", "-q", "--", *half)
+        kept = [name for name in half if _has(workspace, f"HEAD:{name}")]
+        _git(workspace, "checkout", "-q", "--", *kept)
+        for name in set(half) - set(kept):
+            (workspace / name).unlink(missing_ok=True)
+    main = _main(workspace)
+    if _proposal_version(workspace) is not None and _merged(workspace, "HEAD"):
+        _git(workspace, "checkout", "-q", main)
+    if _current_branch(workspace) != main:
+        return
+    prefix = branch_name(workspace, "proposal", "")
+    for ref in _git(workspace, "for-each-ref", "--format=%(refname)", f"refs/heads/{prefix}").decode().split():
+        branch = ref.removeprefix("refs/heads/")
+        if _merged(workspace, ref):
+            _git(workspace, "branch", "-q", "-D", branch)
+        elif not _pending(workspace) and (made := agent_at(workspace, ref)) is not None and (
+                made.version == branch.removeprefix(prefix)):  # Released, and main not moved to it yet.
+            _git(workspace, "checkout", "-q", branch)
+            return
+
+
+def _drop_unfinished_release(workspace: Path, version: str) -> None:
+    """Remove the branch of a release of ``version`` that never got to ``main``: it would block the next one, which gets
+    the same number. One the remote has is not this workspace's to remove."""
+    branch = branch_name(workspace, "release", version)
+    if (_has(workspace, f"refs/heads/{branch}") and not _merged(workspace, f"refs/heads/{branch}")
+            and not _has(workspace, f"refs/remotes/origin/{branch}")):
+        _git(workspace, "branch", "-q", "-D", branch)
+
+
+def _unpushed(workspace: Path) -> bool:
+    """Whether the remote lacks something of ``main``, as far as the last push or fetch tells."""
+    remote = f"refs/remotes/origin/{_main(workspace)}"
+    return not _has(workspace, remote) or bool(
+        _git(workspace, "rev-list", "-1", f"{remote}..{_main(workspace)}").strip())
+
+
+def _push(workspace: Path, version: str) -> None:
+    """Push ``main`` and the releases on it, those held back earlier included."""
+    main, releases = _main(workspace), f"refs/heads/{branch_name(workspace, 'release', '')}"
+    branches = _git(workspace, "for-each-ref", "--format=%(refname)", f"--merged={main}", releases).decode().split()
+    try:
+        _git(workspace, "push", "-q", "origin", main, *branches)
+    except GitError as error:
+        raise ValueError(f"{version} is released and installed, but not pushed: {error}. `honed evolve apply` tries "
+                         "again") from error
+
+
 def apply(project: str | Path = ".", *, push: bool | None = None) -> Applied:
     """Release the open proposal, move the workspace's ``main`` to it, and install it. With ``push`` (by default,
-    when the workspace has a remote), ``main`` and the release branch are pushed to the workspace's ``origin``. The
-    project then shows the submodule moved, next to the installed files: commit them together."""
+    when the workspace has a remote), ``main`` and the releases on it are pushed to the workspace's ``origin``. The
+    project then shows the submodule moved, next to the installed files: commit them together.
+
+    Called again after it stopped, or after its push failed, it does what was left, pushing if that call was to. Without
+    a proposal, ``push=True`` pushes what was held back."""
     place = _place(project)
-    workspace = place.workspace
+    workspace, marker = place.workspace, place.cache / APPLYING
     with _locked(place.cache):
-        version = _proposal_version(workspace)
+        _settle(workspace)
+        main, version, remote = _main(workspace), _proposal_version(workspace), remote_of(place.root)
+        going_on = version is None
         if version is None:
-            raise ValueError("no proposal is open; run `honed evolve` first")
-        if pending := _pending(workspace):
+            version = AgentConfig.from_workspace(workspace, journal=False).version or ""
+        started = json.loads(marker.read_text(encoding="utf-8")) if marker.is_file() else {}
+        if started.get("version") != version or not (going_on or _is_release(workspace, version)):
+            started = {}  # Of another release.
+        if going_on and _not_installed(place) is None and not started.get("push") and not (
+                push and remote is not None and _unpushed(workspace)):
+            held = remote is not None and _unpushed(workspace)
+            raise ValueError("no proposal is open; run `honed evolve` first"
+                             + (", or push what the remote lacks with `honed evolve apply --push`" if held else ""))
+        if not going_on and (pending := _pending(workspace)):
             raise ValueError(f"amend or undo the workspace's edits first: {pending}")
-        remote = remote_of(place.root)
         if push is None:
-            push = remote is not None
+            push = remote is not None and started.get("push", True)
         if push and remote is None:
             raise ValueError("the workspace has no remote to push to: run `honed evolve remote URL` first")
-        proposal_branch = _current_branch(workspace)
-        AgentConfig.from_workspace(workspace).release(version, include_scales=True, scales=_installed_scales(place))
-        main = _main(workspace)
-        _git(workspace, "checkout", "-q", main)
-        try:
-            _git(workspace, "merge", "-q", "--ff-only", proposal_branch)
-        except GitError:
-            _git(workspace, "checkout", "-q", proposal_branch)
-            raise ValueError(f"{main} moved since the proposal was made; discard it and run again") from None
-        _git(workspace, "branch", "-D", proposal_branch)
+        release_branch = branch_name(workspace, "release", version)
+        if not going_on:
+            proposal_branch = _current_branch(workspace)
+            try:  # Before the release is made.
+                _git(workspace, "merge-base", "--is-ancestor", main, "HEAD")
+            except GitError:
+                raise ValueError(f"{main} moved since the proposal was made; discard it and run again") from None
+        marker.write_text(json.dumps({"version": version, "push": push}), encoding="utf-8")
+        if not going_on:
+            if not _is_release(workspace, version):
+                _drop_unfinished_release(workspace, version)
+                AgentConfig.from_workspace(workspace).release(version, include_scales=True,
+                                                              scales=_installed_scales(place))
+            elif not _has(workspace, f"refs/heads/{release_branch}"):
+                _git(workspace, "branch", release_branch)
+            _git(workspace, "branch", "-f", main, "HEAD")  # Forward only: main is an ancestor.
+            _git(workspace, "checkout", "-q", main)
+            _git(workspace, "branch", "-q", "-D", proposal_branch)
+        elif _is_release(workspace, version) and not _has(workspace, f"refs/heads/{release_branch}"):
+            _git(workspace, "branch", release_branch)  # A rollback stopped before it.
         released = AgentConfig.from_workspace(workspace)
         installed = released.install(place.harness, place.root, force=True).files
         if push:
-            _git(workspace, "push", "-q", "origin", main, branch_name(workspace, "release", version))
-        return Applied(released.version or version, (place.harness,), tuple(installed), remote if push else None)
+            _push(workspace, version)
+        marker.unlink()
+        return Applied(version, (place.harness,), tuple(installed), remote if push else None)
 
 
 def discard(project: str | Path = ".", reason: str | None = None) -> str:
@@ -673,8 +806,12 @@ def discard(project: str | Path = ".", reason: str | None = None) -> str:
     place = _place(project)
     workspace = place.workspace
     with _locked(place.cache):
+        _settle(workspace)
         version = _proposal_version(workspace)
         if version is None:
+            if (made := _not_installed(place)) is not None:
+                raise ValueError(f"{made} is released already, but not installed: `honed evolve apply` finishes it, "
+                                 "and `honed evolve rollback VERSION` then goes back")
             raise ValueError("no proposal is open")
         proposal_branch, main = _current_branch(workspace), _main(workspace)
         head = _git(workspace, "rev-parse", "HEAD").decode().strip()
@@ -688,6 +825,8 @@ def discard(project: str | Path = ".", reason: str | None = None) -> str:
             [vars(change) for change in _changes(workspace, base, head)])]
         _git(workspace, "checkout", "-q", "--force", main)
         _git(workspace, "clean", "-q", "-fd", "--", ".")
+        _drop_unfinished_release(workspace, version)
+        (place.cache / APPLYING).unlink(missing_ok=True)
         record_rejections(workspace, refused)
         _git(workspace, "branch", "-D", proposal_branch)
         return version
@@ -697,7 +836,8 @@ def ignore(project: str | Path, patterns: Sequence[str], *, remove: bool = False
     """Ignore ``patterns`` (or stop) in the installed release, and install it so their files are left alone."""
     place = _place(project)
     with _locked(place.cache):
-        _no_proposal(place.workspace)
+        _settle(place.workspace)
+        _no_proposal(place)
         agent = AgentConfig.from_workspace(place.workspace).ignore_targets(patterns, remove=remove)
         if remove:
             agent = agent.sync_installation(place.root, [place.harness],
@@ -706,15 +846,28 @@ def ignore(project: str | Path, patterns: Sequence[str], *, remove: bool = False
         return agent
 
 
+def _released(workspace: Path, version: str) -> AgentConfig:
+    """The configuration of release ``version``. The first version was adopted, not released: it has no branch."""
+    refs = {name: ref for name, (_, ref) in release_refs(workspace).items()}
+    found = agent_at(workspace, refs[version]) if version in refs else None
+    if found is None:
+        for commit_id in _git(workspace, "rev-list", "--reverse", _main(workspace)).decode().split():
+            if (first := agent_at(workspace, commit_id)) is not None:
+                refs, found = {first.version or "": "", **refs}, first if first.version == version else None
+                break
+    if found is None:
+        raise ValueError(f"no release {version}; there are {', '.join(refs)}")
+    return found
+
+
 def rollback(project: str | Path, version: str) -> Applied:
     """Install release ``version`` again, as a new version on top of the installed one (history is kept)."""
     place = _place(project)
     workspace = place.workspace
     with _locked(place.cache):
-        _no_proposal(workspace)
-        old = agent_at(workspace, branch_name(workspace, "release", version))
-        if old is None:
-            raise ValueError(f"no release {version}")
+        _settle(place.workspace)
+        _no_proposal(place)
+        old = _released(workspace, version)
         current = AgentConfig.from_workspace(workspace)
         restored = current.model_copy(update={key: getattr(old, key) for key in (
             "skills", "context", "resources", "extensions", "hooks", "mcps", "owns_hooks")})
@@ -722,8 +875,13 @@ def rollback(project: str | Path, version: str) -> Applied:
         from honed.resources.git import commit_configuration
 
         commit_configuration(restored, f"Roll back to {version}", author="user")
-        released = AgentConfig.from_workspace(workspace).release(include_scales=True)
+        following = bump_version(current.version, "patch")
+        _drop_unfinished_release(workspace, following)
+        marker = place.cache / APPLYING  # If this stops, ``apply`` finishes it, and does not push it either.
+        marker.write_text(json.dumps({"version": following, "push": False}), encoding="utf-8")
+        released = AgentConfig.from_workspace(workspace).release(following, include_scales=True)
         released.install(place.harness, place.root, force=True)
+        marker.unlink()
         return Applied(released.version or "", (place.harness,))
 
 
@@ -735,6 +893,7 @@ def status(project: str | Path = ".") -> dict[str, Any]:
     recipe = recipe_folder(place.root, place.harness) / "evolve.py"
     return {"project": str(place.root), "harness": place.harness, "agent": agent.name,
             "installed": main.version if main else None, "proposal": _proposal_version(place.workspace),
+            "unfinished": _not_installed(place),  # Released, and not installed: ``apply`` finishes it.
             "runtime": recipe_runtime(recipe), "recipe": str(recipe), "remote": remote_of(place.root),
             "ignored": agent.ignore,
             "skills": sorted(agent.skills), "context": sorted(agent.context), "hooks": sorted(agent.hooks),

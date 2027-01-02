@@ -417,27 +417,24 @@ def test_an_open_proposal_is_finished_by_hand_first(left_open, monkeypatch, stop
         if stopped == "before its branch":
             workspace_git(folder, "branch", "-D", "release/1.0.1")
     ways = refused_by_hand(*left_open)
-    assert list(ways) == ["to release it", "to drop it"]
+    assert ways == {"to release it": ["honed evolve apply"], "to drop it": ["honed evolve discard"]}
     carry_out(folder, ways[way], monkeypatch)
     finishes(go_on(), made, log, 2)
 
 
-def test_a_release_left_by_a_discarded_proposal_is_removed_by_hand_first(left_open, monkeypatch):
+def test_a_discarded_proposal_leaves_nothing_of_its_half_made_release(left_open, monkeypatch):
     folder, go_on, log = left_open
     stop_in_release(folder, monkeypatch)
     honed.evolve.discard(folder / "project")
-    ways = refused_by_hand(*left_open)
-    assert list(ways) == ["to remove it"]
-    carry_out(folder, ways["to remove it"], monkeypatch)
     finishes(go_on(), DROPPED, log, 2)
 
 
-def test_a_release_stopped_just_before_main_moved_is_removed_by_hand_and_made_again(left_open, monkeypatch):
+def test_a_release_stopped_just_before_main_moved_is_an_open_proposal_again(left_open, monkeypatch):
     folder, go_on, log = left_open
     stop_in_release(folder, monkeypatch)
-    workspace_git(folder, "checkout", "-q", "main")
-    carry_out(folder, refused_by_hand(*left_open)["to remove it"], monkeypatch)
-    finishes(go_on(), RELEASED, log, 3)  # The proposal was never dropped, so its group is curated again.
+    workspace_git(folder, "checkout", "-q", "main")  # As a release of an earlier honed left it.
+    carry_out(folder, refused_by_hand(*left_open)["to release it"], monkeypatch)
+    finishes(go_on(), RELEASED, log, 2)
 
 
 def test_a_release_that_was_not_installed_is_installed(left_open, monkeypatch):
