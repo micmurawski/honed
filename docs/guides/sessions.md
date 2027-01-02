@@ -182,8 +182,9 @@ Use example event IDs with `honed sessions show` to inspect source records.
 The AEG adds `--abstraction`, `--compare`, `--llm`,
 `--judge N` (model: `HONED_JUDGE_MODEL`), `--revisions PROJECT` (drift by release) and `--gold FILE`.
 
-To ask what is popular or why sessions fail, instead of drawing one graph, see
-[Find patterns across sessions](session-patterns.md).
+The same four graph methods also answer questions through [`honed s represent`](session-patterns.md).
+For example, pipe a selection to `honed s rp decision-trace actions status=failure` for failed actions and
+their evidence IDs. This works directly from the index. Use `graph query` below to search saved exports.
 
 ## Querying graph artifacts
 

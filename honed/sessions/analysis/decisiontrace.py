@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 
 from ..immutable import Record
 from ..models import Event
+from ..redact import Redaction
 from ..session import EventSequence, Trajectory
 from ..trajectories import _stream
 from .workgraph import WorkGraph, _compact, _mermaid_label, render_mermaid_png
@@ -79,9 +80,12 @@ class DecisionTrace:
         events: Sequence[Event | Record | Mapping[str, Any]],
         *,
         session_id: str | None = None,
+        redaction: Redaction | None = None,
     ) -> DecisionTrace:
         """Create the deterministic trace, reusing WorkGraph redaction and event filtering."""
-        source_graph = WorkGraph.from_events(events, session_id=session_id)
+        source_graph = WorkGraph.from_events(
+            events, session_id=session_id, redactor=redaction.value if redaction is not None else None
+        )
         event_records = [
             Event.model_validate(item.model_dump(mode="json") if hasattr(item, "model_dump") else item)
             for item in events

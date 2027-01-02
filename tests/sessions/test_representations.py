@@ -110,7 +110,7 @@ def recorded(harness, tmp_path):
 def test_every_method_uses_the_same_recordings_and_agent_interface(tmp_path):
     histories = [recorded(harness, tmp_path) for harness in NATIVE]
     methods = {name: create_representation(histories, name, **OPTIONS.get(name, {})) for name in METHODS}
-    assert set(methods) == {*OPTIONS, "aeg"}
+    assert set(methods) == {*OPTIONS, "aeg", "weighted", "workgraph", "decision-trace"}
     assert all(isinstance(method, Representation) and isinstance(method, Analysis) for method in methods.values())
     assert {tool["name"].split("__")[0] for tool in tools(methods.values())} == set(METHODS)
     graph, paths = methods["aeg"], methods["global_cot"]

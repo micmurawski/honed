@@ -2,7 +2,8 @@
 
 from .decisiontrace import DecisionEdge, DecisionNode, DecisionTrace
 from .export import export_workgraphs
-from .representation import Analysis, Answer, QuerySpec, Representation, create_representation
+from .representation import Analysis, Answer, GraphRepresentation, QuerySpec, Representation, create_representation
+from .session_graphs import DecisionTraceView, WorkGraphView
 from .weighted_patterns import (
     TraceExample,
     WeightedActivity,
@@ -27,6 +28,8 @@ __all__ = [
     "DecisionEdge",
     "DecisionNode",
     "DecisionTrace",
+    "DecisionTraceView",
+    "GraphRepresentation",
     "OverviewItem",
     "QuerySpec",
     "Representation",
@@ -37,6 +40,7 @@ __all__ = [
     "WeightedTransition",
     "WorkEdge",
     "WorkGraph",
+    "WorkGraphView",
     "WorkNode",
     "create_representation",
     "export_weighted_pattern_view",

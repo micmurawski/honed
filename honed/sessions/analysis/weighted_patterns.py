@@ -6,13 +6,20 @@ import html
 import json
 from collections import defaultdict
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
+from itertools import islice
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, Self
 
 from ..models import Event
+from ..redact import Redaction
 from ..session import Session
+from .representation import Answer, GraphRepresentation, _count, answers
 from .workgraph import WorkGraph, _mermaid_label, render_mermaid_png
+
+if TYPE_CHECKING:
+    from ..threads import Thread
+    from .representations.figures import Figure
 
 CaseScope = Literal["session", "trajectory", "thread"]
 
@@ -87,13 +94,33 @@ def _activity(event: Event) -> str:
     return event.kind
 
 
-class WeightedPatternView:
+class WeightedPatternView(GraphRepresentation):
     """Weighted contiguous activity patterns derived from indexed sessions.
 
     Pattern lengths count adjacent normalized activities within one recorded run
     stream. Occurrences count matching windows; cases count distinct sessions or
     trajectories or threads containing a pattern. Examples retain bounded source event IDs.
     """
+
+    method = "weighted"
+
+    @classmethod
+    def _from_selection(
+        cls,
+        histories: list[Session | Thread],
+        *,
+        redaction: Redaction | None,
+        case_scope: CaseScope = "session",
+        **options: Any,
+    ) -> Self:
+        if case_scope not in {"session", "trajectory", "thread"}:
+            raise ValueError("case_scope must be session, trajectory, or thread")
+        sessions = [h for h in histories if isinstance(h, Session)]
+        if len(sessions) == len(histories) and case_scope != "thread":
+            return cls.from_sessions(sessions, case_scope=case_scope, redaction=redaction, **options)
+        # A mixed selection counts each thread separately, including subagents of selected sessions.
+        threads = [t for h in histories for t in (h.threads if isinstance(h, Session) else [h])]
+        return cls.from_threads(threads, redaction=redaction, **options)
 
     def __init__(
         self,
@@ -146,7 +173,8 @@ class WeightedPatternView:
         case_scope: CaseScope = "session",
         pattern_lengths: tuple[int, ...] = (2,),
         examples_per_edge: int = 3,
-    ) -> WeightedPatternView:
+        redaction: Redaction | None = None,
+    ) -> Self:
         """Build a deterministic view, streaming one session at a time."""
         if case_scope not in {"session", "trajectory", "thread"}:
             raise ValueError("case_scope must be session, trajectory, or thread")
@@ -202,6 +230,8 @@ class WeightedPatternView:
                         continue
                     event = event_by_id[node.event_ids[0]]
                     key = _activity(event)
+                    if redaction is not None:
+                        key = redaction.text(key)
                     streams[(event.source_id, event.session_id, event.run_id)].append((event, key))
                     count = activity_counts[key]
                     count.occurrences += 1
@@ -253,14 +283,68 @@ class WeightedPatternView:
         *,
         pattern_lengths: tuple[int, ...] = (2,),
         examples_per_edge: int = 3,
-    ) -> WeightedPatternView:
+        redaction: Redaction | None = None,
+    ) -> Self:
         """Build one weighted-pattern case per execution thread."""
         return cls.from_sessions(
             threads,
             case_scope="thread",
             pattern_lengths=pattern_lengths,
             examples_per_edge=examples_per_edge,
+            redaction=redaction,
         )
+
+    def selection_summary(self, selected: int) -> str:
+        return f"{_count(self.case_count, self.case_scope + ' case')}, {_count(len(self.patterns), 'distinct pattern')}"
+
+    def _counts(
+        self, name: str, ranked: Iterable[WeightedActivity | WeightedPattern | WeightedTransition], top: int
+    ) -> Answer:
+        rows = [asdict(item) for item in islice(ranked, self._limit(top))]
+        text = f"Ranked by distinct {self.case_scope} cases, then by total occurrences."
+        return self._answer(name, text, rows, ["Sequences stay within one recorded run."])
+
+    @answers("Which recorded activities occurred in the most cases?", name="activities")
+    def popular_activities(self, top: int = 10) -> Answer:
+        ranked = sorted(self.activities, key=lambda a: (-a.cases, -a.occurrences, a.key))
+        return self._counts("activities", ranked, top)
+
+    def ranked_patterns(self) -> list[WeightedPattern]:
+        return sorted(self.patterns, key=lambda p: (-p.cases, -p.occurrences, len(p.activities), p.activities))
+
+    @answers("Which contiguous activity sequences recur across cases?", best=True, name="patterns")
+    def popular_patterns(self, length: int = 0, top: int = 10) -> Answer:
+        if length and length not in self.pattern_lengths:
+            raise ValueError(f"length {length} was not counted. Set pattern_lengths or use --pattern-length {length}")
+        ranked = (p for p in self.ranked_patterns() if not length or len(p.activities) == length)
+        return self._counts("patterns", ranked, top)
+
+    @answers("Which adjacent activities recur, overall or after a given source activity?", name="transitions")
+    def popular_transitions(self, source: str = "", top: int = 10) -> Answer:
+        if 2 not in self.pattern_lengths:
+            raise ValueError("transitions need pairs. Include 2 in pattern_lengths or use --pattern-length 2")
+        if source and not any(a.key == source for a in self.activities):
+            raise LookupError(f"unknown source activity {source!r}")
+        pairs = (t for t in self.transitions if not source or t.source == source)
+        ranked = sorted(pairs, key=lambda t: (-t.cases, -t.occurrences, t.source, t.target))
+        return self._counts("transitions", ranked, top)
+
+    def plot(self, title: str | None = None) -> Figure:
+        from .representations.figures import shares
+
+        rows = [
+            {
+                "label": " → ".join(p.activities),
+                "note": f"Occurrences {p.occurrences}",
+                "bars": [(None, p.cases, self.case_count)],
+            }
+            for p in self.ranked_patterns()[:15]
+        ]
+        subtitle = "Each case counts once per pattern, even when the sequence repeats."
+        if not rows:
+            subtitle = "No recorded run contained a sequence of the requested length."
+        unit = f"{self.case_scope} case" if self.case_count == 1 else f"{self.case_scope} cases"
+        return shares(title or "Most common activity sequences", subtitle, rows, unit=unit)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -289,10 +373,7 @@ class WeightedPatternView:
         }
 
     def to_markdown(self, *, limit: int = 100) -> str:
-        ranked = sorted(
-            self.patterns,
-            key=lambda pattern: (-pattern.cases, -pattern.occurrences, len(pattern.activities), pattern.activities),
-        )
+        ranked = self.ranked_patterns()
         lines = [
             "# WeightedPatternView",
             (

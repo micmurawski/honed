@@ -13,11 +13,11 @@ from collections.abc import Callable, Iterable, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Self
 
 from ...redact import Redaction
-from ...threads import selected_threads
-from ..representation import Answer, NotEnoughData, Representation, answers
+from ...threads import Thread, selected_threads
+from ..representation import Answer, GraphRepresentation, _count, answers
 from . import mining
 from .archetypes import archetypes as find_archetypes
 from .entities import entity_report
@@ -30,15 +30,10 @@ from .mining import Mined, contrast, loop_instances, mine
 from .states import abstract, check_abstraction, coarsen
 
 if TYPE_CHECKING:
+    from ...session import Session
     from ..representations.figures import Figure
-    from ..representations.steps import Outcomes, Tasks
 
 _ENDINGS = "AEG infers how each branch ended from recorded actions. A completed branch can still fail its task."
-
-
-def _count(number: int, unit: str) -> str:
-    plural = "branches" if unit == "branch" else unit + "s"
-    return f"{number} {unit if number == 1 else plural}"
 
 
 def sequences_of(cases: Sequence[Case], abstraction: str, labeler: LLMLabeler | None = None) -> list[CaseSequence]:
@@ -100,7 +95,7 @@ def intent_sample(sequences: Sequence[CaseSequence], *, size: int = 50, seed: in
 
 
 @dataclass
-class ExecutionGraphView(Representation):
+class ExecutionGraphView(GraphRepresentation):
     """Cases, their sequences, the aggregated state graph, and everything mined from it."""
 
     method = "aeg"
@@ -124,22 +119,16 @@ class ExecutionGraphView(Representation):
     notes: list[str] = field(default_factory=list)
 
     @classmethod
-    def from_histories(
+    def _from_selection(
         cls,
-        histories: Iterable[Any],
+        histories: list[Session | Thread],
         *,
-        outcomes: Outcomes = None,
-        tasks: Tasks = None,
-        redaction: Redaction | None = None,
+        redaction: Redaction | None,
         baseline: Iterable[Any] | None = None,
         **options: Any,
-    ) -> ExecutionGraphView:
+    ) -> Self:
         """Retain the original branches, user turns and usage that a step projection would discard."""
-        if outcomes is not None or tasks is not None:
-            raise ValueError("aeg describes recorded paths and cannot use outcome or task labels")
         threads = [t for history in histories for t in selected_threads(history)]
-        if not threads:
-            raise NotEnoughData("aeg needs at least one session or thread")
         reference = None if baseline is None else [t for history in baseline for t in selected_threads(history)]
         return cls.build(threads, redaction=redaction, baseline=reference, **options)
 
@@ -160,7 +149,7 @@ class ExecutionGraphView(Representation):
         judge_limit: int = 20,
         revision_of: Callable[[Case], str | None] | None = None,
         gold: str | Path | None = None,
-    ) -> ExecutionGraphView:
+    ) -> Self:
         """Run the pipeline over ``threads`` (``Thread`` objects); ``baseline`` threads are contrasted against them.
 
         ``compare`` is the abstraction validation re-checks patterns under (``auto``: ``phase``, or ``phase+outcome``
@@ -246,17 +235,14 @@ class ExecutionGraphView(Representation):
         return self._ranked("failure_modes", "failure modes", self.failures.modes if self.failures else [], top)
 
     def _ranked(self, name: str, what: str, rows: list[dict[str, Any]], top: int) -> Answer:
-        if top < 1:
-            raise ValueError("top must be positive")
         text = f"Showing {what} across {_count(len(self.cases), 'branch')}."
         if not rows:
             text = f"No {what} found across {_count(len(self.cases), 'branch')}."
-        return self._answer(name, text, deepcopy(rows[:top]), [_ENDINGS, *self.notes])
+        return self._answer(name, text, deepcopy(rows[: self._limit(top)]), [_ENDINGS, *self.notes])
 
     @answers("Which transitions occurred most often, overall or from a particular state?", best=True)
     def transitions(self, state: str = "", top: int = 10) -> Answer:
-        if top < 1:
-            raise ValueError("top must be positive")
+        self._limit(top)
         if state and state not in self.graph.nodes:
             raise LookupError(f"unknown state {state!r} in the {self.abstraction} graph")
         edges = self.graph.outgoing(state) if state else self.graph.edges.values()

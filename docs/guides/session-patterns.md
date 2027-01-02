@@ -25,6 +25,9 @@ with Sessions() as sessions:
 | **How did the branches end? Which full paths recurred?** | `aeg` | `overview`, `variants` |
 | **What followed a failed check? Where did the agent loop?** | `aeg` | `transitions state=TEST:fail`, `loops` |
 | **Which failure modes did the graph flag?** | `aeg` | `failure_modes` |
+| **Which activities and sequences recur? How many sessions contain them?** | `weighted` | `activities`, `patterns`, `transitions` |
+| **Which individual calls or results support a finding?** | `workgraph` | `overview`, `events`, `signals` |
+| **Which tool actions failed? What was each result?** | `decision-trace` | `overview`, `actions`, `signals` |
 | **What steps and paths are popular?** | `global_cot` | `popular_steps`, `popular_paths` |
 | **Will this session fail? When did it turn? How early can I tell?** | `divergent_paths` | `predict`, `timeline`, `early_warning` |
 | **Which sessions went like this one?** | `divergent_paths` | `similar` |
@@ -53,9 +56,13 @@ with Sessions() as store:
     graph = create_representation(histories, "aeg")
     print(graph.query("loops", top=5))
     graph.plot().html("transitions.html")
+    counts = create_representation(histories, "weighted", pattern_lengths=(2, 3))
+    print(counts.query("patterns", length=3, top=5))
+    traces = create_representation(histories, "decision-trace")
+    print(traces.query("actions", status="failure"))
     if len(histories) >= 2:
         steps = create_representation(histories, "deviance")
-        print([tool["name"] for tool in tools([graph, steps])])
+        print([tool["name"] for tool in tools([graph, counts, traces, steps])])
 ```
 
 **`aeg`** builds the same Abstract Execution Graph as [`honed s g aeg`](sessions.md#graphs-of-what-a-query-selected).
@@ -74,11 +81,40 @@ as `TEST`. The graph also supports `label` and `tail:K`. Transition probabilitie
 source, even with a small `top`. The chart counts each branch once per transition. For the full report, graph exports,
 and optional judges use `honed s g aeg`.
 
+**`weighted`** counts sequences of adjacent activities within one recorded run. If a shell call fails twice in
+one session and once in another, the pair `action:shell.exec → result:failure` has three occurrences in two
+cases. Cases default to sessions. Use `--case-scope trajectory` for prompt trajectories or `--case-scope thread`
+for individual threads. A selection that includes explicit threads counts threads, expanding any selected
+sessions into their threads. Each pattern includes example event IDs.
+
+```sh
+honed s q --json 'select:session' | honed s rp weighted transitions source=action:shell.exec
+honed s q --json 'select:session' | honed s rp weighted patterns --pattern-length 2 --pattern-length 3 length=3
+```
+
+By default the view counts pairs. Repeat `--pattern-length` to count several lengths. The `length` question
+parameter selects among the lengths already counted. Include length 2 when asking about transitions.
+
+**`workgraph`** and **`decision-trace`** keep one graph per selected session or thread. WorkGraph keeps the
+tool call and its result as separate events. DecisionTrace joins them into an action with both event IDs when
+the recording links them. Ask either method for `overview` or `signals`, or use `session=ID` to focus on one
+selected session or thread. In Python, `.graphs` gives the original graphs in input order.
+
+```sh
+honed s q --json 'harness:codex select:session' | honed s rp workgraph events kind=tool_result status=failure
+honed s q --json 'harness:codex select:session' | honed s rp decision-trace actions status=failure --json
+```
+
+All four graph methods work directly on indexed histories. Use [graph exports](sessions.md#graphs-of-what-a-query-selected)
+for individual diagrams and reports, and [`honed s g query`](sessions.md#querying-graph-artifacts) to search
+across saved graphs by shared evidence.
+
 ## Outcomes are yours
 
 AEG infers endings from observed actions. For example, a final reply after a passing test can give a branch the
-ending `completed` even if a different test is still broken. Its findings are signals to investigate. AEG does
-not accept `--outcomes`, `--tasks` or `--runs`, and only the methods that predict grades offer `reliability`.
+ending `completed` even if a different test is still broken. Its findings are signals to investigate. The four graph
+methods use recorded evidence alone. Only the step-based methods accept `--outcomes`, `--tasks` or `--runs`
+and offer `reliability`.
 
 For the step-based methods, questions about popularity need no grades. Comparing outcomes needs at least four
 passes and four failures. You can supply grades in either of these forms.
@@ -97,8 +133,8 @@ answers say so.
 Sessions of Claude, Codex, Pi, OpenCode and Antigravity can be compared in one batch. The three step-based
 methods read the final branch of each thread as **steps** with one vocabulary. Claude's `Bash` and Codex's
 `exec_command` are both `shell`, and a skill counts as loaded whether a tool loaded it or the agent read its
-`SKILL.md`. These methods also accept prepared `StepCase` objects. AEG needs a `Session` or `Thread` to retain
-branch history, user turns and usage information.
+`SKILL.md`. These methods also accept prepared `StepCase` objects. The graph methods need a `Session` or
+`Thread` so they can work with the original events, stream boundaries and source references.
 
 Harnesses still differ in what they can do. Codex reads files with shell commands, so it never "uses read". `deviance`
 and `global_cot`'s `outcome_steps` therefore compare sessions within a harness when enough of its sessions passed and

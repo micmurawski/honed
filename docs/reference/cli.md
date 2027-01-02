@@ -16,7 +16,7 @@ The index defaults to `$HONED_INDEX`, else `~/.honed/learning.sqlite`. It keeps 
 | `render [SESSION] [--trajectory N] [--through] [--format F] [--best-effort]` (alias `r`) | Markdown, or a harness's transcript format. |
 | `install [REFERENCES…] --to H [--trajectory N] [--through]` (alias `i`) | Install sessions where a harness can resume or fork them. |
 | `check RULES [--show broken\|unknown] [--rule ID] [--limit N] [--json]` (alias `c`) | [Whether the piped sessions kept to written instructions](../guides/sessions.md#check-instructions-against-sessions), given as rules. |
-| `represent METHOD [QUESTION] [NAME=VALUE…] [--abstraction A] [--outcomes F] [--tasks F] [--runs DIR] [--text T] [--llm] [--encoder F] [--html F] [--png F] [--json]` (alias `rp`) | [Analyze piped sessions](../guides/session-patterns.md) with `aeg`, `global_cot`, `divergent_paths` or `deviance`. Omit the question and output paths to list the method's questions. |
+| `represent METHOD [QUESTION] [NAME=VALUE…] [--abstraction A] [--pattern-length N]… [--case-scope S] [--outcomes F] [--tasks F] [--runs DIR] [--text T] [--llm] [--encoder F] [--html F] [--png F] [--json]` (alias `rp`) | [Analyze piped sessions](../guides/session-patterns.md) with `aeg`, `weighted`, `workgraph`, `decision-trace`, `global_cot`, `divergent_paths` or `deviance`. Omit the question and output paths to list the method's questions. |
 | `graph COMMAND` (alias `g`) | Graph the sessions a query selected, and query the graphs (`graph query`). |
 
 ```text

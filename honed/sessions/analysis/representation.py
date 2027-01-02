@@ -5,16 +5,23 @@ from __future__ import annotations
 import inspect
 from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass, field
-from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Protocol, Self, runtime_checkable
 
 if TYPE_CHECKING:
     from ..redact import Redaction
+    from ..session import Session
+    from ..threads import Thread
     from .representations.figures import Figure
     from .representations.steps import Outcomes, Tasks
 
 # The CLI can show its choices without loading the methods or their dependencies.
-METHOD_NAMES = ("global_cot", "divergent_paths", "deviance", "aeg")
+METHOD_NAMES = ("global_cot", "divergent_paths", "deviance", "aeg", "weighted", "workgraph", "decision-trace")
 METHODS: dict[str, type[Representation]] = {}
+
+
+def _count(number: int, unit: str) -> str:
+    plural = "branches" if unit == "branch" else unit + "s"
+    return f"{number} {unit if number == 1 else plural}"
 
 
 class UnsupportedQuery(ValueError):
@@ -51,11 +58,12 @@ class QuerySpec:
     params: dict[str, dict[str, Any]]
 
 
-def answers(question: str, best: bool = False) -> Callable:
-    """Mark a method as a question the representation can answer."""
+def answers(question: str, best: bool = False, *, name: str | None = None) -> Callable:
+    """Give a question a public name even when the view already uses that name for stored data."""
 
     def mark(fn: Callable[..., Answer]) -> Callable[..., Answer]:
         fn._query = (question, best)  # type: ignore[attr-defined]
+        fn._query_name = name or fn.__name__  # type: ignore[attr-defined]
         return fn
 
     return mark
@@ -101,16 +109,21 @@ class Representation(Analysis):
         raise NotImplementedError
 
     @classmethod
+    def _handlers(cls) -> dict[str, Any]:
+        return {
+            fn._query_name: fn for _, fn in inspect.getmembers(cls, inspect.isfunction) if hasattr(fn, "_query_name")
+        }
+
+    @classmethod
     def queries(cls) -> list[QuerySpec]:
         found = []
-        for name, fn in inspect.getmembers(cls, inspect.isfunction):
-            if hasattr(fn, "_query"):
-                params = {}
-                for p in list(inspect.signature(fn).parameters.values())[1:]:
-                    kind = "integer" if p.annotation in (int, "int") else "string"
-                    params[p.name] = {"type": kind, "required": p.default is p.empty}
-                question, best = fn._query
-                found.append(QuerySpec(name, question, best, params))
+        for name, fn in cls._handlers().items():
+            params = {}
+            for p in list(inspect.signature(fn).parameters.values())[1:]:
+                kind = "integer" if p.annotation in (int, "int") else "string"
+                params[p.name] = {"type": kind, "required": p.default is p.empty}
+            question, best = fn._query
+            found.append(QuerySpec(name, question, best, params))
         return found
 
     def query(self, name: str, /, **params: Any) -> Answer:
@@ -132,20 +145,57 @@ class Representation(Analysis):
                     params[key] = int(value)
                 except ValueError:
                     raise TypeError(f"{name}: {key} must be a whole number, not {value!r}") from None
-        return getattr(self, name)(**params)
+        return self._handlers()[name](self, **params)
 
     def plot(self, title: str | None = None) -> Figure:
         """The method's own picture, as a Figure with .html(path) and .png(path)."""
         raise NotImplementedError
 
     def _answer(self, name: str, text: str, rows: Iterable[dict[str, Any]] = (), caveats: Iterable[str] = ()) -> Answer:
-        question = getattr(type(self), name)._query[0]
+        question = self._handlers()[name]._query[0]
         return Answer(question, self.method, text, list(rows), list(caveats))
+
+
+class GraphRepresentation(Representation):
+    """A graph built from recorded evidence, preserving each method's selection and counting rules."""
+
+    @classmethod
+    def from_histories(
+        cls,
+        histories: Iterable[Any],
+        *,
+        outcomes: Outcomes = None,
+        tasks: Tasks = None,
+        redaction: Redaction | None = None,
+        **options: Any,
+    ) -> Self:
+        from ..session import Session
+        from ..threads import Thread
+
+        if outcomes is not None or tasks is not None:
+            raise ValueError(f"{cls.method} describes recorded activity and cannot use outcome or task labels")
+        selected = list(histories)
+        if not selected:
+            raise NotEnoughData(f"{cls.method} needs at least one session or thread")
+        for item in selected:
+            if not isinstance(item, (Session, Thread)):
+                raise TypeError(f"{cls.method} expected a Session or a Thread, got {type(item).__name__}")
+        return cls._from_selection(selected, redaction=redaction, **options)
+
+    @classmethod
+    def _from_selection(cls, histories: list[Session | Thread], *, redaction: Redaction | None, **options: Any) -> Self:
+        raise NotImplementedError
+
+    @staticmethod
+    def _limit(top: int) -> int:
+        if top < 1:
+            raise ValueError("top must be positive")
+        return top
 
 
 def methods() -> dict[str, type[Representation]]:
     """Load the registered methods only when a caller wants to build or discover one."""
-    from . import aeg  # noqa: F401
+    from . import aeg, session_graphs, weighted_patterns  # noqa: F401
     from .representations import deviance, divergent_paths, global_cot  # noqa: F401
 
     return METHODS

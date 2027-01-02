@@ -17,7 +17,7 @@ from honed.harnesses import HARNESSES, Harness
 from honed.utils import AliasedGroup
 
 from .analysis.export import export_workgraphs
-from .analysis.representation import METHOD_NAMES, create_representation, methods
+from .analysis.representation import METHOD_NAMES, GraphRepresentation, create_representation, methods
 from .analysis.weighted_patterns import WeightedPatternView, export_weighted_pattern_view
 from .events import UnsupportedConversion
 from .export import FORMATS
@@ -728,7 +728,7 @@ def _wrote(summary: str, output: Path, output_format: str | None) -> None:
 def _session_graphs(histories: list[Any], method: str, output_format: str | None, export_dir: Path | None, *,
                     png: bool, index: Path | None = None) -> None:  # fmt: skip
     from .analysis import graphstore
-    from .analysis.export import session_graph
+    from .analysis.session_graphs import session_graph
 
     if png and export_dir is None:
         raise click.UsageError("--png needs --export DIR")
@@ -765,11 +765,7 @@ def _weighted(histories: list[Any], output_format: str | None, export_dir: Path 
               top: int, index: Path | None = None) -> None:  # fmt: skip
     if png and export_dir is None:
         raise click.UsageError("--png needs --export DIR")
-    if all(isinstance(history, Session) for history in histories):
-        view = WeightedPatternView.from_sessions(histories, case_scope=case_scope, pattern_lengths=pattern_lengths)
-    else:
-        threads = [t for history in histories for t in (history.threads if isinstance(history, Session) else [history])]
-        view = WeightedPatternView.from_threads(threads, pattern_lengths=pattern_lengths)
+    view = WeightedPatternView.from_histories(histories, case_scope=case_scope, pattern_lengths=pattern_lengths)
     summary = (f"Aggregated {view.case_count} {view.case_scope} case(s) into {len(view.patterns)} pattern(s) "
                f"of lengths {view.pattern_lengths}.")  # fmt: skip
     if export_dir is not None:
@@ -787,10 +783,7 @@ def _weighted(histories: list[Any], output_format: str | None, export_dir: Path 
             return
     if output_format == "json":
         data = view.to_dict()
-        # Ranked as the Markdown table is: by case support, then occurrences.
-        ranked = sorted(data["patterns"], key=lambda p: (-p["cases"], -p["occurrences"], len(p["activities"]),
-                                                         p["activities"]))  # fmt: skip
-        data["patterns"] = ranked[:top]
+        data["patterns"] = view.query("patterns", top=top).rows
         click.echo(json.dumps(data, ensure_ascii=False, indent=2))
     elif output_format == "mermaid":
         click.echo(view.to_mermaid(limit=top))
@@ -877,6 +870,10 @@ def _aeg(store: Sessions, threads: list[Any], output_format: str | None, export_
 @click.option("--encoder", type=click.Path(exists=True, dir_okay=False, path_type=Path), multiple=True,
               help="divergent_paths: a trained encoder; repeat to average several.")
 @click.option("--abstraction", help="AEG state labels (phase, phase+outcome, label or tail:K).")
+@click.option("--pattern-length", "pattern_lengths", multiple=True, type=click.IntRange(min=2),
+              help="weighted: count sequences of this length. Repeat for several lengths (default 2).")
+@click.option("--case-scope", type=click.Choice(["session", "trajectory", "thread"]),
+              help="weighted: count sessions (default), trajectories or threads. Thread selections use threads.")
 @click.option("--html", type=click.Path(dir_okay=False, path_type=Path), help="Write the method's picture as a page.")
 @click.option("--png", type=click.Path(dir_okay=False, path_type=Path), help="Write the method's picture as a PNG.")
 @click.option("--json", "as_json", is_flag=True, help="Print the answer as JSON.")
@@ -884,24 +881,30 @@ def _aeg(store: Sessions, threads: list[Any], output_format: str | None, export_
 @_errors
 def represent_command(index: Path, method: str, question: str | None, parameters: tuple[str, ...],
                       outcomes: Path | None, tasks: Path | None, runs: Path | None, text: str | None, llm: bool,
-                      encoder: tuple[Path, ...], abstraction: str | None, html: Path | None, png: Path | None,
-                      as_json: bool) -> None:  # fmt: skip
+                      encoder: tuple[Path, ...], abstraction: str | None, pattern_lengths: tuple[int, ...],
+                      case_scope: str | None, html: Path | None, png: Path | None, as_json: bool) -> None:  # fmt: skip
     """Ask what the piped sessions have in common, and what goes with passing and failing.
 
     \b
     Methods, and what each is best for:
       aeg              execution branches, transitions, loops and recorded failure signals
+      weighted         recurring activity sequences, counted by occurrence and by case
+      workgraph        individual events, tool results and signals in each session or thread
+      decision-trace   tool actions paired with their results and supporting event IDs
       global_cot       what is popular: steps with similar text, and the stretches many sessions share
       divergent_paths  whether a session will fail, when it turned, and which others went like it
       deviance         why sessions fail: exact actions that separate failures from passes
 
-    Without QUESTION or a picture, lists the method's questions. AEG can describe one session and infers branch
-    endings from the transcript. Comparing graded outcomes with the other methods needs --outcomes or --runs
-    with at least 4 passes and 4 failures. Sessions of different harnesses can be piped in together.
+    Without QUESTION or a picture, lists the method's questions. Graph methods can describe one session.
+    Comparing graded outcomes with the three step methods needs --outcomes or --runs with at least
+    4 passes and 4 failures. Sessions of different harnesses can be piped in together.
 
     \b
       honed s represent deviance
       honed s q --json 'harness:codex select:session' | honed s represent aeg transitions state=TEST:fail
+      honed s q --json 'select:session' | honed s represent weighted patterns --pattern-length 3
+      honed s q --json 'select:session' | honed s represent workgraph events kind=tool_result
+      honed s q --json 'select:session' | honed s represent decision-trace actions status=failure
       honed s q --json 'after:30d select:session count:200' | honed s represent global_cot popular_steps top=20
       honed s q --json 'select:session count:200' | honed s represent deviance explain_failure --outcomes passed.json
       honed s q --json 'select:session count:200' | honed s represent deviance --runs out/dev --html why.html
@@ -917,11 +920,17 @@ def represent_command(index: Path, method: str, question: str | None, parameters
         raise click.UsageError("--text and --llm are for global_cot")
     if encoder and method != "divergent_paths":
         raise click.UsageError("--encoder is for divergent_paths")
-    if method == "aeg" and (outcomes or tasks or runs):
-        raise click.UsageError("aeg infers branch endings and cannot use --outcomes, --tasks or --runs")
+    if (outcomes or tasks or runs) and issubclass(methods()[method], GraphRepresentation):
+        raise click.UsageError(f"{method} describes recorded activity and cannot use --outcomes, --tasks or --runs")
     if abstraction is not None and method != "aeg":
         raise click.UsageError("--abstraction is for aeg")
+    if (pattern_lengths or case_scope) and method != "weighted":
+        raise click.UsageError("--pattern-length and --case-scope are for weighted")
     options: dict[str, Any] = {}
+    if pattern_lengths:
+        options["pattern_lengths"] = pattern_lengths
+    if case_scope:
+        options["case_scope"] = case_scope
     if abstraction is not None:
         options["abstraction"] = abstraction
     if text:

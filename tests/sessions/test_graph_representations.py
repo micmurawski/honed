@@ -1,0 +1,160 @@
+"""The same recorded events as weighted counts, individual events and linked actions."""
+
+import json
+
+import pytest
+from click.testing import CliRunner
+
+from honed.cli import main
+from honed.sessions import Session, Sessions
+from honed.sessions.analysis import (
+    DecisionTraceView,
+    GraphRepresentation,
+    WeightedPatternView,
+    WorkGraphView,
+    create_representation,
+)
+from honed.sessions.analysis.representations import NotEnoughData, StepCase, UnsupportedQuery, ask, tools
+from honed.sessions.redact import Redaction
+
+from . import test_graph_cli
+from .test_round_trip import ev
+
+index = test_graph_cli.index
+
+
+@pytest.fixture
+def histories(index):
+    with Sessions(index) as store:
+        yield [store.get(r["data"]["id"]) for r in json.loads(test_graph_cli.queried(index))["results"]]
+
+
+def represent(index, *args, query="select:session"):
+    return CliRunner().invoke(main, ["s", "--index", index, "rp", *args], input=test_graph_cli.queried(index, query))
+
+
+def test_weighted_questions_keep_the_original_counts_and_examples(histories, index):
+    view = create_representation(iter(histories), "weighted", pattern_lengths=(3, 2))
+    assert isinstance(view, WeightedPatternView)
+    assert view.query("activities", top="1").rows == [{"key": "action:shell.exec", "occurrences": 4, "cases": 2}]
+    assert isinstance(view.patterns, tuple) and isinstance(view.transitions, tuple)
+    pairs = view.query("patterns", length=2).rows
+    legacy = json.loads(test_graph_cli.graph(index, "weighted", "-o", "json").stdout)
+    assert json.loads(json.dumps(pairs)) == legacy["patterns"]
+    after_shell = view.query("transitions", source="action:shell.exec").rows
+    assert {p["source"] for p in after_shell} == {"action:shell.exec"}
+    assert {p["target"] for p in after_shell} == {"result:failure", "result:unreported"}
+    assert all(len(e["event_ids"]) == 2 for p in after_shell for e in p["examples"])
+    with pytest.raises(LookupError, match="unknown source"):
+        view.query("transitions", source="missing")
+    with pytest.raises(ValueError, match="not counted"):
+        view.query("patterns", length=4)
+    triples = create_representation(histories, "weighted", pattern_lengths=(3,))
+    with pytest.raises(ValueError, match="pairs"):
+        triples.query("transitions")
+
+
+def test_calls_and_results_stay_traceable_across_views(histories, index):
+    events = create_representation(histories, "workgraph")
+    decisions = create_representation(histories, "decision-trace")
+    assert isinstance(events, WorkGraphView) and isinstance(decisions, DecisionTraceView)
+    for view in (events, decisions):
+        exported = json.loads(test_graph_cli.graph(index, view.method, "-o", "json").stdout)["graphs"]
+        assert json.loads(json.dumps([g.to_dict() for g in view.graphs])) == [row["graph"] for row in exported]
+        assert [row["session_id"] for row in view.query("overview").rows] == [h.id for h in histories]
+        assert len(view.query("signals", session="aaaa").rows) == 1
+        with pytest.raises(LookupError, match="no selected"):
+            view.query("overview", session="elsewhere")
+    assert events.query("signals").rows == decisions.query("signals").rows
+    results = events.query("events", kind="tool_result", status="failure").rows
+    actions = decisions.query("actions", status="failure").rows
+    assert len(results) == len(actions) == 2
+    for result, action in zip(results, actions, strict=True):
+        assert result["session_id"] == action["session_id"]
+        assert len(action["event_ids"]) == 2 and result["event_ids"] == action["event_ids"][1:]
+    with pytest.raises(UnsupportedQuery, match="use decision-trace"):
+        events.query("actions")
+    choice = json.dumps({"tool": "decision-trace__actions", "input": {"status": "failure"}})
+    assert ask([events, decisions], "Which actions failed?", lambda _: choice).rows == actions
+
+
+def test_explicit_threads_and_multi_stream_sessions_keep_their_boundaries():
+    root = ev(0, role="user", text="Run tests")
+    child = ev(1, text="Worker result").model_copy(update={"run_id": "worker", "parent_run_id": root.run_id})
+    history = Session.from_events([root, child])
+    worker = next(t for t in history.threads if t.parent_id)
+    weighted = create_representation([history], "weighted")
+    assert weighted.case_count == 1 and len(weighted.walks) == 2
+    assert not weighted.query("patterns").rows  # No pair crosses the stream boundary.
+    threads = create_representation([history], "weighted", case_scope="thread")
+    assert threads.case_count == 2 and threads.case_scope == "thread"
+    assert create_representation([worker], "weighted").case_scope == "thread"
+    for method in ("workgraph", "decision-trace"):
+        view = create_representation([history, worker], method)
+        whole, single = view.query("overview").rows
+        assert whole["streams"] == 2 and whole["thread_id"] is None
+        assert single["streams"] == 1 and single["thread_id"] == worker.id
+        assert view.query("overview", session=worker.id).rows == [single]
+        assert view.query("overview", session=history.metadata.native_id).rows == [whole, single]
+
+
+@pytest.mark.parametrize(
+    ("method", "question"), [("workgraph", "events"), ("decision-trace", "actions"), ("weighted", "patterns")]
+)
+def test_one_history_is_enough_and_queries_respect_redaction(histories, method, question):
+    policy = Redaction(literals=("pytest", "1 failed", "shell.exec"))
+    view = create_representation(histories[:1], method, redaction=policy)
+    assert isinstance(view, GraphRepresentation)
+    answer = str(view.query(question))
+    assert "[REDACTED:literal]" in answer
+    assert "pytest" not in answer and "1 failed" not in answer and "shell.exec" not in answer
+    assert f"{method}__{question}" in {tool["name"] for tool in tools([view])}
+    with pytest.raises(NotEnoughData):
+        create_representation([], method)
+    with pytest.raises(TypeError, match="Session or a Thread"):
+        create_representation([StepCase("id", [])], method)
+    with pytest.raises(ValueError, match="labels"):
+        create_representation(histories, method, outcomes={})
+    with pytest.raises(ValueError, match="positive"):
+        view.query(question, top=0)
+
+
+@pytest.mark.parametrize(
+    ("method", "question"), [("weighted", "patterns"), ("workgraph", "events"), ("decision-trace", "actions")]
+)
+def test_cli_discovery_answers_and_figures(index, tmp_path, method, question):
+    listing = CliRunner().invoke(main, ["s", "represent", method])
+    assert listing.exit_code == 0 and question in listing.stdout
+    html, png = tmp_path / "plot.html", tmp_path / "plot.png"
+    output = represent(
+        index, method, question, "top=1", "--json", "--html", str(html), "--png", str(png), query="shell:pytest"
+    )
+    assert output.exit_code == 0, output.output
+    answer = json.loads(output.stdout)
+    assert answer["method"] == method and len(answer["rows"]) == 1
+    assert "<svg" in html.read_text() and png.read_bytes().startswith(b"\x89PNG")
+    if method != "weighted":
+        assert answer["rows"][0]["thread_id"]
+    assert "cannot use --outcomes" in represent(index, method, question, "--runs", str(tmp_path)).output
+
+
+def test_cli_weighted_options_only_apply_to_weighted(index):
+    output = represent(
+        index,
+        "weighted",
+        "patterns",
+        "--case-scope",
+        "trajectory",
+        "--pattern-length",
+        "2",
+        "--pattern-length",
+        "3",
+        "length=3",
+        "--json",
+    )
+    assert output.exit_code == 0, output.output
+    rows = json.loads(output.stdout)["rows"]
+    assert rows and all(len(r["activities"]) == 3 for r in rows) and "trajectory" in output.stderr
+    assert "are for weighted" in represent(index, "workgraph", "overview", "--case-scope", "thread").output
+    assert "are for weighted" in represent(index, "aeg", "loops", "--pattern-length", "3").output
+    assert "is for aeg" in represent(index, "weighted", "patterns", "--abstraction", "phase").output

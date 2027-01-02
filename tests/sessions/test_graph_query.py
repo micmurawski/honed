@@ -6,7 +6,7 @@ import pytest
 from click.testing import CliRunner
 
 from honed.cli import main
-from honed.sessions.analysis import graphquery, graphstore
+from honed.sessions.analysis import create_representation, graphquery, graphstore
 from honed.sessions.query import QuerySyntaxError
 
 from . import test_aeg
@@ -42,6 +42,24 @@ def test_one_directory_holds_every_kind(artifact):
     kinds = {m.data["kind"]: m for m in run(artifact, "select:graph count:100")}
     assert set(kinds) == {"aeg", "weighted", "workgraph", "decision-trace"}
     assert kinds["aeg"].data["walks"] == 12
+
+
+def test_graph_representations_and_saved_search_find_the_same_failed_tests(artifact, store):
+    histories = [store.get(record.id) for record in store.list()]
+    weighted = create_representation(histories, "weighted")
+    events = create_representation(histories, "workgraph").query("events", kind="tool_result", status="failure")
+    actions = create_representation(histories, "decision-trace").query("actions", status="failure")
+    pairs = weighted.query("transitions", source="action:shell.exec").rows
+    failed = next(pair for pair in pairs if pair["target"] == "result:failure")
+    matches = run(
+        artifact,
+        "aeg.label:TEST:fail workgraph.kind:tool_result decision-trace.kind:action "
+        "weighted.label:result:failure select:event count:100",
+    )
+    ids = {m.data["id"] for m in matches}
+    assert len(ids) == failed["occurrences"] == 18
+    assert len({m.data["session_id"] for m in matches}) == failed["cases"] == 12
+    assert ids == {row["event_ids"][0] for row in events.rows} == {row["event_ids"][1] for row in actions.rows}
 
 
 def test_exporting_a_kind_again_replaces_only_it(artifact, store):
