@@ -74,7 +74,7 @@ NATIVE = {  # How each harness names and spells: run pytest, read a file, load t
                ("Skill", {"skill": "tdd"})],
     "codex": [("exec_command", {"cmd": "pytest -q", "workdir": "/work", "yield_time_ms": 1000}),
               ("exec_command", {"cmd": "cat /work/a.py"}),
-              ("exec_command", {"cmd": "sed -n 1,200p .codex/skills/tdd/SKILL.md"})],
+              ("exec_command", {"cmd": "sed -n 1,200p .agents/skills/tdd/SKILL.md"})],
     "pi": [("bash", {"command": "pytest -q", "timeout": 5}), ("read", {"path": "a.py"}),
            ("read", {"path": "/work/.pi/skills/tdd/SKILL.md"})],
     "opencode": [("bash", {"command": "pytest -q", "description": "Run tests"}), ("read", {"filePath": "/work/a.py"}),

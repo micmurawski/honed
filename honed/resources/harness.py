@@ -24,6 +24,7 @@ import fnmatch
 import hashlib
 import json
 import os
+import posixpath
 import re
 import tomllib
 from collections.abc import Collection, Iterable
@@ -92,7 +93,7 @@ class HarnessLayout:
 
     def location(self, kind: str) -> str:
         """Directory of ``skills``, ``rules``, ``workflows``, or ``commands``."""
-        return f"{self.base}/{self.locations.get(kind, kind)}"
+        return posixpath.normpath(f"{self.base}/{self.locations.get(kind, kind)}")
 
 
 HARNESSES: dict[str, HarnessLayout] = {
@@ -112,7 +113,7 @@ HARNESSES: dict[str, HarnessLayout] = {
         mcp_file=".codex/config.toml",
         hooks_format="nested",
         mcp_format="toml",
-        locations={"commands": "prompts"},
+        locations={"skills": "../.agents/skills", "commands": "prompts"},
         context_files=("AGENTS.md",),
     ),
     "antigravity": HarnessLayout(
@@ -144,9 +145,12 @@ def global_layout(harness: Harness, *, home: str | Path | None = None) -> tuple[
         layout = HarnessLayout("claude", ".", hooks_file="settings.json", mcp_file=None, hooks_format="nested",
                                mcp_type_key="type", context_files=("CLAUDE.md",))
     elif harness == "codex":
-        root = Path(env["CODEX_HOME"]).expanduser() if env.get("CODEX_HOME") else base / ".codex"
+        custom_home = env.get("CODEX_HOME")
+        root = Path(custom_home).expanduser() if custom_home else base / ".codex"
         layout = HarnessLayout("codex", ".", hooks_file="hooks.json", mcp_file="config.toml", hooks_format="nested",
-                               mcp_format="toml", locations={"commands": "prompts"}, context_files=("AGENTS.md",))
+                               mcp_format="toml",
+                               locations={"skills": "skills" if custom_home else "../.agents/skills",
+                                          "commands": "prompts"}, context_files=("AGENTS.md",))
     elif harness == "pi":
         root = base / ".pi" / "agent"
         layout = HarnessLayout("pi", ".", hooks_file=None, mcp_file=None, locations={"commands": "prompts"},
@@ -578,7 +582,16 @@ def install(
     if conflicts and not force:
         raise InstallConflict(f"would overwrite files or entries not installed by honed: {sorted(conflicts)}")
 
+    shared_files = {
+        relative
+        for other_name, other in agents.items()
+        for other_harness, entry in other.get("harnesses", {}).items()
+        if other_name != agent.name or other_harness != harness.name
+        for relative in entry.get("files", [])
+    }
     for relative in sorted(owned_files - files.keys()):
+        if relative in shared_files:
+            continue
         if (stale := _destination(root, relative)).is_file():
             stale.unlink()
             _prune(stale.parent, root)
