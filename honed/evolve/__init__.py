@@ -9,6 +9,7 @@ from honed.sessions.reflections import Part, Partition
 
 from .defaults import FAILURE_MODES, SCHEMA, USEFULNESS
 from .estimate import Estimate
+from .loop import Looped, loop
 from .round import (
     Applied,
     Batch,
@@ -25,6 +26,7 @@ from .round import (
     status,
 )
 from .setup import Setup, adopt, evolve_skill, init_from_remote, install_evolve_skill, uninstall_evolve_skill
+from .spending import BudgetSpent, Spending
 
 __all__ = [
     "FAILURE_MODES",
@@ -32,13 +34,16 @@ __all__ = [
     "USEFULNESS",
     "Applied",
     "Batch",
+    "BudgetSpent",
     "Change",
     "Estimate",
     "Evolution",
+    "Looped",
     "Part",
     "Partition",
     "Proposal",
     "Setup",
+    "Spending",
     "adopt",
     "amend",
     "apply",
@@ -48,6 +53,7 @@ __all__ = [
     "ignore",
     "init_from_remote",
     "install_evolve_skill",
+    "loop",
     "rollback",
     "run",
     "status",

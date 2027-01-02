@@ -340,6 +340,34 @@ def evolve(ctx: click.Context, project: Path, as_json: bool, recipe: Path | None
     click.echo("See the diff with `honed evolve diff`; then `honed evolve apply` or `honed evolve discard`.")
 
 
+@evolve.command("loop", aliases=["l"])
+@click.option("--recipe", required=True, type=click.Path(exists=True, dir_okay=False, path_type=Path),
+              help="A benchmark recipe, e.g. the project's copy of honed's evolve/recipes/benchmark.py.")
+@click.option("--rounds", type=click.IntRange(min=1), default=10, show_default=True, help="At most this many rounds.")
+@click.option("--budget", type=float, help="Stop when this much USD is spent (the harness must report its cost).")
+@click.option("--budget-tokens", type=int, help="Stop when this many tokens are spent.")
+@click.option("--patience", type=click.IntRange(min=1), default=3, show_default=True,
+              help="Stop after this many rounds in a row that release nothing.")
+@_json_option
+@click.pass_obj
+@_errors
+def loop_command(where: dict[str, Any], recipe: Path, rounds: int, budget: float | None, budget_tokens: int | None,
+                 patience: int, as_json: bool) -> None:
+    """Run rounds of a benchmark RECIPE without asking: each change that wins on dev and also gains on cases no round
+    has used is released and installed before the next round. Needs --budget or --budget-tokens. Never pushes."""
+    from .loop import loop
+
+    looped = loop(where["project"], recipe=recipe, rounds=rounds, budget=budget, budget_tokens=budget_tokens,
+                  patience=patience, echo=lambda line: click.echo(line, err=as_json))
+    if as_json:
+        click.echo(json.dumps(looped.to_dict(), indent=2))
+        return
+    if looped.unfinished:
+        click.echo("A round is still open, with every run it finished: the same command carries on with it.")
+    if looped.released:
+        click.echo("Commit the installed files. Report on the release once, on the test split: `honed benchmark test`.")
+
+
 @evolve.command("diff", aliases=["d"])
 @_json_option
 @click.pass_obj

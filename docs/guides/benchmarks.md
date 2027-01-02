@@ -138,6 +138,37 @@ Settings at the top of the recipe:
   `examples/legal-bench/Dockerfile` adds pandoc and Python's document libraries.
 - `PARALLEL`, `RETRIES` and the timeouts.
 
+## A loop
+
+`honed evolve loop` runs such rounds one after the other and releases each winner before the next round starts:
+
+```sh
+honed evolve loop --recipe benchmarks/evolve.py --rounds 10 --budget 50
+```
+
+Nobody reviews a change between rounds, so the loop is stricter than a round of its own:
+
+- **A winner must also gain on cases no round has used.** Winning on dev is partly luck, and more so the more changes
+  are tried there. The winner and the release both run on cases drawn at random from outside every split, as many as dev
+  has and as often. The change is released only if it scores above the release there too. `CONFIRM` in the recipe sets
+  how many. Each decision draws new cases; when too few are left, a round says so and spends nothing. A recipe that does
+  not confirm a winner leaves it open for you, and the loop stops.
+- **It needs a cap.** `--budget` (USD) or `--budget-tokens` caps what this command spends on runs, grading, reflections
+  and curations. A step that earlier runs price above what is left does not start. Once the cap is reached no new run
+  starts, but those under way finish, so up to `PARALLEL` runs may go over. `--budget` needs a harness that reports its
+  cost, which a `JUDGE` model does not: use tokens there. A run that reports nothing, such as one stopped by its time
+  limit, is counted as the dearest one so far.
+- **It stops by itself** after `--rounds`, after 3 rounds in a row that release nothing (`--patience`), at the cap, or
+  at a usage limit. After the last two the round stays open, and the same command carries on with it.
+
+The loop installs each release in the project, never pushes, and never runs the test split. Report on the last release
+once with `honed benchmark test`. The report marks the runs on fresh cases as held out: they place no node, and no
+curator reads them.
+
+A round with a winner costs three times what running dev once does: the change on dev, then the change and the release
+on as many fresh cases. The first round also runs the release on dev. Try the recipe by hand first: a loop repeats
+whatever a single round does, wrong or right.
+
 ## The test split
 
 The loop never reads test: `Suite.evals("test")` refuses. Report on it once per release:

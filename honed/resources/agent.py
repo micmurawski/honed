@@ -369,12 +369,13 @@ class AgentConfig(BaseModel):
                 refused[reflection.id] = str(error)
         return refused
 
-    def reflections(self, schema: Any) -> list[Reflection]:
-        """The reflections on sessions the journal keeps for this agent's revision, read with ``schema``."""
+    def reflections(self, schema: Any, *, revision: str | None = None) -> list[Reflection]:
+        """The reflections on sessions the journal keeps for this agent's revision, or for ``revision`` (the one a
+        candidate was curated from), read with ``schema``."""
         from honed.reflection import Reflection
 
         return [Reflection.from_dict(kept.model_dump(mode="json"), schema) for kept in self.journal.reflections
-                if kept.revision == self.revision and kept.session is not None]
+                if kept.revision == (revision or self.revision) and kept.session is not None]
 
     def release(
         self,
