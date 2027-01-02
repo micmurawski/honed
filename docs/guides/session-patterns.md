@@ -113,6 +113,10 @@ All four graph methods work directly on indexed histories. Use [graph exports](s
 for individual diagrams and reports, and [`honed s g query`](sessions.md#querying-graph-artifacts) to search
 across saved graphs by shared evidence.
 
+For Codex, the index reads command exit codes from both JSON results and native CLI headers. A command
+still running has no final exit status. If results were indexed with an older parser, run `honed s sync`
+with the original logs available. Export the graphs again to refresh saved search results.
+
 ## Outcomes are yours
 
 AEG infers endings from observed actions. For example, a final reply after a passing test can give a branch the

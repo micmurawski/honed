@@ -88,6 +88,8 @@ def test_results_that_say_how_far_they_go():
     assert label("pytest", header + "Process exited with code 0\nOutput:\nx", **codex) == "TEST:ok"
     assert label("pytest", header + "Process running with session ID 7\nOutput:\n", **codex) == "TEST:unknown"
     assert label("pytest", "Exit code: 2\nWall time: 1 seconds\nOutput:\nx", **codex) == "TEST:fail"
+    assert label("pytest", "Exit code: 2", **codex) == "TEST:fail"
+    assert label("pytest", header + "Process exited with code 1\n", **codex) == "TEST:fail"
     printed = header + "Process exited with code 0\nOutput:\nProcess exited with code 1"
     assert label("pytest", printed, **codex) == "TEST:ok"
 

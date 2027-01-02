@@ -19,6 +19,7 @@ from honed.sessions.redact import Redaction
 
 from . import test_graph_cli
 from .test_round_trip import ev
+from .test_sessions import write_jsonl
 
 index = test_graph_cli.index
 
@@ -31,6 +32,39 @@ def histories(index):
 
 def represent(index, *args, query="select:session"):
     return CliRunner().invoke(main, ["s", "--index", index, "rp", *args], input=test_graph_cli.queried(index, query))
+
+
+def test_native_codex_exit_headers_agree_across_all_four_graphs(tmp_path):
+    root = tmp_path / "codex"
+    records = [{"type": "session_meta", "payload": {"id": "sample"}}]
+    for code in (1, 0):
+        call = {
+            "type": "function_call",
+            "name": "exec_command",
+            "call_id": f"call_{code}",
+            "arguments": json.dumps({"cmd": "python -m unittest"}),
+        }
+        output = (
+            f"Chunk ID: ff{code}\nWall time: 0.0300 seconds\nProcess exited with code {code}\n"
+            f"Original token count: 6\nOutput:\nProcess exited with code {1 - code}"
+        )
+        result = {"type": "function_call_output", "call_id": call["call_id"], "output": output}
+        records.extend({"type": "response_item", "payload": item} for item in (call, result))
+    write_jsonl(root / "rollout-sample.jsonl", records)
+    with Sessions(tmp_path / "codex.sqlite") as store:
+        store.add(root, harness="codex")
+        histories = [store.get("sample")]
+        aeg = create_representation(histories, "aeg")
+        assert aeg.query("transitions", state="TEST:fail").rows[0]["target"] == "TEST:ok"
+        weighted = create_representation(histories, "weighted")
+        transitions = weighted.query("transitions", source="action:shell.exec").rows
+        assert {t["target"] for t in transitions} == {"result:failure", "result:success"}
+        work = create_representation(histories, "workgraph")
+        trace = create_representation(histories, "decision-trace")
+        for status in ("failure", "success"):
+            (action,) = trace.query("actions", status=status).rows
+            (result,) = work.query("events", kind="tool_result", status=status).rows
+            assert action["event_ids"][1:] == result["event_ids"]
 
 
 def test_weighted_questions_keep_the_original_counts_and_examples(histories, index):

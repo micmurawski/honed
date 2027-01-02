@@ -10,6 +10,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from ...adapters import codex_exit_code
+
 OK, FAIL, UNKNOWN = "ok", "fail", "unknown"
 
 _HEREDOC = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_]\w*)\1")
@@ -20,7 +22,10 @@ _EXITS_SAVED = re.compile(r"^(?:exit|return)\s+[\"']?\$")  # exit $?, exit $code
 _PIPESTATUS = re.compile(r"pipestatus", re.IGNORECASE)
 _BACKGROUND = re.compile(r"^\s*(?:command running in background|command was (?:manually )?(?:moved to|backgrounded))",
                          re.IGNORECASE)  # fmt: skip
-_CODEX_HEADER = re.compile(r"\A(?:(?!Output:).*\n){0,8}?(?:Process exited with code|Exit code:)\s*(-?\d+)")
+# AEG also accepts abbreviated historical results as signals. The index requires the full native envelope.
+_CODEX_SHORT_EXIT = re.compile(
+    r"(?:(?:Chunk ID: |Wall time: )[^\n]*\n){0,2}(?:Process exited with code |Exit code: )(-?[0-9]{1,10})(?:\r?\n|\Z)"
+)
 _CODEX_RUNNING = re.compile(r"\A(?:(?!Output:).*\n){0,8}?Process running with session ID")
 
 _ANSI = re.compile(r"\x1b\[[0-9;]*m")
@@ -157,7 +162,9 @@ def stated(output: str, harness: str, status: str | None) -> str | None:
     if _BACKGROUND.match(output):
         return UNKNOWN
     if harness == "codex" and status is None:
-        if found := _CODEX_HEADER.match(output):
-            return OK if int(found.group(1)) == 0 else FAIL
+        if (code := codex_exit_code(output)) is not None:
+            return OK if code == 0 else FAIL
+        if short := _CODEX_SHORT_EXIT.match(output):
+            return OK if int(short[1]) == 0 else FAIL
         return UNKNOWN if _CODEX_RUNNING.match(output) else None
     return None

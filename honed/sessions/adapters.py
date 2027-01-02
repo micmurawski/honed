@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
@@ -317,8 +318,25 @@ class ClaudeAdapter(BaseAdapter):
         return [self.event(source, ref, data, metadata, kind="metadata")]
 
 
+# exec_command reports the exit after the wall time. Older shell results put it first.
+# Require the complete header so a command printing an exit code cannot set its own status.
+_WALL_TIME = r"Wall time: [0-9]+(?:\.[0-9]+)? seconds?\r?\n"
+_EXIT_CODE = r"(-?[0-9]{1,10})\r?\n"
+_CODEX_SHELL_HEADER = re.compile(
+    r"(?:Chunk ID: \S+\r?\n)?"
+    rf"(?:{_WALL_TIME}Process exited with code {_EXIT_CODE}|Exit code: {_EXIT_CODE}{_WALL_TIME})"
+    r"(?:Original token count: [0-9]+\r?\n)?Output:(?:\r?\n|\Z)"
+)
+
+
+def codex_exit_code(output: str) -> int | None:
+    """The recorded process exit in a native Codex text envelope, before any command output."""
+    header = _CODEX_SHELL_HEADER.match(output)
+    return int(header[1] or header[2]) if header else None
+
+
 class CodexAdapter(BaseAdapter):
-    version = "codex-3"
+    version = "codex-4"
 
     @staticmethod
     def result_text(output: Any) -> str:
@@ -342,6 +360,8 @@ class CodexAdapter(BaseAdapter):
     @staticmethod
     def result_status(output: Any) -> str | None:
         """Read explicit exit codes from tool envelopes, never error words in arbitrary output."""
+        if isinstance(output, str) and (code := codex_exit_code(output)) is not None:
+            return "success" if code == 0 else "failure"
         values = output if isinstance(output, list) else [output]
         codes = []
         for value in values:
