@@ -190,6 +190,11 @@ The same four graph methods also answer questions through [`honed s represent`](
 For example, pipe a selection to `honed s rp decision-trace actions status=failure` for failed actions and
 their evidence IDs. This works directly from the index. Use `graph query` below to search saved exports.
 
+Codex sometimes returns a process ID and collects the exit later through `write_stdin`. Inspect the intermediate
+records with `honed s rp workgraph events kind=tool_progress` on a piped selection. The final result belongs to
+the originating command. After upgrading, run `honed s sync` with the source logs available, then export the
+graphs again so queries use the updated links.
+
 ## Querying graph artifacts
 
 An export directory is an artifact: next to each kind's reports in `DIR/<kind>/` it holds `graphs.sqlite`, every
