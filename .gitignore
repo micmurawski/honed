@@ -24,6 +24,8 @@ venv/
 !/.claude/skills/
 /.claude/skills/*
 !/.claude/skills/factory/
+# ...and the toy project's skill, which the quickstart evolves
+!/examples/quickstart/project/.claude/skills/
 .codex/
 
 # Downloaded public history corpora and generated indexes
