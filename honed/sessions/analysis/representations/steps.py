@@ -204,7 +204,7 @@ def steps_from_events(events: Iterable[Event], *, cwd: str | None = None,
             if event.call_id:
                 calls[event.call_id] = step
                 scripts[event.call_id] = _command(_decoded(event))
-        elif event.kind == "tool_result":
+        elif event.kind in {"tool_progress", "tool_result"}:
             answered, row = calls.get(event.call_id or ""), canonical(event)
             if answered is not None and row is not None:
                 answered.output = clean((event.text or "")[:_OUTPUT_LIMIT])

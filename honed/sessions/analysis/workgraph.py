@@ -213,14 +213,12 @@ class WorkGraph:
         if redactor is None:
             from honed.sessions.redact import Redaction
 
-            redact = Redaction().graph_event
-        else:
-            redact = redactor
+            redactor = Redaction().graph_event
         parsed: list[Event] = []
         source: dict[str, dict[str, Any]] = {}
         for item in events:
             event = Event.model_validate(item.model_dump(mode="json") if hasattr(item, "model_dump") else item)
-            safe = redact(event.model_dump(mode="json"), counts)
+            safe = redactor(event.model_dump(mode="json"), counts)
             safe_event = Event.model_validate(safe)
             if safe_event.id in source:
                 raise ValueError(f"duplicate source event ID: {safe_event.id}")
@@ -290,8 +288,7 @@ class WorkGraph:
         edges: list[WorkEdge] = []
         event_node: dict[str, str] = {}
         event_by_id = {event.id: event for event in parsed}
-        call_nodes: dict[tuple[str, str, str, str], str] = {}
-        result_nodes: dict[tuple[str, str, str, str], str] = {}
+        pending: dict[tuple, str] = {}
         native_nodes: dict[tuple[str, str, str, str], str] = {}
         parent_links: list[tuple[str, str]] = []
 
@@ -316,10 +313,14 @@ class WorkGraph:
             nodes.append(node)
             event_node[event.id] = node_id
             stream = (event.source_id, event.session_id, event.run_id)
-            if event.kind == "tool_call" and event.call_id:
-                call_nodes[(*stream, event.call_id)] = node_id
-            elif event.kind == "tool_result" and event.call_id:
-                result_nodes[(*stream, event.call_id)] = node_id
+            if event.call_id:
+                key = (*_stream(event), event.call_id)
+                if event.kind == "tool_call":
+                    pending[key] = node_id
+                elif event.kind == "tool_progress" and key in pending:
+                    edges.append(WorkEdge(pending[key], node_id, "progress"))
+                elif event.kind == "tool_result" and key in pending:
+                    edges.append(WorkEdge(pending.pop(key), node_id, "returned"))
             if event.native_id:
                 native_nodes[(*stream, event.native_id)] = node_id
             if event.parent_native_id:
@@ -330,11 +331,6 @@ class WorkGraph:
             parent = native_nodes.get((child.source_id, child.session_id, child.run_id, parent_native_id))
             if parent and child_id in event_node:
                 edges.append(WorkEdge(parent, event_node[child_id], "parent"))
-
-        for key, call_node in call_nodes.items():
-            result_node = result_nodes.get(key)
-            if result_node:
-                edges.append(WorkEdge(call_node, result_node, "returned"))
 
         matches = []
         for stream_events in streams.values():

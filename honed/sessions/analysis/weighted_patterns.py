@@ -197,9 +197,12 @@ class WeightedPatternView(GraphRepresentation):
                 }
                 streams: dict[tuple[str, str, str], list[tuple[Event, str]]] = defaultdict(list)
                 for node in graph.nodes:
-                    if node.kind == "signal" or not node.event_ids:
+                    if node.kind in {"signal", "tool_progress"} or not node.event_ids:
                         continue
                     event = event_by_id[node.event_ids[0]]
+                    # Harness context (e.g. Codex's running-process list) is not an agent activity.
+                    if event.kind == "message" and event.role == "developer":
+                        continue
                     key = _activity(event)
                     if redaction is not None:
                         key = redaction.text(key)

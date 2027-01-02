@@ -15,7 +15,7 @@ from typing import Any
 
 from ...models import Event
 from ...redact import Redaction
-from .exits import FAIL, OK, stated, summary
+from .exits import FAIL, OK, UNKNOWN, stated, summary
 
 OUTPUT_LIMIT = 500  # Characters of a tool's output kept, plus its error lines.
 _ERROR_LINE = re.compile(
@@ -244,13 +244,20 @@ def canonical(event: Event, redaction: Redaction | None = None) -> CaseEvent | N
         row.command = _command(event)
         row.paths = _paths(event, arguments)
         row.args_summary = clean(_summary(event, arguments, row.command, row.paths))
+    elif event.kind == "tool_progress":
+        row.kind, row.call_id, row.result_status = "tool_progress", event.call_id, UNKNOWN
+        row.text = clean((event.text or "")[:OUTPUT_LIMIT])
     elif event.kind == "tool_result":
         head, errors = truncate_output(event.text or "")
-        failed = event.status == "failure" or (event.status is None and bool(_FAILED_START.match(head)))
         row.kind, row.tool_name, row.action_kind, row.call_id = "tool_result", event.tool_name, event.action_kind, \
             event.call_id  # fmt: skip
-        row.result_status = FAIL if failed else stated(event.text or "", event.harness, event.status) or OK
-        row.test_summary = summary(event.text or "")
+        # A normalized Codex result may be a list of blocks. Its display text has lost the envelope.
+        if event.harness == "codex" and event.status is None and raw.get("type") == "response_item":
+            row.result_status = UNKNOWN
+        else:
+            failed = event.status == "failure" or (event.status is None and bool(_FAILED_START.match(head)))
+            row.result_status = FAIL if failed else stated(event.text or "", event.harness, event.status) or OK
+            row.test_summary = summary(event.text or "")
         row.text, row.error_text = clean(head), clean(errors)
     elif (changed := _model_change(raw, event.native_type)) is not None:
         row.kind, row.model = "model_change", changed
