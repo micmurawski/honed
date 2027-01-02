@@ -161,6 +161,11 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Session graphs, failure findings and session representations no longer take a command's hidden failure for a pass.
+  `pytest | tail` ends as `tail` did, so failing tests were recorded as a success. Such a step is now `TEST:unknown`,
+  unless the test runner's own summary in the output says how it ended. The same goes for `; echo done`, `|| true`,
+  background commands, and Codex's exit codes written as text. `uv run pytest`, `.venv/bin/pytest`, `npx vitest` and the
+  like count as tests. **Graphs built before show other labels: build them again to compare.**
 - `honed evolve apply` can be run again after it stopped or its push failed: it does what was left. Before, a stopped one
   said "no proposal is open", its release branch blocked the next release, and when the release was made but not installed,
   **the next round took the old files for hand edits and undid the release**. `discard` drops a half-made release whole.
