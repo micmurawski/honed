@@ -1163,6 +1163,13 @@ refuses a configuration that quotes their cases. A **score** is the pooled
 rate less a price on tokens (and the all-pass rate, if weighed), and a candidate is promoted only when it beats
 the release by a margin.
 
+A **loop** (`honed evolve loop`) runs scored rounds without a person between
+them. It releases only a **confirmed** winner: one that beat the release on dev
+and also scores above it on **fresh** cases, drawn from outside every split and
+used for one decision only. Their verification is recorded as held out, with the
+ids of its cases, so a later draw leaves them out. A loop has a spending cap,
+and stops after a number of rounds in a row that release nothing.
+
 The `lab` format uses LAB's own text: a task's prompt is the system prompt of
 LAB's harness (`lab_core/harness/system_prompt.md` in the source), word for
 word, then the task's instructions. The text is not part of the configuration.
@@ -1178,6 +1185,8 @@ documents there.
 | Split | `benchmark.build(cases, by=…, test=…, harder=…, balance=…)` → ids; `benchmark.Split` is `split.json` |
 | Score | `benchmark.score(summary, weights)`; `benchmark.decide(candidate, incumbent, weights)` → `Decision` |
 | A round | `honed/evolve/recipes/benchmark.py`, run with `honed evolve --recipe` |
+| Fresh cases | `suite.fresh(count, agent=…, seed=…)`; `suite.fresh_labels(evals)` records them as used; `suite.unused(agent)` |
+| A loop | `evolve.loop(project, recipe=…, rounds=…, budget=… or budget_tokens=…, patience=3)` → `Looped`; a recipe calls `evolution.spend(usage, what)` and `evolution.confirm(why)` |
 
 ### Experiment
 

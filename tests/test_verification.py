@@ -186,6 +186,30 @@ def test_a_run_that_reaches_its_time_limit_fails_every_assertion(agent, tmp_path
         Verifier(runtime=Agent(), grader=Grader(), unsafe_host=True).verify(agent, evals, into=tmp_path / "out")
 
 
+def test_no_run_starts_once_progress_raises(agent, tmp_path):
+    """Also while an earlier run is still under way: that is how a spent budget stops the others."""
+    import threading
+
+    evals = Evals.load(write_evals(tmp_path / "skill", CASES))
+    stopped, started = threading.Event(), []
+
+    class Slow(Agent):
+        def task(self, *args, **kwargs):
+            started.append(1)
+            if len(started) == 1:
+                assert stopped.wait(20)
+            return super().task(*args, **kwargs)
+
+    def progress(run):
+        stopped.set()
+        raise RuntimeError("enough")
+
+    with pytest.raises(RuntimeError, match="enough"):
+        Verifier(runtime=Slow(), grader=Grader(), unsafe_host=True).verify(
+            agent, evals, baseline=agent, into=tmp_path / "out", runs=4, parallel=2, progress=progress)
+    assert len(started) == 2
+
+
 def test_unknown_tokens_are_not_zero(tmp_path):
     from honed.verification import Run
 
