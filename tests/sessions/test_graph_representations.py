@@ -250,6 +250,8 @@ def test_case_support_and_saved_walks_use_full_stream_identity(tmp_path, sids, r
     threads = graphquery.execute([tmp_path], "select:thread")
     assert len(threads) == 2 and {t.data["session_id"] for t in threads} == set(sids)
     assert all(t.data["walks"] == 4 for t in threads)
+    for entry in graphstore.read_manifest(tmp_path)["exports"].values():
+        assert len(entry["input"]["sessions"]) == len(set(entry["input"]["threads"])) == 2
 
 
 def test_steps_refuse_different_revisions_of_the_same_session_in_either_order():

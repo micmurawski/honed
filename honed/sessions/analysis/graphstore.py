@@ -30,9 +30,10 @@ from pathlib import Path
 from typing import Any
 
 from ..adapters import identity
+from ..session import session_source_key
 from ..threads import Thread
 
-VERSION = 1
+VERSION = 2
 STORE, MANIFEST = "graphs.sqlite", "manifest.json"
 KINDS = ("workgraph", "decision-trace", "weighted", "aeg")
 
@@ -262,9 +263,9 @@ def _inputs(histories: Sequence[Any]) -> dict[str, Any]:
     threads: list[str] = []
     for history in histories:
         session = getattr(history, "session", history)
-        sessions[session.id] = session.metadata.event_count
+        sessions[f"{session.source_key}:{session.id}"] = session.metadata.event_count
         if session is not history:
-            threads.append(history.id)
+            threads.append(identity(*history.key))
     digest = hashlib.sha256(_json([sorted(sessions.items()), sorted(threads)]).encode()).hexdigest()[:16]
     return {"sessions": sessions, "threads": threads, "digest": digest}
 
@@ -365,13 +366,20 @@ def stale(folder: Path, index: Path | None) -> list[str]:
     notes = []
     try:
         for kind, entry in manifest.get("exports", {}).items():
+            if entry.get("builder_version") != VERSION:
+                notes.append(f"{kind}: graph format changed, export again to refresh the evidence links")
+                continue
             sessions = entry["input"]["sessions"]
             changed = 0
-            for start in range(0, len(sessions), 500):
-                chunk = list(sessions)[start : start + 500]
-                rows = dict(connection.execute(
-                    f"SELECT id, event_count FROM sessions WHERE id IN ({','.join('?' * len(chunk))})",
-                    chunk).fetchall())  # fmt: skip
+            keys = list(sessions)
+            for start in range(0, len(keys), 500):
+                chunk = keys[start : start + 500]
+                placeholders = ",".join("?" * len(chunk))
+                found = connection.execute(
+                    f"SELECT id, harness, source_id, event_count FROM sessions WHERE id IN ({placeholders})",
+                    [key.partition(":")[2] for key in chunk],
+                )
+                rows = {f"{session_source_key(harness, source)}:{sid}": count for sid, harness, source, count in found}
                 changed += sum(rows.get(session) != sessions[session] for session in chunk)
             if changed:
                 notes.append(f"{kind}: {changed} session(s) changed or gone since {entry['built_at']}")
