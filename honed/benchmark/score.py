@@ -37,7 +37,7 @@ def score(summary: dict[str, Any], weights: Weights) -> float:
     """``summary`` is one configuration's ``Benchmark.summary``."""
     return round(weights.pooled * _mean(summary, "pooled_pass_rate")
                  + weights.all_pass * _mean(summary, "all_pass_rate")
-                 - weights.tokens_per_million * _mean(summary, "tokens") / 1e6, 4)
+                 - weights.tokens_per_million * _mean(summary, "tokens") / 1e6, 4) + 0.0  # Never -0.0.
 
 
 @dataclass(frozen=True)

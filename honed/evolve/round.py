@@ -5,7 +5,7 @@
     diff     the proposal against the installed release, with who changed what
     amend    commit the edits made in the workspace to the proposal, as the user's
     apply    release the proposal, move the workspace's ``main`` to it, install it, and push it (``--push``)
-    discard  drop the proposal
+    discard  drop the proposal, and record that it was refused and why, for later curators
     ignore   leave targets out of the configuration (or stop) — see ``AgentConfig.ignore_targets``
     rollback install an earlier release again, as a new version
 
@@ -50,6 +50,7 @@ from honed.resources.git import (
 from honed.resources.journal import Journal, Used, load_journal
 from honed.resources.ratings import RatingScale
 from honed.resources.reflection import ReflectionSchema
+from honed.resources.rejections import read_rejections, record_rejections, rejection
 from honed.resources.workspace import JOURNAL_FILE
 from honed.sessions import Session, Sessions, Thread, default_index
 from honed.sessions.query import quoted
@@ -79,6 +80,7 @@ class Evolution:
         self.estimated: Estimate | None = None
         self._reflections_registered = False
         self.reason: str | None = None
+        self.rejections: list[dict[str, Any]] = []  # By ``reject``; ``run`` records them when the round ends.
         self.found = 0  # How many sessions the last ``sessions`` call found.
         self.progress = progress or folder / "progress.html"  # The live page ``track`` writes.
         self.log_file = folder / "round.log"
@@ -192,6 +194,19 @@ class Evolution:
         """Whether a stopped round already curated ``candidate``: its journal records a curation the release's does
         not."""
         return bool(candidate.reload().journal.curations - self.release.journal.curations)
+
+    def reject(self, candidate: AgentConfig, reason: str, *, score: tuple[float, float] | None = None) -> None:
+        """Say that ``candidate`` was refused, and why, with its ``score`` and the release's if one decided. When the
+        round ends it is recorded in the workspace (``rejections.jsonl``), and later curators are shown it. Only for a
+        verdict on the change itself: not when its runs failed. ``reason`` must not quote a held-out case."""
+        root, workspace = candidate.workspace, self.release.workspace
+        assert root is not None and workspace is not None
+        commit_journal(root)
+        head = _git(root, "rev-parse", "HEAD").decode().strip()
+        base = _git(root, "merge-base", _git(workspace, "rev-parse", "HEAD").decode().strip(), head).decode().strip()
+        self.rejections.append(rejection(candidate.reload().revision, self.release.version, reason,
+                                         [vars(change) for change in _changes(root, base, head)],
+                                         round_id=self.round, score=score))
 
     def nothing(self, reason: str) -> None:
         """Say why the round proposes nothing (``propose`` then returns None)."""
@@ -499,6 +514,7 @@ def run(project: str | Path = ".", *, recipe: str | Path | Recipe | None = None,
         drifted = tuple(f"{entry.kind} {entry.target}" for entry in drift.entries)
         if result is None or result.revision == release.revision:
             _finish_round(workspace, folder, state_file)
+            record_rejections(workspace, evolution.rejections)
             return Proposal(None, release.version, evolution.reason or "the recipe proposed no change",
                             drift=drifted, conflicts=drift.conflicts, sessions=found,
                             progress=str(folder / "progress.html"), estimate=estimated)
@@ -506,6 +522,8 @@ def run(project: str | Path = ".", *, recipe: str | Path | Recipe | None = None,
         root_of_result = result.workspace
         assert root_of_result is not None
         commit_journal(root_of_result)
+        # With the proposal, not on main: apply only moves main forward. A discarded proposal's are carried over.
+        record_rejections(root_of_result, evolution.rejections)
         head = _git(root_of_result, "rev-parse", "HEAD").decode().strip()
         version = bump_version(release.version, "patch")
         _git(workspace, "branch", "-f", branch_name(workspace, "proposal", version), head)
@@ -606,17 +624,28 @@ def apply(project: str | Path = ".", *, push: bool | None = None) -> Applied:
         return Applied(released.version or version, (place.harness,), tuple(installed), remote if push else None)
 
 
-def discard(project: str | Path = ".") -> str:
-    """Drop the open proposal and its edits; the workspace goes back to the installed release."""
+def discard(project: str | Path = ".", reason: str | None = None) -> str:
+    """Drop the open proposal and its edits; the workspace goes back to the installed release. That it was refused, and
+    ``reason``, is recorded there (``rejections.jsonl``), so later curators do not propose it again."""
     place = _place(project)
     workspace = place.workspace
     with _locked(place.cache):
         version = _proposal_version(workspace)
         if version is None:
             raise ValueError("no proposal is open")
-        proposal_branch = _current_branch(workspace)
-        _git(workspace, "checkout", "-q", "--force", _main(workspace))
+        proposal_branch, main = _current_branch(workspace), _main(workspace)
+        head = _git(workspace, "rev-parse", "HEAD").decode().strip()
+        base = _git(workspace, "merge-base", main, head).decode().strip()
+        proposed, release = agent_at(workspace, head), agent_at(workspace, main)
+        why = (reason or "").strip()
+        _git(workspace, "checkout", "-q", "--force", proposal_branch)  # Its edits go, its own records are read.
+        refused = [*read_rejections(workspace), rejection(
+            proposed.revision if proposed else None, release.version if release else None,
+            f"discarded by the user: {why}" if why else "discarded by the user, who gave no reason",
+            [vars(change) for change in _changes(workspace, base, head)])]
+        _git(workspace, "checkout", "-q", "--force", main)
         _git(workspace, "clean", "-q", "-fd", "--", ".")
+        record_rejections(workspace, refused)
         _git(workspace, "branch", "-D", proposal_branch)
         return version
 

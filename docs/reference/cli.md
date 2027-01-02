@@ -43,7 +43,7 @@ honed setup [DIR] [--harness H] [--ignore PATTERN …] [--remote URL | --create-
 honed skills install self-evolve [--project DIR] --harness H [--runtime H] [--ignore PATTERN …] [--remote URL]
 honed skills uninstall self-evolve [--project DIR]
 honed evolve [--project DIR] [--json] [--recipe FILE] [--open] [--estimate]
-honed evolve diff | amend -m WHY | apply [--push/--no-push] | discard | status | ignore PATTERN… [--remove] | rollback VERSION
+honed evolve diff | amend -m WHY | apply [--push/--no-push] | discard [-m WHY] | status | ignore PATTERN… [--remove] | rollback VERSION
 honed evolve init | remote URL
 ```
 

@@ -918,6 +918,25 @@ reflection whose ratings are all dropped is left out; one that never had any is
 shown. A reduced weight shows only in the list of ratings so far, as it counts.
 Procedural curators are given the same reflections and items.
 
+After the configuration come the newest 20 **rejections** (`CurationContext.rejections`), when there are any.
+
+### Rejection
+
+A change that was tried and refused: by a benchmark round, because it did not
+score better or quotes a case, or by a person who discarded the proposal. It is
+one line of the workspace's `rejections.jsonl`, with the change's targets and
+reasons, the version it was made from, the verdict, and the scores when a score
+decided. Like `verifications.jsonl` it is beside the configuration, not part of
+it: recording one does not change the revision. A round's refusals are committed
+when it ends, on its proposal if it has one, so `main` still only moves forward.
+A curator may read the file, not edit it. Its prompt shows each refused
+configuration once, with its last verdict, and leaves out the one in use.
+
+| Concept | Python |
+| --- | --- |
+| Refusing | `evolution.reject(candidate, reason, score=…)` in a recipe; `evolve.discard(project, reason)` |
+| Reading | `honed.resources.rejections.read_rejections(root)`; `rejections_outline(records)` is what a curator is shown |
+
 ### Curation tools
 
 The two tools honed connects to the curator's run, as for the reflector's

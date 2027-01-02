@@ -19,7 +19,7 @@ All the work is done by the `honed evolve` command; your part is to run it and p
 | `/evolve diff` | `honed evolve diff` |
 | `/evolve amend` | `honed evolve amend -m "<why, in the user's words>"` |
 | `/evolve apply` | `honed evolve apply --json` (`--push` to push the workspace) |
-| `/evolve discard` | `honed evolve discard` |
+| `/evolve discard` | `honed evolve discard -m "<why, in the user's words>"` (without `-m` if they gave no reason) |
 | `/evolve ignore <pattern>` | `honed evolve ignore <pattern>` (`--remove` to stop ignoring) |
 | `/evolve status` | `honed evolve status` |
 

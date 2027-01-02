@@ -215,6 +215,56 @@ def test_only_held_out_runs_are_left_out_of_the_verifications():
     assert without_held_out("") == ""
 
 
+def refusal(number, **fields):
+    from honed.resources.rejections import rejection
+
+    change = {"target": "skill:retry#Retry > Limits", "kind": "modified", "reason": f"Idea {number}"}
+    return rejection(**{"revision": f"1.0.0@rev_{number}", "base": "1.0.0", "reason": f"Verdict {number}",
+                        "changes": [change], "at": datetime(2026, 1, 1 + number, tzinfo=UTC), **fields})
+
+
+def test_a_curator_is_shown_the_newest_refusals_each_change_once():
+    from honed.resources.rejections import load_rejections, rejections_outline
+
+    records = [refusal(n) for n in range(25)]
+    shown = rejections_outline(records)
+    assert shown.count("REJECTED") == 20 and shown.index("Idea 24") < shown.index("Idea 5") and "Idea 4\n" not in shown
+    again = refusal(26, revision="1.0.7@rev_3", score=(0.78, 0.8), reason="Verdict again")
+    twice = rejections_outline([refusal(3), again])
+    assert twice.count("REJECTED") == 1 and "(score 0.7800, the release's 0.8000: -0.0200): Verdict again" in twice
+    assert rejections_outline([refusal(3)], current="2.0.0@rev_3") == ""  # In use now, so not refused.
+    assert "…" in rejections_outline([refusal(1, reason="word " * 200)])
+    text = json.dumps(records[0]) + "\nnot json\n[]\n" + json.dumps(records[0]) + "\n"
+    assert load_rejections(text) == [records[0]]
+
+
+def test_a_curator_cannot_change_the_refusals(reviewed):
+    from honed.resources.rejections import read_rejections, record_rejections
+
+    workspace, reflection = reviewed
+    assert record_rejections(workspace.workspace, [refusal(1)]) and not record_rejections(
+        workspace.workspace, [refusal(1)])
+
+    def script(root, tool):
+        (root / "rejections.jsonl").write_text("")
+        edit(root, "max 3", "max 2")
+        assert "rejections.jsonl may not be edited" in tool("commit_change", message="Fewer")["text"]
+        tool("finish", summary="Done.")
+
+    runtime = ScriptedCurator(script)
+    curation = Curator(runtime=runtime).curate("Fix it.", [reflection], workspace)
+    assert "Idea 1" in runtime.sent[0]
+    assert "Idea 1" in show(workspace.workspace, curation.head, "rejections.jsonl")
+    assert read_rejections(workspace.workspace) == [refusal(1)]
+
+
+def test_without_refusals_the_prompt_does_not_mention_them(reviewed):
+    workspace, reflection = reviewed
+    runtime = ScriptedCurator(lambda root, tool: tool("finish", summary="Nothing."))
+    Curator(runtime=runtime).curate("Fix it.", [reflection], workspace)
+    assert "rejected before" not in runtime.sent[0]
+
+
 def test_nothing_changed_is_recorded_as_kept(reviewed):
     workspace, reflection = reviewed
     curation = Curator(runtime=ScriptedCurator(lambda root, tool: tool("finish", summary="One loop is not enough."))

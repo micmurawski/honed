@@ -24,6 +24,7 @@ Ratings are not in the files; ``agent_outline`` renders them (``RATINGS.md`` on 
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -215,11 +216,20 @@ def write_workspace(
     return root
 
 
-def _ensure_union_merge(path: Path) -> None:
-    """Add ``journal.jsonl merge=union`` to ``.gitattributes``, keeping whatever else it holds."""
+def _ensure_union_merge(path: Path, rule: str = UNION_MERGE) -> None:
+    """Add ``rule`` (``journal.jsonl merge=union``) to ``.gitattributes``, keeping whatever else it holds."""
     text = path.read_text(encoding="utf-8") if path.is_file() else ""
-    if UNION_MERGE not in (line.strip() for line in text.splitlines()):
-        path.write_text(text + ("" if not text or text.endswith("\n") else "\n") + UNION_MERGE + "\n", encoding="utf-8")
+    if rule not in (line.strip() for line in text.splitlines()):
+        path.write_text(text + ("" if not text or text.endswith("\n") else "\n") + rule + "\n", encoding="utf-8")
+
+
+def append_record(root: Path, name: str, record: Mapping[str, Any]) -> tuple[str, str]:
+    """Append ``record`` as a JSON line to ``name``, a file of records beside the configuration that git merges by
+    union. Returns the paths to commit."""
+    with (root / name).open("a", encoding="utf-8", newline="") as stream:
+        stream.write(json.dumps(record, ensure_ascii=False, sort_keys=True) + "\n")
+    _ensure_union_merge(root / GITATTRIBUTES, f"{name} merge=union")
+    return name, GITATTRIBUTES
 
 
 def read_workspace(

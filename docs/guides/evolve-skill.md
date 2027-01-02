@@ -52,7 +52,7 @@ remote (`--no-push` to hold it back).
 | `/evolve diff` | `honed evolve diff` | The proposal against the installed version, with who changed what. |
 | `/evolve amend` | `honed evolve amend -m WHY` | Commit the edits made in `.honed/workspace` to the proposal. |
 | `/evolve apply` | `honed evolve apply [--push]` | Release the proposal and install it; `--push` pushes the workspace. |
-| `/evolve discard` | `honed evolve discard` | Drop the proposal. |
+| `/evolve discard` | `honed evolve discard [-m WHY]` | Drop the proposal, and tell later curators it was refused and why. |
 | `/evolve ignore …` | `honed evolve ignore PATTERN… [--remove]` | Leave targets out of evolution. |
 | `/evolve status` | `honed evolve status` | Version, open proposal, harness, runtime, what is evolved and ignored. |
 | | `honed evolve rollback VERSION` | Install an earlier release again, as a new version. |
@@ -70,6 +70,11 @@ proposal you discard, or that changes nothing, still keeps its reflections on it
 reuses them instead of reflecting again. It does this when the session is unchanged (the same events), the
 configuration is the same revision, and the reflection prompt and schema are the same. Edit `prompts/reflect.md` and
 the sessions are reflected on afresh.
+
+What you refuse is remembered. `honed evolve discard -m "we need the third try on CI"` records the proposal's changes
+and your reason in the workspace's `rejections.jsonl`, and the next rounds' curators are shown the newest 20 refusals,
+marked as rejected. Without `-m` they are told that no reason was given. A recipe records its own refusals with
+`evolution.reject(candidate, reason, score=…)`; the [benchmark recipe](benchmarks.md) does.
 
 ## Reflecting during a session
 
