@@ -15,6 +15,7 @@ The index defaults to `$HONED_INDEX`, else `~/.honed/learning.sqlite`. It keeps 
 | `uses WORKSPACE [--project DIR]` (alias `u`) | Which sections of a workspace's configuration the project's sessions [used](../guides/sessions.md#which-sections-sessions-use), and in how many sessions. Without `--project`, the project is the one the workspace belongs to. Writes nothing. Only Claude Code sessions are examined so far. |
 | `render [SESSION] [--trajectory N] [--through] [--format F] [--best-effort]` (alias `r`) | Markdown, or a harness's transcript format. |
 | `install [REFERENCES…] --to H [--trajectory N] [--through]` (alias `i`) | Install sessions where a harness can resume or fork them. |
+| `represent METHOD [QUESTION] [NAME=VALUE…] [--outcomes F] [--tasks F] [--runs DIR] [--text T] [--llm] [--encoder F] [--html F] [--png F] [--json]` (alias `rp`) | [What the piped sessions have in common](../guides/session-patterns.md), and what goes with passing and failing. Without a question, the questions `METHOD` answers. |
 | `graph COMMAND` (alias `g`) | Graph the sessions a query selected, and query the graphs (`graph query`). |
 
 ```text

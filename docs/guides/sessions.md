@@ -182,6 +182,9 @@ Use example event IDs with `honed sessions show` to inspect source records.
 The AEG adds `--abstraction`, `--compare`, `--llm`,
 `--judge N` (model: `HONED_JUDGE_MODEL`), `--revisions PROJECT` (drift by release) and `--gold FILE`.
 
+To ask what is popular or why sessions fail, instead of drawing one graph, see
+[Find patterns across sessions](session-patterns.md).
+
 ## Querying graph artifacts
 
 An export directory is an artifact: next to each kind's reports in `DIR/<kind>/` it holds `graphs.sqlite`, every
@@ -216,6 +219,10 @@ use `->` (next) and `->>` (later), `*`, `A|B`, `!A`, `PREFIX*`, `^` and `$`; `lo
 finds repeated cycles; `reaches:"A ~> B"` follows edges. Numbers compare properties: `count>20`,
 `edge.probability<0.1`, `walk.steps>=40`. `--fields` lists everything. Queries warn when sessions an artifact
 was built from have changed in the index since.
+
+A step is `:ok` or `:fail` only when its record shows it. `pytest | tail` ends as `tail` did, whatever the tests did: it
+is `TEST:unknown`, unless the test runner's own summary ("2 failed, 10 passed in 1.2s") is in the output. `; echo done`,
+`|| true` and commands left running in the background hide a result the same way.
 
 ## Export and install
 

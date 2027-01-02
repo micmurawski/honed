@@ -7,6 +7,13 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `honed sessions represent` (Python: `create_representation(sessions, method).query(...)`) finds what a batch of
+  sessions has in common and what goes with passing and failing, by three methods: `global_cot` (popular steps and
+  paths), `divergent_paths` (will it fail, and when did it turn) and `deviance` (which actions separate failures from
+  passes). Sessions of different harnesses can be compared together. Outcomes are yours: a JSON file, or graded
+  benchmark runs (`--runs`). Pictures as HTML or PNG. `pip install honed` now also
+  installs `sentence-transformers`, `torch`, `scikit-learn` and `resvg-py`, which
+  brings an install to about 1 GB.
 - A round takes the reflections made before a hand edit (by `/reflect`, or by a round you discarded) for the sections
   the edit left as they were, instead of paying for new ones. The log, the curator's prompt and the report say so.
 - `honed evolve apply --push` without a proposal pushes the releases that were held back, e.g. a loop's. `honed evolve
@@ -154,6 +161,11 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Session graphs, failure findings and session representations no longer take a command's hidden failure for a pass.
+  `pytest | tail` ends as `tail` did, so failing tests were recorded as a success. Such a step is now `TEST:unknown`,
+  unless the test runner's own summary in the output says how it ended. The same goes for `; echo done`, `|| true`,
+  background commands, and Codex's exit codes written as text. `uv run pytest`, `.venv/bin/pytest`, `npx vitest` and the
+  like count as tests. **Graphs built before show other labels: build them again to compare.**
 - `honed evolve apply` can be run again after it stopped or its push failed: it does what was left. Before, a stopped one
   said "no proposal is open", its release branch blocked the next release, and when the release was made but not installed,
   **the next round took the old files for hand edits and undid the release**. `discard` drops a half-made release whole.

@@ -504,6 +504,16 @@ lossless for configuration content.
 | Evolution report | One HTML file (`honed report`) showing a workspace's history across branches: the evolution graph, each section's versions across a run, every change with its reason, ratings per section and revision, and the files at any revision. Built from the evolution dataset (`resources.evolution`). |
 | Evolution graph | The report's view of a workspace's history as the agent's evolution: each change commit a node, candidates as branches from their base, merges joined to the candidates they drew on (from the journal — dashed where git has no edge), releases as tags; bookkeeping commits hidden. Not a plain git commit graph. |
 
+### Session representations
+
+What one method found across a batch of sessions: not to be confused with the representations of an AgentConfig above.
+
+| Concept | What it is |
+| --- | --- |
+| **Step** (`sessions.analysis.representations.Step`) | One thing the agent did or said, in words every harness shares: `shell`, `read`, `edit`, a loaded skill. Built from normalized events, with each tool call joined to its answer, redacted, and with paths relative to the project. |
+| **Step case** (`StepCase`) | One session's main thread (or one thread) as steps, with the labels the caller gave it: its **outcome** (passed, failed or not known) and its **task**. honed never guesses an outcome from a transcript. |
+| **Session representation** (`Representation`) | A batch of step cases seen by one method (`global_cot`, `divergent_paths`, `deviance`). It answers a fixed list of typed questions with numbers, the sessions behind them and caveats, and refuses a question it is wrong for or has too little data for. Cases are compared within a harness and a task when enough of them have passes and failures. |
+
 ### Markers
 
 The workspace shows each target's **lineage ID** on the line that starts it, so

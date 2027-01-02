@@ -17,6 +17,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 
 from .events import Case, CaseEvent
+from .exits import OK, UNKNOWN, hidden, split
 
 USER_INTENTS = ("TASK_NEW", "CORRECTION", "CLARIFY", "APPROVE", "CONTINUE", "ABORT", "QUESTION")
 ASSISTANT_KINDS = ("PLAN", "EXPLAIN", "ASK_USER", "FINAL_SUMMARY")
@@ -28,7 +29,7 @@ class Action:
 
     label: str  # e.g. TEST:fail, EDIT:src, USER:CORRECTION, PLAN
     family: str  # The label's head: TEST, EDIT, USER, …
-    outcome: str | None = None  # ok, fail
+    outcome: str | None = None  # ok, fail, unknown (the command hides how it ended)
     start: str | None = None
     end: str | None = None
     event_ids: list[str] = field(default_factory=list)
@@ -71,7 +72,8 @@ _FAMILIES: list[tuple[str, re.Pattern[str]]] = [
         "test",
         re.compile(
             r"^(pytest|py\.test|tox|nox|jest|vitest|mocha|rspec|phpunit|ctest|"
-            r"(python3?|uv run( python3?)?) -m (pytest|unittest)|go test|cargo test|"
+            r"(python[\d.]*|uv run( python[\d.]*)?) -m (pytest|unittest)|go test|cargo (test|nextest)|"
+            r"coverage run (-\S+ )*-m (pytest|unittest)|"
             r"(npm|yarn|pnpm|bun)( run)? test|make (test|check))\b"
         ),
     ),
@@ -108,21 +110,52 @@ _FAMILIES: list[tuple[str, re.Pattern[str]]] = [
     ),
 ]
 _PRIORITY = ("test", "build", "install", "edit", "git", "run", "search", "other")
-_SPLIT = re.compile(r"\s*(?:&&|\|\||;|\||\n)\s*")
 _PREFIX = re.compile(r"^((cd|export|source|set|ulimit)\b[^&;|]*|[A-Z_][A-Z0-9_]*=\S*\s+|timeout\s+\d+\s+|time\s+|"
                      r"env\s+(\S+=\S+\s+)*)")  # fmt: skip
+# What only starts another command: ``uv run -q pytest``, ``npx vitest``, ``.venv/bin/python -m pytest``.
+_RUNNER = re.compile(
+    r"^(?:uv run(?:\s+(?:--(?:with|with-requirements|extra|group|only-group|python|project|directory|env-file|package)"
+    r"|-p)[ =]\S+|\s+-\S+)*|(?:poetry|pdm|pipenv|hatch|rye) run|npx(?:\s+-\S+)*|bunx|(?:pnpm|yarn) (?:exec|dlx)|"
+    r"bundle exec)\s+"
+)
+_BIN = re.compile(r"^(?:\S*/)?(?:bin|\.bin|Scripts)/(?=\S)")
+_SHELL_WORD = re.compile(r"^(?:\(|(?:if|then|else|elif|do|while|until|!)\s)\s*")
+
+
+def _family(part: str) -> str:
+    return next((name for name, pattern in _FAMILIES if pattern.match(part)), "other")
+
+
+def _classified(part: str) -> tuple[str, str] | None:
+    """A command's family and its text without setup prefixes (cd, export, env assignments)."""
+    part = part.strip()
+    while part and (match := _PREFIX.match(part) or _SHELL_WORD.match(part)) and match.end() > 0:
+        part = part[match.end() :].strip()
+    if not part:
+        return None
+    inner = _BIN.sub("", _RUNNER.sub("", part))
+    # The started command decides only when it is known: ``uv run app.py`` stays a run.
+    family = _family(inner) if inner != part else "other"
+    return (family if family != "other" else _family(part)), part
 
 
 def _parts(command: str) -> list[tuple[str, str]]:
-    """Each command of a script with its family, setup prefixes (cd, export, env assignments) removed."""
-    found = []
-    for part in _SPLIT.split(command.strip()):
-        part = part.strip().lstrip("(").strip()
-        while part and (match := _PREFIX.match(part)) and match.end() > 0:
-            part = part[match.end() :].strip()
-        if part:
-            found.append((next((name for name, pattern in _FAMILIES if pattern.match(part)), "other"), part))
-    return found
+    """Each command of a script with its family, setup prefixes removed."""
+    return [found for part in split(command) if (found := _classified(part.text)) is not None]
+
+
+def settled(command: str | None, result: CaseEvent) -> str | None:
+    """How a call ended, as far as its record shows. A shell script's recorded status is that of the whole script;
+    where that hides how the command that decides its family ended, a test runner's own summary in the output answers,
+    and otherwise the outcome is ``unknown``. A recorded failure is always kept."""
+    status = result.result_status
+    if command is None or status not in {OK, UNKNOWN}:
+        return status
+    family, parts = command_family(command), split(command)
+    deciding = [i for i, part in enumerate(parts) if (_classified(part.text) or ("",))[0] == family]
+    if status == OK and not any(hidden(parts, i) for i in deciding):
+        return OK
+    return (result.test_summary if family == "test" else None) or UNKNOWN
 
 
 def significant_part(command: str) -> str:
@@ -313,6 +346,7 @@ def label_case(case: Case, *, user_labels: dict[str, str] | None = None,
     attributed to the step it was spent on."""
     actions: list[Action] = []
     by_call: dict[str, Action] = {}
+    commands: dict[str, str | None] = {}
     events = case.events
     texts = [i for i, event in enumerate(events) if event.kind == "assistant_text" and event.text.strip()]
     last_text = texts[-1] if texts and not any(e.kind == "tool_call" for e in events[texts[-1] + 1 :]) else None
@@ -367,14 +401,15 @@ def label_case(case: Case, *, user_labels: dict[str, str] | None = None,
                                 tool=event.tool_name), event)  # fmt: skip
             if event.call_id:
                 by_call[event.call_id] = action
+                commands[event.call_id] = event.command
         elif event.kind == "tool_result":
             paired = by_call.get(event.call_id or "")
             if paired is None:
                 continue
-            paired.outcome = event.result_status
+            paired.outcome = settled(commands.get(event.call_id or ""), event)
             paired.end = event.timestamp or paired.end
             paired.event_ids.append(event.event_id)
-            if event.result_status == "fail" and event.error_text:
+            if paired.outcome == "fail" and event.error_text:
                 paired.sample = f"{paired.sample} ⟶ {event.error_text.splitlines()[0][:100]}"
         elif event.kind in {"compaction", "model_change", "api_error"}:
             name = {"compaction": "COMPACT", "model_change": "MODEL", "api_error": "API_ERROR"}[event.kind]
