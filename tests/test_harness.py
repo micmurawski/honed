@@ -15,6 +15,7 @@ from honed.resources import (
     installed_agents,
     uninstall,
 )
+from honed.resources.harness import global_layout
 from honed.resources.markdown import split_frontmatter
 
 FASTAPI = Path(__file__).resolve().parent / "fastapi"
@@ -36,6 +37,19 @@ def test_skills_use_standard_frontmatter(agent, harness, tmp_path):
     install(agent, harness, tmp_path)
     skill = tmp_path / HARNESSES[harness].location("skills") / "retry" / "SKILL.md"
     assert skill.read_text().startswith("---\nname: retry\ndescription: Retry things\nversion: '1'\n---\n")
+
+
+def test_codex_skills_use_the_repo_discovery_path(agent, tmp_path):
+    install(agent, "codex", tmp_path)
+    skill = tmp_path / ".agents/skills/retry/SKILL.md"
+    assert skill.is_file()
+    assert not (tmp_path / ".codex/skills/retry/SKILL.md").exists()
+
+
+def test_global_codex_skills_use_the_user_discovery_path(agent, tmp_path):
+    root, layout = global_layout("codex", home=tmp_path)
+    install(agent, layout, root)
+    assert (tmp_path / ".agents/skills/retry/SKILL.md").is_file()
 
 
 def test_claude_layout(agent, tmp_path):

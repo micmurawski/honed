@@ -1,6 +1,6 @@
 ---
 name: evolve
-description: Evolve this project's skills and instructions for HARNESS from the sessions run in it. Use when the user types /evolve, /evolve estimate, /evolve diff, /evolve amend, /evolve apply, /evolve discard, /evolve ignore or /evolve status, or asks to improve the project's agent configuration from past sessions.
+description: Evolve this project's skills and instructions for HARNESS from its sessions. Use when the user invokes /evolve in Claude Code or $evolve in Codex, with estimate, diff, amend, apply, discard, ignore or status, or asks to improve the project's agent configuration from past sessions.
 ---
 
 # Evolve
@@ -12,16 +12,16 @@ All the work is done by the `honed evolve` command; your part is to run it and p
 
 ## Commands
 
-| The user types | You run |
+| The user invokes | You run |
 |---|---|
-| `/evolve` | `honed evolve --json --open` |
-| `/evolve estimate` | `honed evolve --estimate` |
-| `/evolve diff` | `honed evolve diff` |
-| `/evolve amend` | `honed evolve amend -m "<why, in the user's words>"` |
-| `/evolve apply` | `honed evolve apply --json` (`--push` to push the workspace) |
-| `/evolve discard` | `honed evolve discard -m "<why, in the user's words>"` (without `-m` if they gave no reason) |
-| `/evolve ignore <pattern>` | `honed evolve ignore <pattern>` (`--remove` to stop ignoring) |
-| `/evolve status` | `honed evolve status` |
+| `/evolve` in Claude Code or `$evolve` in Codex | `honed evolve --json --open` |
+| `/evolve estimate` or `$evolve estimate` | `honed evolve --estimate` |
+| `/evolve diff` or `$evolve diff` | `honed evolve diff` |
+| `/evolve amend` or `$evolve amend` | `honed evolve amend -m "<why, in the user's words>"` |
+| `/evolve apply` or `$evolve apply` | `honed evolve apply --json` (`--push` to push the workspace) |
+| `/evolve discard` or `$evolve discard` | `honed evolve discard -m "<why, in the user's words>"` (without `-m` if they gave no reason) |
+| `/evolve ignore <pattern>` or `$evolve ignore <pattern>` | `honed evolve ignore <pattern>` (`--remove` to stop ignoring) |
+| `/evolve status` or `$evolve status` | `honed evolve status` |
 
 Run them in the project's root folder. If `honed` is missing, or `honed --version` differs from the `honed` version
 in this skill's frontmatter, say so before running anything.

@@ -1,6 +1,6 @@
 ---
 name: reflect
-description: Record what helped or hurt in this project's HARNESS instructions and skills, from this session. You decide when; do not wait to be asked. Use it after recovering from a mistake or a wrong turn, when you learn or notice something that would help future work, when a substantial piece of work is finished (a commit or pull request, tests going from failing to passing, a multi-step task), and before the context is compacted. When no user is there to say the work is done (a non-interactive run), use it before your final answer. Also use it when the user says the work is done or types /reflect. Not for trivial sessions, or when nothing happened since your last reflection.
+description: Record what helped or hurt in this project's HARNESS instructions and skills, from this session. You decide when; do not wait to be asked. Use it after recovering from a mistake or a wrong turn, when you learn or notice something that would help future work, when a substantial piece of work is finished (a commit or pull request, tests going from failing to passing, a multi-step task), and before the context is compacted. When no user is there to say the work is done (a non-interactive run), use it before your final answer. Also use it when the user says the work is done or invokes /reflect in Claude Code or $reflect in Codex. Not for trivial sessions, or when nothing happened since your last reflection.
 ---
 
 # Reflect
