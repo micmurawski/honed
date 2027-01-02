@@ -167,7 +167,7 @@ def _session_with_run(sid, run, source="local"):
 
 @pytest.mark.parametrize("runs", [("main", "main"), ("matching-prefix-a", "matching-prefix-b")])
 def test_case_support_and_saved_walks_use_full_stream_identity(tmp_path, runs):
-    from honed.sessions.analysis import graphstore
+    from honed.sessions.analysis import graphquery, graphstore
 
     inputs = [_session_with_run(sid, run).root_thread for sid, run in zip(("first", "second"), runs, strict=True)]
     aeg = create_representation(inputs, "aeg")
@@ -182,6 +182,9 @@ def test_case_support_and_saved_walks_use_full_stream_identity(tmp_path, runs):
         view = create_representation(inputs, kind)
         graphs = [graphstore.from_session_graph(kind, h, g) for h, g in zip(inputs, view.graphs, strict=True)]
         graphstore.save(tmp_path, kind, graphs, histories=inputs)
+    threads = graphquery.execute([tmp_path], "select:thread")
+    assert {t.data["session_id"] for t in threads} == {"first", "second"}
+    assert all(t.data["walks"] == 4 for t in threads)
 
 
 @pytest.mark.parametrize("method", ["aeg", "weighted", "workgraph", "decision-trace"])

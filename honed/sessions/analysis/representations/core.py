@@ -38,20 +38,20 @@ class StepRepresentation(Representation):
         self.sessions = sessions
         self.known = np.array([i for i, s in enumerate(sessions) if s.outcome is not None], int)
         self.y = np.array([bool(sessions[i].outcome) for i in self.known], float)
+        self._session_ids = [(sessions[i].harness, sessions[i].session_id or sessions[i].id) for i in self.known]
 
     def selection_summary(self, selected: int) -> str:
         unknown = len(self.sessions) - len(self.known)
         passed = int(self.y.sum())
         left = selected - len(self.sessions)
-        empty = f", left out {left} without steps" if left > 0 else ""
+        empty = f", {left} overlapping or empty selections" if left > 0 else ""
         return f"{passed} passed, {len(self.known) - passed} failed, {unknown} without an outcome{empty}"
 
     @answers("Can these outcome predictions be trusted on sessions the method has not seen?")
     def reliability(self) -> Answer:
-        self._need_outcomes()
+        k = min(5, self._need_outcomes())
         score = np.full(len(self.y), np.nan)
-        k = int(min(5, self.y.sum(), len(self.y) - self.y.sum()))
-        fold = folds(self.y, k)
+        fold = folds(self.y, k, groups=self._session_ids)
         for f in range(k):
             train, test = np.where(fold != f)[0], np.where(fold == f)[0]
             score[test] = self._score(train, test)
@@ -69,7 +69,7 @@ class StepRepresentation(Representation):
         return self._answer(
             "reliability",
             f"On held-out sessions the ranking scores {value:.2f} (0.5 is guessing, 1.0 is perfect), {verdict}.",
-            [{"auroc": round(value, 3), "p": round(p, 4), "sessions_scored": len(self.y)}],
+            [{"auroc": round(value, 3), "p": round(p, 4), "sessions_scored": len(set(self._session_ids))}],
             self._fairness(grouped=False),
         )
 
@@ -78,11 +78,13 @@ class StepRepresentation(Representation):
         """Score labelled sessions ``test`` using only ``train`` (positions in ``self.known``)."""
         raise NotImplementedError
 
-    def _need_outcomes(self) -> None:
-        good = int(self.y.sum())
-        bad = len(self.y) - good
+    def _need_outcomes(self) -> int:
+        """Return the smaller class size in distinct sessions, including for multi-thread inputs."""
+        good = len({s for s, y in zip(self._session_ids, self.y, strict=True) if y})
+        bad = len({s for s, y in zip(self._session_ids, self.y, strict=True) if not y})
         if min(good, bad) < MIN_EACH:
             raise NotEnoughData(f"{good} passed and {bad} failed; comparing outcomes needs at least {MIN_EACH} of each")
+        return min(good, bad)
 
     def _index(self, session: str) -> int:
         """The case with this ID, or the only one whose ID starts with it."""

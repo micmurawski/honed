@@ -68,6 +68,7 @@ class WeightedWalk:
     """One case's activities in order, within one recorded run stream: (activity, event ID, timestamp) per step."""
 
     case_id: str
+    harness: str
     session_id: str
     run_id: str
     boundary: str | None
@@ -169,7 +170,7 @@ class WeightedPatternView(GraphRepresentation):
 
         for session in histories:
             if isinstance(session, Thread):
-                cases_for_session = [(identity(*session.key), session.selected_events, "thread")]
+                cases_for_session = [(session.id, session.selected_events, "thread")]
             elif case_scope == "session":
                 cases_for_session = [(session.id, session.selected_events, "session")]
             else:
@@ -184,13 +185,14 @@ class WeightedPatternView(GraphRepresentation):
                         "unassigned",
                     ))
 
-            for case_id, case_events, boundary in cases_for_session:
+            for local_id, case_events, boundary in cases_for_session:
+                case_id = identity(session.metadata.source_id, session.session_id, case_scope, local_id)
                 cases.add(case_id)
                 boundary_counts[boundary] += 1
                 graph = WorkGraph.from_events(
                     case_events,
-                    trajectory_id=case_id if case_scope == "trajectory" else None,
-                    session_id=session.session_id if isinstance(session, Thread) else session.id,
+                    trajectory_id=local_id if case_scope == "trajectory" else None,
+                    session_id=session.session_id,
                     boundary=boundary if case_scope == "trajectory" else None,
                 )
                 omitted_event_count += graph.omitted_event_count
@@ -214,7 +216,7 @@ class WeightedPatternView(GraphRepresentation):
                     count.cases.add(case_id)
 
                 for (_source_id, session_id, run_id), stream in streams.items():
-                    walks.append(WeightedWalk(case_id, session_id, run_id, boundary,
+                    walks.append(WeightedWalk(case_id, session.metadata.harness, session_id, run_id, boundary,
                                               tuple((key, event.id, event.timestamp) for event, key in stream)))
                     for pattern_length in pattern_lengths:
                         for start in range(len(stream) - pattern_length + 1):

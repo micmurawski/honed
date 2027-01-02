@@ -11,7 +11,7 @@ import json
 import re
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from ...models import Event
@@ -240,22 +240,39 @@ def step_cases(histories: Iterable[Any], *, outcomes: Outcomes = None, tasks: Ta
     """
     cases: list[StepCase] = []
     names: list[set[str]] = []
+    positions: dict[tuple[str, str, str], int] = {}
+    prepared: dict[str, StepCase] = {}
     for history in histories:
         if isinstance(history, StepCase):
-            cases.append(history)
+            if history.id in prepared:
+                if prepared[history.id] != history:
+                    raise ValueError(f"conflicting prepared cases for {history.id!r}")
+                continue
+            prepared[history.id] = history
+            cases.append(replace(history))
             names.append({history.id})
             continue
         threads = selected_threads(history)
         for thread in threads:
             native = thread.metadata.native_id
             whole = isinstance(history, Session) and len(threads) == 1
-            cases.append(_case(thread, native if whole else f"{native}/{thread.id[:12]}", redaction))
-            names.append({cases[-1].id, thread.id, *((native, thread.session_id) if isinstance(history, Session)
-                                                     else ())})  # fmt: skip
+            # Resolve all aliases before assigning grades. Selecting the root explicitly and via its
+            # session gives one observation, with the same canonical name in either input order.
+            case_id = native if whole else f"{native}/{thread.id}"
+            index = positions.setdefault(thread.key, len(cases))
+            if index == len(cases):
+                cases.append(_case(thread, case_id, redaction))
+                names.append(set())
+            elif whole:
+                cases[index].id = native
+            names[index].update((case_id, thread.id))
+            if isinstance(history, Session):
+                names[index].update((native, thread.session_id))
     counts = Counter(case.id for case in cases)
     for number, case in enumerate(cases):  # The same native ID in two sources, e.g. a session and its copy.
         if counts[case.id] > 1:
             case.id = f"{case.id}@{case.harness}-{number}"
+            names[number].add(case.id)
     for labels, attribute in ((outcomes, "outcome"), (tasks, "task")):
         if labels is None:
             continue
@@ -267,9 +284,11 @@ def step_cases(histories: Iterable[Any], *, outcomes: Outcomes = None, tasks: Ta
         if unknown:
             raise LookupError(f"{len(unknown)} {attribute} label(s) name no selected session: {', '.join(unknown[:3])}")
         for case, known in zip(cases, names, strict=True):
-            found = next((labels[name] for name in sorted(known) if name in labels), None)
-            if found is not None:
-                setattr(case, attribute, found)
+            values = {labels[name] for name in known if name in labels}
+            if len(values) > 1:
+                raise ValueError(f"conflicting {attribute} labels for {case.id!r}")
+            if values:
+                setattr(case, attribute, values.pop())
     return [case for case in cases if case.steps]
 
 

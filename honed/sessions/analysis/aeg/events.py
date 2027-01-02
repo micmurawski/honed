@@ -86,6 +86,7 @@ class Case:
     started_at: str | None
     events: list[CaseEvent] = field(default_factory=list)
     parent_thread_id: str | None = None  # The thread that spawned this one (a subagent's parent).
+    source_key: str | None = None  # Source IDs may contain local paths. Only export an opaque key.
 
     @property
     def model(self) -> str | None:
@@ -334,7 +335,8 @@ def cases_from_threads(threads: Iterable[Any], *, redaction: Redaction | None = 
             case_id = identity(*thread.key, branch_id)
             case = Case(case_id, session.id, metadata.native_id, thread.id, branch_id, metadata.harness,
                         thread.parent_id is None, abandoned, metadata.title, metadata.cwd,
-                        metadata.started_at, parent_thread_id=thread.parent_id)  # fmt: skip
+                        metadata.started_at, parent_thread_id=thread.parent_id,
+                        source_key=identity(metadata.source_id))  # fmt: skip
             rows: list[CaseEvent] = []
             kept: list[Event] = []
             for event in stream:

@@ -35,6 +35,7 @@ def session_graph(
 
 @dataclass(frozen=True)
 class _Case:
+    harness: str
     session_id: str
     native_id: str
     thread_id: str | None
@@ -42,7 +43,7 @@ class _Case:
 
     @property
     def identity(self) -> dict[str, str | None]:
-        return {"session_id": self.session_id, "thread_id": self.thread_id}
+        return {"harness": self.harness, "session_id": self.session_id, "thread_id": self.thread_id}
 
 
 class SessionGraphView(GraphRepresentation):
@@ -51,6 +52,7 @@ class SessionGraphView(GraphRepresentation):
     def __init__(self, histories: list[Session | Thread], redaction: Redaction | None) -> None:
         self.cases = tuple(
             _Case(
+                h.metadata.harness,
                 h.id if isinstance(h, Session) else h.session_id,
                 h.metadata.native_id,
                 h.id if isinstance(h, Thread) else None,
@@ -78,11 +80,12 @@ class SessionGraphView(GraphRepresentation):
     def _select(self, session: str) -> tuple[_Case, ...]:
         if not session:
             return self.cases
-        found = tuple(c for c in self.cases if session in (c.session_id, c.native_id, c.thread_id))
+        found = tuple(c for c in self.cases
+                      if session in (c.session_id, c.native_id, c.thread_id, f"{c.harness}:{c.session_id}"))
         if not found:
             raise LookupError(f"no selected session or thread matches {session!r}")
-        if len({case.session_id for case in found}) > 1:
-            raise LookupError(f"ambiguous session or thread {session!r}, use a unique session ID")
+        if len({(case.harness, case.session_id) for case in found}) > 1:
+            raise LookupError(f"ambiguous session or thread {session!r}, use HARNESS:SESSION_ID")
         return found
 
     def _matches(self, name: str, text: str, rows: Iterator[dict[str, Any]], top: int) -> Answer:

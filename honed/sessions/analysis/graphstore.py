@@ -75,6 +75,8 @@ def _json(value: Any) -> str:
 
 def _walk(walk_id: str, history: Any, steps: list[str], **extra: Any) -> dict[str, Any]:
     metadata = history.metadata if history is not None else None
+    if metadata is not None:
+        extra["source_key"] = identity(metadata.source_id)
     return {
         "id": walk_id,
         "session_id": extra.pop("session_id", None) or getattr(history, "session_id", None)
@@ -115,7 +117,7 @@ def from_aeg(view: Any) -> list[GraphData]:
                                  harness=case.harness, title=case.title, cwd=case.cwd, started_at=case.started_at,
                                  outcome=sequence.outcome, root=case.root, tokens=case.tokens,
                                  cost=round(case.cost, 6), model=case.model, branch=case.branch_id,
-                                 abandoned_branch=case.abandoned_branch))  # fmt: skip
+                                 abandoned_branch=case.abandoned_branch, source_key=case.source_key))  # fmt: skip
         states = [None, *sequence.states, None]
         for step, name in enumerate(names):
             state = states[step]
@@ -170,11 +172,12 @@ def from_weighted(view: Any, histories: Sequence[Any]) -> list[GraphData]:
     sessions = {}
     for history in histories:
         session = getattr(history, "session", history)
-        sessions[session.id] = session
+        sessions[session.metadata.harness, session.id] = session
     for walk in view.walks:
         walk_id = identity(walk.session_id, walk.case_id, walk.run_id)
         labels = [activity for activity, _, _ in walk.steps]
-        graph.walks.append(_walk(walk_id, sessions.get(walk.session_id), labels, session_id=walk.session_id,
+        history = sessions.get((walk.harness, walk.session_id))
+        graph.walks.append(_walk(walk_id, history, labels, session_id=walk.session_id,
                                  thread_id=walk.run_id, case=walk.case_id, boundary=walk.boundary))  # fmt: skip
         for step, (activity, event_id, at) in enumerate(walk.steps):
             graph.occurrences.append({"element": "node", "element_id": activity, "walk_id": walk_id, "step": step,

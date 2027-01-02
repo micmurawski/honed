@@ -169,17 +169,18 @@ class GraphRepresentation(Representation):
 
         if outcomes is not None or tasks is not None:
             raise ValueError(f"{cls.method} describes recorded activity and cannot use outcome or task labels")
-        selected: dict[tuple[str, str | None], Session | Thread] = {}
-        snapshots: dict[str, tuple[str, str]] = {}
+        selected: dict[tuple[str, str, str | None], Session | Thread] = {}
+        snapshots: dict[tuple[str, str], tuple[str, str]] = {}
         for item in histories:
             if not isinstance(item, (Session, Thread)):
                 raise TypeError(f"{cls.method} expected a Session or a Thread, got {type(item).__name__}")
             # Saved graphs join evidence by event ID. Conflicting copies can share every event ID.
             session = item.session
+            key = (session.metadata.harness, session.id)
             snapshot = (session.metadata.source_id, session.artifact_id)
-            if snapshots.setdefault(session.id, snapshot) != snapshot:
+            if snapshots.setdefault(key, snapshot) != snapshot:
                 raise ValueError(f"ambiguous session {session.id!r} from different sources or snapshots")
-            selected.setdefault((session.id, item.id if isinstance(item, Thread) else None), item)
+            selected.setdefault((*key, item.id if isinstance(item, Thread) else None), item)
         if not selected:
             raise NotEnoughData(f"{cls.method} needs at least one session or thread")
         return cls._from_selection(list(selected.values()), redaction=redaction, **options)
