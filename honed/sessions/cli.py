@@ -467,15 +467,16 @@ def _histories(store: Sessions, results: list[dict[str, Any]], *, roots: bool) -
     return histories
 
 
-def _piped(store: Sessions, kind: str, *, roots: bool = False) -> list[Any]:
+def _piped(store: Sessions, kind: str, *, roots: bool = False, command: str = "g",
+           verb: str = "graphing") -> list[Any]:  # fmt: skip
     """The sessions and threads piped in on stdin."""
     if sys.stdin.isatty():
         raise click.UsageError("pipe the sessions in: honed s q --json 'select:session count:50' | "
-                               f"honed s g {kind}")  # fmt: skip
+                               f"honed s {command} {kind}")  # fmt: skip
     histories = _histories(store, _results(store, sys.stdin.read()), roots=roots)
     if not histories:
         raise click.ClickException("No sessions selected: the query matched nothing")
-    click.echo(f"graphing {len(histories)} {'thread(s)' if roots else 'session(s)/thread(s)'} ({kind})…", err=True)
+    click.echo(f"{verb} {len(histories)} {'thread(s)' if roots else 'session(s)/thread(s)'} ({kind})…", err=True)
     return histories
 
 
@@ -857,6 +858,118 @@ def _aeg(store: Sessions, threads: list[Any], output_format: str | None, export_
         click.echo(view.to_sankey())
     else:
         click.echo(view.to_markdown())
+
+
+@sessions.command("represent", aliases=["rp"])
+@click.argument("method", type=click.Choice(["global_cot", "divergent_paths", "deviance"]))
+@click.argument("question", required=False)
+@click.argument("parameters", nargs=-1, metavar="[NAME=VALUE]...")
+@click.option("--outcomes", type=click.Path(exists=True, dir_okay=False, path_type=Path),
+              help="JSON object from session ID to true (passed) or false (failed).")
+@click.option("--tasks", type=click.Path(exists=True, dir_okay=False, path_type=Path),
+              help="JSON object from session ID to task name, so only like is compared with like.")
+@click.option("--runs", type=click.Path(exists=True, file_okay=False, path_type=Path),
+              help="Take outcomes and tasks from the graded benchmark runs below this folder instead.")
+@click.option("--text", type=click.Choice(["actions", "messages", "all", "thinking", "skills"]),
+              help="global_cot: which text to group (default actions).")
+@click.option("--llm", is_flag=True, help="global_cot: also merge groups that mean the same, asked of a model "
+              "(`claude -p`), which is sent redacted steps.")
+@click.option("--encoder", type=click.Path(exists=True, dir_okay=False, path_type=Path), multiple=True,
+              help="divergent_paths: a trained encoder; repeat to average several.")
+@click.option("--html", type=click.Path(dir_okay=False, path_type=Path), help="Write the method's picture as a page.")
+@click.option("--png", type=click.Path(dir_okay=False, path_type=Path), help="Write the method's picture as a PNG.")
+@click.option("--json", "as_json", is_flag=True, help="Print the answer as JSON.")
+@click.pass_obj
+@_errors
+def represent_command(index: Path, method: str, question: str | None, parameters: tuple[str, ...],
+                      outcomes: Path | None, tasks: Path | None, runs: Path | None, text: str | None, llm: bool,
+                      encoder: tuple[Path, ...], html: Path | None, png: Path | None,
+                      as_json: bool) -> None:  # fmt: skip
+    """Ask what the piped sessions have in common, and what goes with passing and failing.
+
+    \b
+    Methods, and what each is best for:
+      global_cot       what is popular: steps with similar text, and the stretches many sessions share
+      divergent_paths  whether a session will fail, when it turned, and which others went like it
+      deviance         why sessions fail: exact actions that separate failures from passes
+
+    Without QUESTION or a picture, lists the method's questions. A transcript does not record whether the work
+    succeeded, so questions about failing need --outcomes or --runs, with at least 4 passes and 4 failures.
+    Sessions of different harnesses can be piped in together.
+
+    \b
+      honed s represent deviance
+      honed s q --json 'after:30d select:session count:200' | honed s represent global_cot popular_steps top=20
+      honed s q --json 'select:session count:200' | honed s represent deviance explain_failure --outcomes passed.json
+      honed s q --json 'select:session count:200' | honed s represent deviance --runs out/dev --html why.html
+    """
+    from .analysis.representations import create_representation
+    from .analysis.representations.core import METHODS
+
+    if question is None and html is None and png is None:
+        from .analysis.representations import deviance, divergent_paths, global_cot  # noqa: F401  (they register)
+
+        for spec in sorted(METHODS[method].queries(), key=lambda q: not q.best):
+            given = " ".join(f"{name}=…" if p["required"] else f"[{name}=…]" for name, p in spec.params.items())
+            click.echo(f"{spec.name + ' ' + given:<34} {spec.question}{'  (best here)' if spec.best else ''}")
+        return
+    if runs is not None and (outcomes or tasks):
+        raise click.UsageError("--runs already gives the outcomes and tasks")
+    if (text or llm) and method != "global_cot":
+        raise click.UsageError("--text and --llm are for global_cot")
+    if encoder and method != "divergent_paths":
+        raise click.UsageError("--encoder is for divergent_paths")
+    options: dict[str, Any] = {}
+    if text:
+        options["text"] = text
+    if encoder:
+        options["encoder"] = list(encoder)
+    if llm:
+        from .analysis.aeg.labels import LLMLabeler
+        from .analysis.representations.global_cot import llm_judge
+
+        options["judge"] = llm_judge(LLMLabeler().complete)
+    with Sessions(index) as store:
+        histories = _piped(store, method, command="represent", verb="comparing")
+        try:
+            representation = create_representation(histories, method, **_labels(outcomes, tasks, runs), **options)
+            known = [case.outcome for case in representation.sessions]
+            empty = f"; left out {left} without steps" if (left := len(histories) - len(known)) > 0 else ""
+            click.echo(f"{known.count(True)} passed, {known.count(False)} failed, {known.count(None)} without an "
+                       f"outcome{empty}", err=True)  # fmt: skip
+            if question is not None:
+                answer = representation.query(question, **_parameters(parameters))
+                click.echo(json.dumps(answer.to_dict(), ensure_ascii=False, indent=2) if as_json else str(answer))
+            if html is not None or png is not None:
+                figure = representation.plot()
+                if html is not None:
+                    figure.html(html)
+                if png is not None:
+                    figure.png(png)
+                for path in filter(None, (html, png)):
+                    click.echo(f"Wrote {path}", err=True)
+        except (TypeError, ImportError) as error:  # A parameter the question does not take; an extra not installed.
+            raise click.ClickException(str(error)) from error
+
+
+def _labels(outcomes: Path | None, tasks: Path | None, runs: Path | None) -> dict[str, Any]:
+    from .analysis.representations.labels import graded_runs, read_labels
+
+    if runs is not None:  # Often more runs than the query selected, so a label without a session is no mistake.
+        passed, evals = graded_runs(runs)
+        return {"outcomes": lambda case: passed.get(case.id), "tasks": lambda case: evals.get(case.id)}
+    return {"outcomes": read_labels(outcomes, bool) if outcomes else None,
+            "tasks": read_labels(tasks, str) if tasks else None}
+
+
+def _parameters(pairs: tuple[str, ...]) -> dict[str, Any]:
+    found: dict[str, Any] = {}
+    for pair in pairs:
+        name, sign, value = pair.partition("=")
+        if not sign:
+            raise click.UsageError(f"{pair!r}: write a parameter as NAME=VALUE")
+        found[name] = value
+    return found
 
 
 @sessions.command("install", aliases=["i"])

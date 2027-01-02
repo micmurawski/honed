@@ -44,6 +44,7 @@ nav:
       - Your first pipeline in Python: start/first-ace.md
       - Manage configuration: guides/agent-config.md
       - Index and select sessions: guides/sessions.md
+      - Find patterns across sessions: guides/session-patterns.md
       - Generate reflections: guides/reflections.md
       - Curate changes: guides/curation.md
       - Merge candidates: guides/merging.md
