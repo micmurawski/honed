@@ -5,6 +5,9 @@ import pytest
 from honed.sessions import Sessions, SourceConfig
 from honed.sessions.adapters import CodexAdapter
 
+HEADER = "Chunk ID: 8a1a4b\nWall time: 0.0000 seconds\n"
+FAILED = HEADER + "Process exited with code 1\nOriginal token count: 133\nOutput:\nfailed"
+
 
 @pytest.mark.parametrize(
     "output,expected",
@@ -22,13 +25,25 @@ from honed.sessions.adapters import CodexAdapter
         ({"exit_code": False}, None),
         ({"output": '{"exit_code":1}'}, None),
         ("The docs show an error and exit_code=1", None),
+        (FAILED, "failure"),
+        (HEADER + "Process exited with code 0\nOutput:\nProcess exited with code 1", "success"),
+        ("Exit code: -2\r\nWall time: 1 seconds\r\nOutput:\r\n", "failure"),
+        (HEADER + "Process running with session ID 7\nOutput:\nExit code: 1", None),
+        ("Output:\n" + FAILED, None),
+        ("Process exited with code 1", None),
+        (HEADER + "Process exited with code 1.5\nOutput:\n", None),
+        (HEADER + "Process exited with code 1\n", None),
+        ([{"type": "input_text", "text": FAILED}, {"exit_code": 0}], "success"),
     ],
 )
 def test_only_explicit_codex_exit_status_is_indexed(output, expected):
     assert CodexAdapter.result_status(output) == expected
 
 
-def test_sync_reindexes_old_codex_parser_without_changing_captured_history(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    ("version", "output"), [("native-1", '{"exit_code":1,"output":"bad query"}'), ("codex-3", FAILED)]
+)
+def test_sync_reindexes_old_codex_parser_without_changing_captured_history(tmp_path, monkeypatch, version, output):
     source = tmp_path / "logs"
     source.mkdir()
     records = [
@@ -38,7 +53,7 @@ def test_sync_reindexes_old_codex_parser_without_changing_captured_history(tmp_p
             "payload": {
                 "type": "function_call_output",
                 "call_id": "call",
-                "output": '{"exit_code":1,"output":"bad query"}',
+                "output": output,
             },
         },
     ]
@@ -47,7 +62,7 @@ def test_sync_reindexes_old_codex_parser_without_changing_captured_history(tmp_p
     path.write_text(text)
     with Sessions(tmp_path / "index.sqlite") as store:
         with monkeypatch.context() as patch:
-            patch.setattr(CodexAdapter, "version", "native-1")
+            patch.setattr(CodexAdapter, "version", version)
             patch.setattr(CodexAdapter, "result_status", staticmethod(lambda _: None))
             store.ingest(SourceConfig(id="codex", harness="codex", root=source))
         old_session = next(iter(store.search(kind="tool_result"))).session

@@ -10,6 +10,7 @@ from typing import Any
 from ..session import Session
 from ..sessions import Sessions
 from .decisiontrace import DecisionTrace
+from .session_graphs import session_graph
 from .workgraph import WorkGraph
 
 
@@ -43,16 +44,6 @@ def _page(title: str, diagram: str, details: str) -> str:
 </body>
 </html>
 """
-
-
-def session_graph(history: Any, representation: str = "workgraph") -> WorkGraph | DecisionTrace:
-    """The WorkGraph or DecisionTrace of a ``Session`` or a ``Thread``."""
-    if representation not in {"workgraph", "decision-trace"}:
-        raise ValueError("representation must be workgraph or decision-trace")
-    session_id = getattr(history, "session_id", None) or history.id
-    if representation == "workgraph":
-        return WorkGraph.from_events(history.selected_events, session_id=session_id)
-    return DecisionTrace.from_events(history.selected_events, session_id=session_id)
 
 
 def export_workgraphs(

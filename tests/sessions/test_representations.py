@@ -1,4 +1,4 @@
-"""Session representations: one vocabulary of steps for every harness, and three ways to compare sessions with them."""
+"""One representation interface over complete execution graphs and three ways of comparing step sequences."""
 
 import json
 
@@ -9,7 +9,10 @@ from click.testing import CliRunner
 from honed.cli import main
 from honed.sessions import Session, Sessions
 from honed.sessions.analysis.representations import (
+    METHODS,
+    Analysis,
     NotEnoughData,
+    Representation,
     Step,
     StepCase,
     UnsupportedQuery,
@@ -102,6 +105,21 @@ def recorded(harness, tmp_path):
     index = Sessions(tmp_path / f"{harness}.sqlite")
     index.add(tmp_path / harness, harness=harness)
     return index.get()
+
+
+def test_every_method_uses_the_same_recordings_and_agent_interface(tmp_path):
+    histories = [recorded(harness, tmp_path) for harness in NATIVE]
+    methods = {name: create_representation(histories, name, **OPTIONS.get(name, {})) for name in METHODS}
+    assert set(methods) == {*OPTIONS, "aeg", "weighted", "workgraph", "decision-trace"}
+    assert all(isinstance(method, Representation) and isinstance(method, Analysis) for method in methods.values())
+    assert {tool["name"].split("__")[0] for tool in tools(methods.values())} == set(METHODS)
+    graph, paths = methods["aeg"], methods["global_cot"]
+    events = {eid for seq in graph.sequences for action in seq.actions for eid in action.event_ids}
+    calls = [step.event_id for case in paths.sessions for step in case.steps if step.kind == "tool"]
+    assert len(calls) == 3 * len(NATIVE) and all(event_id in events for event_id in calls)
+    for method, name in [(graph, "variants"), (paths, "popular_paths")]:
+        choice = json.dumps({"tool": f"{method.method}__{name}"})
+        assert ask([graph, paths], "Paths?", lambda _, choice=choice: choice) == method.query(name)
 
 
 @pytest.mark.parametrize("harness", NATIVE)
@@ -407,6 +425,20 @@ def test_command_answers_and_draws(index, tmp_path):
     assert top.stdout.count("fact:") == 1 and "10 without an outcome" in top.stderr
 
 
+def test_command_exposes_aeg_questions_answers_and_figures(index, tmp_path):
+    listing = CliRunner().invoke(main, ["sessions", "represent", "aeg"])
+    assert listing.exit_code == 0 and "transitions" in listing.output and "reliability" not in listing.output
+    html, png = tmp_path / "paths.html", tmp_path / "paths.png"
+    done = represent(index, "aeg", "transitions", "state=START", "top=1", "--abstraction", "phase",
+                     "--json", "--html", str(html), "--png", str(png))  # fmt: skip
+    assert done.exit_code == 0, done.output
+    answer = json.loads(done.stdout)
+    assert answer["method"] == "aeg" and answer["rows"][0]["count"] == 10
+    assert "10 branches from 10 sessions at phase" in done.stderr and "passed" not in done.stderr
+    assert "Most frequent execution transitions" in html.read_text()
+    assert png.read_bytes().startswith(b"\x89PNG")
+
+
 def test_command_explains_what_it_cannot_do(index):
     assert "explain_failure" in CliRunner().invoke(main, ["sessions", "represent", "deviance"]).output
     for args, message in (
@@ -415,6 +447,10 @@ def test_command_explains_what_it_cannot_do(index):
         (("deviance", "popular_facts", "5"), "NAME=VALUE"),
         (("deviance", "compare"), "needs name"),
         (("deviance", "popular_facts", "--llm"), "for global_cot"),
+        (("deviance", "popular_facts", "--abstraction", "phase"), "for aeg"),
+        (("aeg", "overview", "--outcomes", index), "cannot use --outcomes"),
+        (("aeg", "reliability"), "deviance"),
+        (("aeg", "loops", "top=many"), "whole number"),
     ):
         done = represent(index, *args)
         assert done.exit_code != 0 and message in done.output, done.output
