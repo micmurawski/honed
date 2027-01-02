@@ -5,23 +5,33 @@
 
 | Method | Best for |
 | --- | --- |
+| ``aeg`` | execution paths, transitions, loops and recorded failure signals on each branch |
 | ``global_cot`` | which steps and stretches of steps are popular |
 | ``divergent_paths`` | whether a session will fail, when it turned, and which others went like it |
 | ``deviance`` | which exact actions separate failed sessions from passed ones |
 
-A question another method answers raises ``UnsupportedQuery`` naming it; too few labelled outcomes raise
-``NotEnoughData``. Outcomes are the caller's: a transcript does not say whether the work succeeded.
+A question another method answers raises ``UnsupportedQuery`` naming it. The three step-based methods use
+caller-supplied grades. AEG can analyze a single session and infers branch endings from recorded actions.
 """
 
+from ..representation import METHOD_NAMES as METHODS
+from ..representation import (
+    Analysis,
+    Answer,
+    NotEnoughData,
+    QuerySpec,
+    Representation,
+    UnsupportedQuery,
+    create_representation,
+)
 from .agent import ask, tools
-from .core import Answer, NotEnoughData, QuerySpec, Representation, UnsupportedQuery, create_representation
+from .core import StepRepresentation
 from .figures import Figure
 from .steps import Step, StepCase, step_cases
 
-METHODS = ("global_cot", "divergent_paths", "deviance")
-
 __all__ = [
     "METHODS",
+    "Analysis",
     "Answer",
     "Figure",
     "NotEnoughData",
@@ -29,6 +39,7 @@ __all__ = [
     "Representation",
     "Step",
     "StepCase",
+    "StepRepresentation",
     "UnsupportedQuery",
     "ask",
     "create_representation",

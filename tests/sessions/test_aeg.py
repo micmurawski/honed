@@ -5,6 +5,7 @@ from click.testing import CliRunner
 
 from honed.cli import main
 from honed.sessions import Event, Session, Sessions, SourceReference
+from honed.sessions.analysis import Analysis, Representation, create_representation
 from honed.sessions.analysis.aeg import ExecutionGraphView, export_execution_graph
 from honed.sessions.analysis.aeg.events import cases_from_threads, truncate_output
 from honed.sessions.analysis.aeg.graph import CaseSequence, aggregate, outcome
@@ -19,6 +20,15 @@ from honed.sessions.analysis.aeg.labels import (
 )
 from honed.sessions.analysis.aeg.mining import contrast, happy_path, loop_instances, loops, prefixspan
 from honed.sessions.analysis.aeg.states import abstract, check_abstraction, coarsen
+from honed.sessions.analysis.representations import (
+    METHODS,
+    NotEnoughData,
+    StepCase,
+    UnsupportedQuery,
+    ask,
+    step_cases,
+    tools,
+)
 
 from .test_sessions import write_jsonl
 
@@ -132,6 +142,91 @@ def test_tree_shaped_sessions_become_one_case_per_branch():
     assert [c.abandoned_branch for c in cases] == [True, False]
     assert [e.text for e in cases[1].events][-1] == "Fixed with the other approach."
     assert all("Trying another way" not in e.text for e in cases[1].events)
+
+    graph = create_representation([session], "aeg")
+    assert [c.abandoned_branch for c in graph.cases] == [True, False]
+    assert graph.query("overview").rows == [
+        {"ending": "branch_abandoned", "branches": 1},
+        {"ending": "abandoned", "branches": 1},
+    ]
+    assert len(step_cases([session])) == 1
+    assert graph.query("transitions", state="TEST:fail").rows[0]["branches"] == 2
+    assert "2 branches" in graph.plot().html()
+
+
+def test_aeg_is_the_graph_itself_with_the_shared_representation_api(store):
+    histories = [store.get(record.id) for record in store.list()]
+    graph = create_representation(iter(histories), "aeg")
+    assert "aeg" in METHODS
+    assert isinstance(graph, Analysis) and isinstance(graph, Representation)
+    assert isinstance(graph, ExecutionGraphView)
+    direct = ExecutionGraphView.build(threads(store))
+    assert direct.query("overview") == graph.query("overview")
+    assert graph.graph.to_dict() == direct.graph.to_dict()
+    assert graph.query("variants").rows == direct.mined.variants
+    assert graph.query("loops").rows == direct.mined.loops
+    assert graph.query("failure_modes").rows == direct.failures.modes
+    # 12 moves to EDIT and 6 to DONE. The limit must not change the probability's denominator.
+    (first,) = graph.query("transitions", state="TEST:fail", top="1").rows
+    assert first["target"] == "EDIT" and first["count"] == 12 and first["probability"] == 0.6667
+    assert "completed branch" in graph.query("overview").caveats[0]
+    with pytest.raises(LookupError, match="unknown state"):
+        graph.query("transitions", state="MISSING")
+    with pytest.raises(ValueError, match="positive"):
+        graph.query("loops", top=0)
+
+
+def test_aeg_and_step_methods_share_agent_tools_but_only_step_methods_score_predictions(store):
+    histories = [store.get(record.id) for record in store.list()[:2]]
+    graph = create_representation(histories[:1], "aeg")
+    steps = create_representation(histories, "deviance")
+    offered = {t["name"]: t["input_schema"] for t in tools([graph, steps])}
+    assert "deviance__reliability" in offered and "aeg__reliability" not in offered
+    assert offered["aeg__transitions"]["properties"]["top"] == {"type": "integer"}
+    choose = lambda _: '{"tool":"aeg__transitions","input":{"state":"START"}}'
+    assert (
+        ask(graph, "First?", choose)
+        == ask([steps, graph], "First?", choose)
+        == graph.query("transitions", state="START")
+    )
+    with pytest.raises(UnsupportedQuery, match="deviance"):
+        graph.query("reliability")
+    with pytest.raises(UnsupportedQuery, match="use aeg"):
+        steps.query("loops")
+
+
+def test_query_limits_are_independent_of_the_initial_report_and_do_not_mutate_it():
+    calls = ["cat src/app.py", "cat src/b.py", "pytest -q", "pytest -q"]
+    events = [event(0, role="user", text="Investigate")]
+    for i, command in enumerate(calls):
+        events += [call(2 * i + 1, command, str(i)), result(2 * i + 2, str(i))]
+    events += [event(9, text="Done."), event(10, run="other", text="Done.")]
+    graph = create_representation([Session.from_events(events)], "aeg", top=1)
+    assert len(graph.mined.variants) == len(graph.mined.loops) == 1
+    assert len(graph.query("variants", top=2).rows) == 2
+    answer = graph.query("loops", top=2)
+    assert len(answer.rows) == 2 and "robust" in answer.rows[0]
+    answer.rows[0]["loop"].clear()
+    assert len(graph.mined.loops) == 1 and graph.mined.loops[0]["loop"]
+
+
+def test_aeg_requires_recorded_histories_and_keeps_subagent_scope():
+    session = Session.from_events([
+        event(0, role="user", text="Fix it"), event(1, text="Done."),
+        event(2, text="Other attempt", run="child", parent_run_id="r"),
+    ])  # fmt: skip
+    subagent = session.thread("child")
+    graph = create_representation([session], "aeg", baseline=[subagent], abstraction="phase", compare=None)
+    assert [case.thread_id for case in graph.cases] == ["r"]
+    assert graph.baseline_cases == 1 and graph.abstraction == "phase" and graph.validation is None
+    assert [case.thread_id for case in create_representation([subagent], "aeg").cases] == ["child"]
+    with pytest.raises(NotEnoughData):
+        create_representation([], "aeg")
+    with pytest.raises(TypeError, match="Session or a Thread"):
+        create_representation([StepCase("lost", [])], "aeg")
+    for labels in ({"outcomes": {"s": True}}, {"tasks": {"s": "eval"}}):
+        with pytest.raises(ValueError, match="labels"):
+            create_representation([session], "aeg", **labels)
 
 
 def test_usage_is_counted_once_per_model_reply():

@@ -4,15 +4,15 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from typing import Any
 
-from .core import Answer, Representation, UnsupportedQuery
+from ..representation import Analysis, Answer, UnsupportedQuery
 
 Complete = Callable[[str], str]  # prompt in, model text out
 
 
-def tools(representations: list[Representation]) -> list[dict[str, Any]]:
+def tools(representations: Iterable[Analysis]) -> list[dict[str, Any]]:
     """Every query as a tool definition, for an agent that wants to ask several questions in a row."""
     out = []
     for rep in representations:
@@ -41,9 +41,9 @@ Tools:
 Question: {question}"""
 
 
-def ask(representations: Representation | list[Representation], question: str, complete: Complete) -> Answer:
+def ask(representations: Analysis | Iterable[Analysis], question: str, complete: Complete) -> Answer:
     """Answer a question in plain words. ``complete`` sees the question and the tool list, never session text."""
-    reps = [representations] if isinstance(representations, Representation) else list(representations)
+    reps = [representations] if isinstance(representations, Analysis) else list(representations)
     listing = tools(reps)
     reply = complete(PROMPT.format(tools=json.dumps(listing, indent=1), question=question))
     found = re.search(r"\{.*\}", reply, re.DOTALL)

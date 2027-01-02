@@ -19,7 +19,7 @@ from ...redact import Redaction
 from ...scanner.shell import _commands
 from ...scanner.skills import skills_loaded
 from ...session import Session
-from ...threads import Thread
+from ...threads import Thread, selected_threads
 from ..aeg.events import _PATH_KEYS, _arguments, _branches, _command, _paths, canonical
 from ..aeg.labels import settled
 
@@ -218,15 +218,6 @@ def steps_from_events(events: Iterable[Event], *, cwd: str | None = None,
     return steps
 
 
-def _threads(history: Any) -> list[Thread]:
-    """A session stands for its root threads: subagents are streams of their own."""
-    if isinstance(history, Session):
-        return list(history.root_threads)
-    if isinstance(history, Thread):
-        return [history]
-    raise TypeError(f"expected a Session, a Thread or a StepCase, not {type(history).__name__}")
-
-
 def _case(thread: Thread, id: str, redaction: Redaction | None) -> StepCase:
     metadata = thread.metadata
     events = [event if isinstance(event, Event) else Event.model_validate(event.model_dump())
@@ -254,7 +245,7 @@ def step_cases(histories: Iterable[Any], *, outcomes: Outcomes = None, tasks: Ta
             cases.append(history)
             names.append({history.id})
             continue
-        threads = _threads(history)
+        threads = selected_threads(history)
         for thread in threads:
             native = thread.metadata.native_id
             whole = isinstance(history, Session) and len(threads) == 1

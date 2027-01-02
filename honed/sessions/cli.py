@@ -17,6 +17,7 @@ from honed.harnesses import HARNESSES, Harness
 from honed.utils import AliasedGroup
 
 from .analysis.export import export_workgraphs
+from .analysis.representation import METHOD_NAMES, create_representation, methods
 from .analysis.weighted_patterns import WeightedPatternView, export_weighted_pattern_view
 from .events import UnsupportedConversion
 from .export import FORMATS
@@ -860,7 +861,7 @@ def _aeg(store: Sessions, threads: list[Any], output_format: str | None, export_
 
 
 @sessions.command("represent", aliases=["rp"])
-@click.argument("method", type=click.Choice(["global_cot", "divergent_paths", "deviance"]))
+@click.argument("method", type=click.Choice(METHOD_NAMES))
 @click.argument("question", required=False)
 @click.argument("parameters", nargs=-1, metavar="[NAME=VALUE]...")
 @click.option("--outcomes", type=click.Path(exists=True, dir_okay=False, path_type=Path),
@@ -875,6 +876,7 @@ def _aeg(store: Sessions, threads: list[Any], output_format: str | None, export_
               "(`claude -p`), which is sent redacted steps.")
 @click.option("--encoder", type=click.Path(exists=True, dir_okay=False, path_type=Path), multiple=True,
               help="divergent_paths: a trained encoder; repeat to average several.")
+@click.option("--abstraction", help="AEG state labels (phase, phase+outcome, label or tail:K).")
 @click.option("--html", type=click.Path(dir_okay=False, path_type=Path), help="Write the method's picture as a page.")
 @click.option("--png", type=click.Path(dir_okay=False, path_type=Path), help="Write the method's picture as a PNG.")
 @click.option("--json", "as_json", is_flag=True, help="Print the answer as JSON.")
@@ -882,33 +884,30 @@ def _aeg(store: Sessions, threads: list[Any], output_format: str | None, export_
 @_errors
 def represent_command(index: Path, method: str, question: str | None, parameters: tuple[str, ...],
                       outcomes: Path | None, tasks: Path | None, runs: Path | None, text: str | None, llm: bool,
-                      encoder: tuple[Path, ...], html: Path | None, png: Path | None,
+                      encoder: tuple[Path, ...], abstraction: str | None, html: Path | None, png: Path | None,
                       as_json: bool) -> None:  # fmt: skip
     """Ask what the piped sessions have in common, and what goes with passing and failing.
 
     \b
     Methods, and what each is best for:
+      aeg              execution branches, transitions, loops and recorded failure signals
       global_cot       what is popular: steps with similar text, and the stretches many sessions share
       divergent_paths  whether a session will fail, when it turned, and which others went like it
       deviance         why sessions fail: exact actions that separate failures from passes
 
-    Without QUESTION or a picture, lists the method's questions. A transcript does not record whether the work
-    succeeded, so questions about failing need --outcomes or --runs, with at least 4 passes and 4 failures.
-    Sessions of different harnesses can be piped in together.
+    Without QUESTION or a picture, lists the method's questions. AEG can describe one session and infers branch
+    endings from the transcript. Comparing graded outcomes with the other methods needs --outcomes or --runs
+    with at least 4 passes and 4 failures. Sessions of different harnesses can be piped in together.
 
     \b
       honed s represent deviance
+      honed s q --json 'harness:codex select:session' | honed s represent aeg transitions state=TEST:fail
       honed s q --json 'after:30d select:session count:200' | honed s represent global_cot popular_steps top=20
       honed s q --json 'select:session count:200' | honed s represent deviance explain_failure --outcomes passed.json
       honed s q --json 'select:session count:200' | honed s represent deviance --runs out/dev --html why.html
     """
-    from .analysis.representations import create_representation
-    from .analysis.representations.core import METHODS
-
     if question is None and html is None and png is None:
-        from .analysis.representations import deviance, divergent_paths, global_cot  # noqa: F401  (they register)
-
-        for spec in sorted(METHODS[method].queries(), key=lambda q: not q.best):
+        for spec in sorted(methods()[method].queries(), key=lambda q: not q.best):
             given = " ".join(f"{name}=…" if p["required"] else f"[{name}=…]" for name, p in spec.params.items())
             click.echo(f"{spec.name + ' ' + given:<34} {spec.question}{'  (best here)' if spec.best else ''}")
         return
@@ -918,7 +917,13 @@ def represent_command(index: Path, method: str, question: str | None, parameters
         raise click.UsageError("--text and --llm are for global_cot")
     if encoder and method != "divergent_paths":
         raise click.UsageError("--encoder is for divergent_paths")
+    if method == "aeg" and (outcomes or tasks or runs):
+        raise click.UsageError("aeg infers branch endings and cannot use --outcomes, --tasks or --runs")
+    if abstraction is not None and method != "aeg":
+        raise click.UsageError("--abstraction is for aeg")
     options: dict[str, Any] = {}
+    if abstraction is not None:
+        options["abstraction"] = abstraction
     if text:
         options["text"] = text
     if encoder:
@@ -932,10 +937,7 @@ def represent_command(index: Path, method: str, question: str | None, parameters
         histories = _piped(store, method, command="represent", verb="comparing")
         try:
             representation = create_representation(histories, method, **_labels(outcomes, tasks, runs), **options)
-            known = [case.outcome for case in representation.sessions]
-            empty = f"; left out {left} without steps" if (left := len(histories) - len(known)) > 0 else ""
-            click.echo(f"{known.count(True)} passed, {known.count(False)} failed, {known.count(None)} without an "
-                       f"outcome{empty}", err=True)  # fmt: skip
+            click.echo(representation.selection_summary(len(histories)), err=True)
             if question is not None:
                 answer = representation.query(question, **_parameters(parameters))
                 click.echo(json.dumps(answer.to_dict(), ensure_ascii=False, indent=2) if as_json else str(answer))

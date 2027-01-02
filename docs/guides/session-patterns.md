@@ -22,22 +22,66 @@ with Sessions() as sessions:
 
 | Your question | Method | Question name |
 | --- | --- | --- |
+| **How did the branches end? Which full paths recurred?** | `aeg` | `overview`, `variants` |
+| **What followed a failed check? Where did the agent loop?** | `aeg` | `transitions state=TEST:fail`, `loops` |
+| **Which failure modes did the graph flag?** | `aeg` | `failure_modes` |
 | **What steps and paths are popular?** | `global_cot` | `popular_steps`, `popular_paths` |
 | **Will this session fail? When did it turn? How early can I tell?** | `divergent_paths` | `predict`, `timeline`, `early_warning` |
 | **Which sessions went like this one?** | `divergent_paths` | `similar` |
 | **Why do sessions fail? What did this one do differently?** | `deviance` | `explain_failure`, `check_session` |
 | **How did sessions with and without a tool, program or skill turn out?** | `deviance` | `compare name=…` |
-| Can I trust these predictions? | all | `reliability` |
+| Can I trust these predictions? | `global_cot`, `divergent_paths`, `deviance` | `reliability` |
 | Which configuration sections did sessions use? | [`honed s uses`](sessions.md#which-sections-sessions-use) | |
 | Was it good work? What did the user mean? | None: someone has to read the sessions. [Reflections](reflections.md) do | |
 
 `honed s represent METHOD` lists the questions of a method. Asking the wrong one names the right one. Every answer is
 computed, so the same sessions always give the same answer, and an agent can run the command as it runs any other.
 
+## One interface for graphs and step comparisons
+
+Each method builds a `Representation` from the same indexed sessions or threads. The shared `Analysis` interface
+exposes the method name, `queries()` and `query()`. This lets an agent use `tools()` or `ask()` with several methods.
+Every representation also has a `plot()` that writes HTML or PNG.
+
+```python
+from honed.sessions import Sessions
+from honed.sessions.analysis import create_representation
+from honed.sessions.analysis.representations import tools
+
+with Sessions() as store:
+    histories = [store.get(m.id) for m in store.list()[:100]]
+    graph = create_representation(histories, "aeg")
+    print(graph.query("loops", top=5))
+    graph.plot().html("transitions.html")
+    if len(histories) >= 2:
+        steps = create_representation(histories, "deviance")
+        print([tool["name"] for tool in tools([graph, steps])])
+```
+
+**`aeg`** builds the same Abstract Execution Graph as [`honed s g aeg`](sessions.md#graphs-of-what-a-query-selected).
+It can analyze one session. Each branch becomes a separate path, including abandoned attempts. To find out what
+usually happens next after a failed test, ask about departures from `TEST:fail` in a batch containing that state.
+
+```sh
+honed s represent aeg
+honed s q --json 'harness:codex select:session' | honed s represent aeg overview
+honed s q --json 'harness:codex select:session' | honed s represent aeg transitions state=TEST:fail top=5 --json
+honed s q --json 'select:session' | honed s represent aeg loops --abstraction phase --html transitions.html
+```
+
+The default `phase+outcome` distinguishes `TEST:fail` from `TEST:ok`. Use `--abstraction phase` to group both
+as `TEST`. The graph also supports `label` and `tail:K`. Transition probabilities count all departures from the
+source, even with a small `top`. The chart counts each branch once per transition. For the full report, graph exports,
+and optional judges use `honed s g aeg`.
+
 ## Outcomes are yours
 
-A transcript does not record whether the work succeeded, and honed does not guess it. Questions about popularity need no
-outcomes. The others need at least 4 passes and 4 failures. Give them as:
+AEG infers endings from observed actions. For example, a final reply after a passing test can give a branch the
+ending `completed` even if a different test is still broken. Its findings are signals to investigate. AEG does
+not accept `--outcomes`, `--tasks` or `--runs`, and only the methods that predict grades offer `reliability`.
+
+For the step-based methods, questions about popularity need no grades. Comparing outcomes needs at least four
+passes and four failures. You can supply grades in either of these forms.
 
 - `--outcomes passed.json`: a JSON object from session ID (the harness's, or the indexed one) to `true` or `false`.
   An ID that names none of the piped sessions is an error.
@@ -50,17 +94,19 @@ answers say so.
 
 ## Sessions of different harnesses
 
-Sessions of Claude, Codex, Pi, OpenCode and Antigravity can be compared in one batch. Each is read as **steps** with one
-vocabulary: Claude's `Bash` and Codex's `exec_command` are both `shell`, and a skill counts as loaded whether a tool
-loaded it or the agent read its `SKILL.md`.
+Sessions of Claude, Codex, Pi, OpenCode and Antigravity can be compared in one batch. The three step-based
+methods read the final branch of each thread as **steps** with one vocabulary. Claude's `Bash` and Codex's
+`exec_command` are both `shell`, and a skill counts as loaded whether a tool loaded it or the agent read its
+`SKILL.md`. These methods also accept prepared `StepCase` objects. AEG needs a `Session` or `Thread` to retain
+branch history, user turns and usage information.
 
 Harnesses still differ in what they can do. Codex reads files with shell commands, so it never "uses read". `deviance`
 and `global_cot`'s `outcome_steps` therefore compare sessions within a harness when enough of its sessions passed and
 failed. When they cannot, the answer names the harness as a possible cause.
 
-A session stands for its main thread. To compare subagents, select threads: `select:thread -at:root`.
+A session selects its root threads. Use `select:thread -at:root` to analyze subagents directly.
 
-## The methods
+## The step-based methods
 
 **`global_cot`** groups steps with similar text and reads each session as a route through the groups. After
 [Global CoT Analysis](https://github.com/Centrattic/global-cot-analysis). `--text` chooses the text: `actions`

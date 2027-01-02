@@ -44,6 +44,15 @@ class Thread(EventSequence):
 AgentThread = Thread
 
 
+def selected_threads(history: Session | Thread) -> list[Thread]:
+    """Whole sessions select their roots. An explicit thread selects just that stream, even a subagent."""
+    if isinstance(history, Session):
+        return list(history.root_threads)
+    if isinstance(history, Thread):
+        return [history]
+    raise TypeError(f"expected a Session or a Thread, got {type(history).__name__}")
+
+
 @dataclass(frozen=True)
 class ThreadMatch:
     """A behavioral match together with the thread that produced it."""

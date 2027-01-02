@@ -12,7 +12,7 @@ from typing import Any
 import numpy as np
 
 from . import figures
-from .core import Answer, NotEnoughData, Representation, answers
+from .core import Answer, NotEnoughData, StepRepresentation, answers
 from .embed import Embedder
 from .embed import embed as local_embed
 from .stats import max_null, stratified_z
@@ -129,7 +129,7 @@ def predict_route(
     return dict(votes)
 
 
-class GlobalCoT(Representation):
+class GlobalCoT(StepRepresentation):
     method = "global_cot"
 
     def __init__(

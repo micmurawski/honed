@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from . import figures
-from .core import Answer, Representation, answers
+from .core import Answer, StepRepresentation, answers
 from .embed import Embedder
 from .embed import embed as local_embed
 from .stats import auc
@@ -22,7 +22,7 @@ def _turns(session: StepCase) -> list[Step]:
     return [s for s in session.steps if s.kind != "thinking"]
 
 
-class Divergent(Representation):
+class Divergent(StepRepresentation):
     method = "divergent_paths"
 
     def __init__(

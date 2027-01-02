@@ -512,7 +512,10 @@ What one method found across a batch of sessions: not to be confused with the re
 | --- | --- |
 | **Step** (`sessions.analysis.representations.Step`) | One thing the agent did or said, in words every harness shares: `shell`, `read`, `edit`, a loaded skill. Built from normalized events, with each tool call joined to its answer, redacted, and with paths relative to the project. |
 | **Step case** (`StepCase`) | One session's main thread (or one thread) as steps, with the labels the caller gave it: its **outcome** (passed, failed or not known) and its **task**. honed never guesses an outcome from a transcript. |
-| **Session representation** (`Representation`) | A batch of step cases seen by one method (`global_cot`, `divergent_paths`, `deviance`). It answers a fixed list of typed questions with numbers, the sessions behind them and caveats, and refuses a question it is wrong for or has too little data for. Cases are compared within a harness and a task when enough of them have passes and failures. |
+| **Analysis** (`sessions.analysis.Analysis`) | A named method that lists its typed questions with `queries()` and returns an `Answer` from `query()`. |
+| **Session representation** (`Representation`) | An analysis built by `create_representation` from sessions or threads. Each method selects the evidence it needs and provides a plot. |
+| **Abstract Execution Graph** (`aeg`) | An execution graph representation that retains every branch, including abandoned paths. Its inferred endings describe the recording. Only an external grade can establish task success. |
+| **Step representation** (`StepRepresentation`) | `global_cot`, `divergent_paths` and `deviance` compare the final branch as steps. They can use external grades and check their predictions with `reliability`. |
 
 ### Markers
 
