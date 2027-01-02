@@ -369,6 +369,11 @@ class Session(EventSequence):
         """The normalized session identity, for use as an event-sequence source."""
         return self.id
 
+    @cached_property
+    def source_key(self) -> str:
+        """A harness-scoped source ID safe to include in exports even when the source ID is a path."""
+        return _hash((self.metadata.harness, self.metadata.source_id))
+
     @property
     def session(self) -> Session:
         """This session itself: what a ``Thread``'s ``session`` is, so either can be handed where a history is."""

@@ -22,6 +22,7 @@ from ...session import Session
 from ...threads import Thread, selected_threads
 from ..aeg.events import _PATH_KEYS, _arguments, _branches, _command, _paths, canonical
 from ..aeg.labels import settled
+from ..representation import _session_key
 
 SHELL, SKILL = "shell", "skill"
 _NAMES = {
@@ -241,6 +242,7 @@ def step_cases(histories: Iterable[Any], *, outcomes: Outcomes = None, tasks: Ta
     cases: list[StepCase] = []
     names: list[set[str]] = []
     positions: dict[tuple[str, str, str], int] = {}
+    snapshots: dict[tuple[str, str], tuple[str, str]] = {}
     prepared: dict[str, StepCase] = {}
     for history in histories:
         if isinstance(history, StepCase):
@@ -253,6 +255,7 @@ def step_cases(histories: Iterable[Any], *, outcomes: Outcomes = None, tasks: Ta
             names.append({history.id})
             continue
         threads = selected_threads(history)
+        _session_key(history.session, snapshots)
         for thread in threads:
             native = thread.metadata.native_id
             whole = isinstance(history, Session) and len(threads) == 1

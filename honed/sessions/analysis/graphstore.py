@@ -76,7 +76,7 @@ def _json(value: Any) -> str:
 def _walk(walk_id: str, history: Any, steps: list[str], **extra: Any) -> dict[str, Any]:
     metadata = history.metadata if history is not None else None
     if metadata is not None:
-        extra["source_key"] = identity(metadata.source_id)
+        extra["source_key"] = history.source_key
     return {
         "id": walk_id,
         "session_id": extra.pop("session_id", None) or getattr(history, "session_id", None)
@@ -196,7 +196,7 @@ def from_session_graph(kind: str, history: Any, graph: Any) -> GraphData:
     chain of ``next`` edges), and its signals as annotations."""
     session_id = getattr(history, "session_id", None) or history.id
     thread = history.id if isinstance(history, Thread) else None
-    graph_id = identity(history.metadata.source_id, session_id, thread)
+    graph_id = identity(history.source_key, session_id, thread)
     data = GraphData(f"{kind}:{graph_id}", kind, history.metadata.title or history.metadata.native_id or history.id,
                      {"session_id": session_id, "thread_id": thread})  # fmt: skip
     run_of = {event.id: event.run_id for event in history.selected_events}

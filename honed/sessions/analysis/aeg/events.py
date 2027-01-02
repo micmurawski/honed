@@ -336,7 +336,7 @@ def cases_from_threads(threads: Iterable[Any], *, redaction: Redaction | None = 
             case = Case(case_id, session.id, metadata.native_id, thread.id, branch_id, metadata.harness,
                         thread.parent_id is None, abandoned, metadata.title, metadata.cwd,
                         metadata.started_at, parent_thread_id=thread.parent_id,
-                        source_key=identity(metadata.source_id))  # fmt: skip
+                        source_key=session.source_key)  # fmt: skip
             rows: list[CaseEvent] = []
             kept: list[Event] = []
             for event in stream:

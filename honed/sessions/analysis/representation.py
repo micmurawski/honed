@@ -192,6 +192,15 @@ class Representation(Analysis):
         return Answer(question, self.method, text, list(rows), list(caveats))
 
 
+def _session_key(session: Session, snapshots: dict[tuple[str, str], tuple[str, str]]) -> tuple[str, str]:
+    """Reject conflicting copies before they can share grades, evidence IDs or graph walks."""
+    key = (session.metadata.harness, session.id)
+    snapshot = (session.source_key, session.artifact_id)
+    if snapshots.setdefault(key, snapshot) != snapshot:
+        raise ValueError(f"ambiguous session {session.id!r} from different sources or snapshots")
+    return key
+
+
 class GraphRepresentation(Representation):
     """A graph built from recorded evidence, preserving each method's selection and counting rules."""
 
@@ -215,12 +224,7 @@ class GraphRepresentation(Representation):
         for item in histories:
             if not isinstance(item, (Session, Thread)):
                 raise TypeError(f"{cls.method} expected a Session or a Thread, got {type(item).__name__}")
-            # Saved graphs join evidence by event ID. Conflicting copies can share every event ID.
-            session = item.session
-            key = (session.metadata.harness, session.id)
-            snapshot = (session.metadata.source_id, session.artifact_id)
-            if snapshots.setdefault(key, snapshot) != snapshot:
-                raise ValueError(f"ambiguous session {session.id!r} from different sources or snapshots")
+            key = _session_key(item.session, snapshots)
             selected.setdefault((*key, item.id if isinstance(item, Thread) else None), item)
         if not selected:
             raise NotEnoughData(f"{cls.method} needs at least one session or thread")

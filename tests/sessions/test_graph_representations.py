@@ -15,7 +15,7 @@ from honed.sessions.analysis import (
     create_representation,
 )
 from honed.sessions.analysis.representation import CATALOG, methods
-from honed.sessions.analysis.representations import NotEnoughData, StepCase, UnsupportedQuery, ask, tools
+from honed.sessions.analysis.representations import NotEnoughData, StepCase, UnsupportedQuery, ask, step_cases, tools
 from honed.sessions.redact import Redaction
 
 from . import test_graph_cli
@@ -212,19 +212,27 @@ def test_piping_both_sessions_and_their_threads_counts_each_stream_once(index, m
         assert json.loads(single.stdout) == json.loads(combined.stdout)
 
 
-def _session_with_run(sid, run, source="local"):
+def _session_with_run(sid, run, source="local", harness="pi"):
     return Session.from_events([
         event.model_copy(update={"id": f"{sid}-{event.id}", "session_id": sid, "session_native_id": sid,
-                                 "source_id": source, "run_id": run})
+                                 "source_id": source, "run_id": run, "harness": harness})
         for event in [ev(0, role="user", text="Run tests"), ev(1, text="Done")]
     ])
 
 
-@pytest.mark.parametrize("runs", [("main", "main"), ("matching-prefix-a", "matching-prefix-b")])
-def test_case_support_and_saved_walks_use_full_stream_identity(tmp_path, runs):
+@pytest.mark.parametrize(("sids", "runs", "harnesses"), [
+    (("first", "second"), ("main", "main"), ("pi", "pi")),
+    (("first", "second"), ("matching-prefix-a", "matching-prefix-b"), ("pi", "pi")),
+    (("same", "same"), ("main", "main"), ("pi", "codex")),
+])
+def test_case_support_and_saved_walks_use_full_stream_identity(tmp_path, sids, runs, harnesses):
     from honed.sessions.analysis import graphquery, graphstore
 
-    inputs = [_session_with_run(sid, run).root_thread for sid, run in zip(("first", "second"), runs, strict=True)]
+    inputs = [
+        _session_with_run(sid, run, harness=harness).root_thread
+        for sid, run, harness in zip(sids, runs, harnesses, strict=True)
+    ]
+    assert len(step_cases(inputs)) == 2
     aeg = create_representation(inputs, "aeg")
     assert aeg.query("transitions", state="START").rows[0]["branches"] == 2
     weighted = create_representation(inputs, "weighted")
@@ -238,8 +246,16 @@ def test_case_support_and_saved_walks_use_full_stream_identity(tmp_path, runs):
         graphs = [graphstore.from_session_graph(kind, h, g) for h, g in zip(inputs, view.graphs, strict=True)]
         graphstore.save(tmp_path, kind, graphs, histories=inputs)
     threads = graphquery.execute([tmp_path], "select:thread")
-    assert {t.data["session_id"] for t in threads} == {"first", "second"}
+    assert len(threads) == 2 and {t.data["session_id"] for t in threads} == set(sids)
     assert all(t.data["walks"] == 4 for t in threads)
+
+
+def test_steps_refuse_different_revisions_of_the_same_session_in_either_order():
+    original = _session_with_run("shared", "main")
+    updated = Session.from_events([{**e.model_dump(), "text": "Updated"} for e in original.events])
+    for histories in ([original, updated.root_thread], [updated.root_thread, original]):
+        with pytest.raises(ValueError, match="ambiguous session"):
+            step_cases(histories)
 
 
 @pytest.mark.parametrize("method", ["aeg", "weighted", "workgraph", "decision-trace"])

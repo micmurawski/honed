@@ -186,7 +186,7 @@ class WeightedPatternView(GraphRepresentation):
                     ))
 
             for local_id, case_events, boundary in cases_for_session:
-                case_id = identity(session.metadata.source_id, session.session_id, case_scope, local_id)
+                case_id = identity(session.source_key, session.session_id, case_scope, local_id)
                 cases.add(case_id)
                 boundary_counts[boundary] += 1
                 graph = WorkGraph.from_events(

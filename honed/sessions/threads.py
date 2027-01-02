@@ -33,9 +33,13 @@ class Thread(EventSequence):
         return self.run.session_id
 
     @property
+    def source_key(self) -> str:
+        return self.session.source_key
+
+    @property
     def key(self) -> tuple[str, str, str]:
         """A run ID can be local to one session, and a session can exist in several sources."""
-        return self.run.source_id, self.session_id, self.id
+        return self.source_key, self.session_id, self.id
 
     @property
     def metadata(self) -> SessionMetadata:

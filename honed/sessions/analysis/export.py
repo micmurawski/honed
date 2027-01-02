@@ -91,7 +91,7 @@ def export_workgraphs(
         graph = graphs[number] if graphs is not None else session_graph(history, representation)
         source_graph = graph if isinstance(graph, WorkGraph) else graph.source_graph
         thread = history.id if not isinstance(history, Session) else None
-        key = identity(record.source_id, history.session_id, thread)
+        key = identity(history.source_key, history.session_id, thread)
         stem = f"{representation}-{'thread' if thread else 'session'}-{key}"
         title = record.title or record.native_id or record.id
         diagram = graph.to_mermaid()
