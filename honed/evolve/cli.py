@@ -347,14 +347,15 @@ def evolve(ctx: click.Context, project: Path, as_json: bool, recipe: Path | None
 @click.option("--budget", type=float, help="Stop when this much USD is spent (the harness must report its cost).")
 @click.option("--budget-tokens", type=int, help="Stop when this many tokens are spent.")
 @click.option("--patience", type=click.IntRange(min=1), default=3, show_default=True,
-              help="Stop after this many rounds in a row that release nothing.")
+              help="Stop after this many rounds in a row that release nothing (the recipe's loop may not use it).")
 @_json_option
 @click.pass_obj
 @_errors
 def loop_command(where: dict[str, Any], recipe: Path, rounds: int, budget: float | None, budget_tokens: int | None,
                  patience: int, as_json: bool) -> None:
-    """Run rounds of a benchmark RECIPE without asking: each change that wins on dev and also gains on cases no round
-    has used is released and installed before the next round. Needs --budget or --budget-tokens. Never pushes."""
+    """Run rounds of RECIPE without asking, as its loop(rounds) says. The benchmark recipe's releases and installs each
+    change that wins on dev and also gains on cases no round has used, before the next round. Needs --budget or
+    --budget-tokens. Never pushes."""
     from .loop import loop
 
     looped = loop(where["project"], recipe=recipe, rounds=rounds, budget=budget, budget_tokens=budget_tokens,

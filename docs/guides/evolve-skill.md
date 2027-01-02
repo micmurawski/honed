@@ -192,6 +192,24 @@ Each node writes to `evolution.log`. `evolution.track(flow, shared, logs={"name"
 A recipe may curate several candidates in parallel (`evolution.candidate("a")`, `evolution.candidate("b")`) and
 merge them with `Merger`.
 
+### Choose what it learns from
+
+Two functions in the recipe decide it, and as shipped they return everything they are given:
+
+- `choose_sessions(evolution, sessions)`: which of the sessions found take part in the round. One left out is not
+  reflected on, and the reflections made on it already are not used.
+- `choose_reflections(evolution, reflections)`: which reflections the curator works from. The ratings of one left out
+  still count in the outline the curator sees; leave its session out to avoid that.
+
+```python
+def choose_sessions(evolution, sessions):
+    return [session for session in sessions if "deploy" in (session.metadata.title or "").lower()]
+```
+
+A recipe can also define `loop(rounds)`, which `honed evolve loop --recipe FILE` runs: see
+[Benchmarks](benchmarks.md#make-it-yours). Nothing measures the changes of this recipe, so none is confirmed: without a
+`loop` that calls `rounds.release(unconfirmed=True)`, the first proposal is left open for you.
+
 ### The scales it rates on
 
 The round's report shows each of the recipe's scales with its labels and their meanings, whatever the scale is called.
