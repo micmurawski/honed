@@ -81,6 +81,8 @@ class SessionGraphView(GraphRepresentation):
         found = tuple(c for c in self.cases if session in (c.session_id, c.native_id, c.thread_id))
         if not found:
             raise LookupError(f"no selected session or thread matches {session!r}")
+        if len({case.session_id for case in found}) > 1:
+            raise LookupError(f"ambiguous session or thread {session!r}, use a unique session ID")
         return found
 
     def _matches(self, name: str, text: str, rows: Iterator[dict[str, Any]], top: int) -> Answer:

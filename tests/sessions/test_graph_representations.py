@@ -157,6 +157,42 @@ def test_piping_both_sessions_and_their_threads_counts_each_stream_once(index, m
         assert json.loads(single.stdout) == json.loads(combined.stdout)
 
 
+def _session_with_run(sid, run, source="local"):
+    return Session.from_events([
+        event.model_copy(update={"id": f"{sid}-{event.id}", "session_id": sid, "session_native_id": sid,
+                                 "source_id": source, "run_id": run})
+        for event in [ev(0, role="user", text="Run tests"), ev(1, text="Done")]
+    ])
+
+
+@pytest.mark.parametrize("runs", [("main", "main"), ("matching-prefix-a", "matching-prefix-b")])
+def test_case_support_and_saved_walks_use_full_stream_identity(tmp_path, runs):
+    from honed.sessions.analysis import graphstore
+
+    inputs = [_session_with_run(sid, run).root_thread for sid, run in zip(("first", "second"), runs, strict=True)]
+    aeg = create_representation(inputs, "aeg")
+    assert aeg.query("transitions", state="START").rows[0]["branches"] == 2
+    weighted = create_representation(inputs, "weighted")
+    (pair,) = weighted.query("transitions").rows
+    assert pair["cases"] == len(pair["examples"]) == weighted.case_count == 2
+    assert len({e["case_id"] for e in pair["examples"]}) == 2
+    graphstore.save(tmp_path, "weighted", graphstore.from_weighted(weighted, inputs), histories=inputs)
+    graphstore.save(tmp_path, "aeg", graphstore.from_aeg(aeg), histories=inputs)
+    for kind in ("workgraph", "decision-trace"):
+        view = create_representation(inputs, kind)
+        graphs = [graphstore.from_session_graph(kind, h, g) for h, g in zip(inputs, view.graphs, strict=True)]
+        graphstore.save(tmp_path, kind, graphs, histories=inputs)
+
+
+@pytest.mark.parametrize("method", ["aeg", "weighted", "workgraph", "decision-trace"])
+def test_repeated_input_is_idempotent_but_conflicting_copies_are_ambiguous(method):
+    h = _session_with_run("shared", "main")
+    query = "patterns" if method == "weighted" else "overview"
+    assert create_representation([h, h], method).query(query) == create_representation([h], method).query(query)
+    with pytest.raises(ValueError, match="ambiguous session"):
+        create_representation([h, _session_with_run("shared", "main", "another source")], method)
+
+
 def test_redacting_event_content_preserves_links_even_when_text_matches_an_id():
     call = ev(1, "tool_call", harness="codex", tool_name="exec_command", call_id="c", arguments={"id": "e1"})
     result = ev(2, "tool_result", "tool", text="private", harness="codex", call_id="c", status="failure")

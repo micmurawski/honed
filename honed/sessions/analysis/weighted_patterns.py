@@ -12,6 +12,7 @@ from itertools import islice
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Self
 
+from ..adapters import identity
 from ..models import Event
 from ..redact import Redaction
 from ..session import Session
@@ -167,9 +168,10 @@ class WeightedPatternView(GraphRepresentation):
         walks: list[WeightedWalk] = []
 
         for session in histories:
-            if isinstance(session, Thread) or case_scope == "session":
-                boundary = "thread" if case_scope == "thread" else "session"
-                cases_for_session = [(session.id, session.selected_events, boundary)]
+            if isinstance(session, Thread):
+                cases_for_session = [(identity(*session.key), session.selected_events, "thread")]
+            elif case_scope == "session":
+                cases_for_session = [(session.id, session.selected_events, "session")]
             else:
                 cases_for_session = [
                     (trajectory.id, trajectory.selected_events, trajectory.boundary)

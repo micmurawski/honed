@@ -133,12 +133,13 @@ def test_tree_shaped_sessions_become_one_case_per_branch():
         event(0, role="user", text="Fix it", native="a"),
         call(1, "pytest", "c1", native="b", parent="a"),
         result(2, "c1", failed=True, native="c", parent="b"),
-        event(3, text="Trying another way", native="d", parent="c"),  # Abandoned branch.
-        event(4, text="Fixed with the other approach.", native="e", parent="c"),  # Main branch: last in the stream.
+        event(3, text="Trying another way", native="matching-prefix-d", parent="c"),  # Abandoned branch.
+        event(4, text="Fixed with the other approach.", native="matching-prefix-e", parent="c"),
     ]
     session = Session.from_events(events)
     cases = list(cases_from_threads(session.root_threads))
     assert len(cases) == 2
+    assert len({c.case_id for c in cases}) == 2
     assert [c.abandoned_branch for c in cases] == [True, False]
     assert [e.text for e in cases[1].events][-1] == "Fixed with the other approach."
     assert all("Trying another way" not in e.text for e in cases[1].events)

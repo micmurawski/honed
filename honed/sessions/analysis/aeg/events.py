@@ -13,6 +13,7 @@ from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from typing import Any
 
+from ...adapters import identity
 from ...models import Event
 from ...redact import Redaction
 from .exits import FAIL, OK, UNKNOWN, stated, summary
@@ -319,7 +320,7 @@ def _branches(events: list[Event]) -> list[tuple[str, list[Event], bool]]:
         path.reverse()
         if path and path[0] in roots:
             stream = [event for step in path for event in nodes[step]]
-            paths.append((leaf[:12], stream, leaf != last))
+            paths.append((leaf, stream, leaf != last))
     return paths
 
 
@@ -330,7 +331,7 @@ def cases_from_threads(threads: Iterable[Any], *, redaction: Redaction | None = 
         metadata = session.metadata
         events = [Event.model_validate(e.model_dump()) if not isinstance(e, Event) else e for e in thread.events]
         for branch_id, stream, abandoned in _branches(events):
-            case_id = f"{thread.id[:12]}/{branch_id}" if branch_id != "main" else thread.id[:12]
+            case_id = identity(*thread.key, branch_id)
             case = Case(case_id, session.id, metadata.native_id, thread.id, branch_id, metadata.harness,
                         thread.parent_id is None, abandoned, metadata.title, metadata.cwd,
                         metadata.started_at, parent_thread_id=thread.parent_id)  # fmt: skip

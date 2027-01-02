@@ -29,6 +29,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from ..adapters import identity
+from ..threads import Thread
+
 VERSION = 1
 STORE, MANIFEST = "graphs.sqlite", "manifest.json"
 KINDS = ("workgraph", "decision-trace", "weighted", "aeg")
@@ -168,8 +171,8 @@ def from_weighted(view: Any, histories: Sequence[Any]) -> list[GraphData]:
     for history in histories:
         session = getattr(history, "session", history)
         sessions[session.id] = session
-    for number, walk in enumerate(view.walks):
-        walk_id = f"{walk.case_id}/{walk.run_id[:12]}" if walk.run_id else f"{walk.case_id}/{number}"
+    for walk in view.walks:
+        walk_id = identity(walk.session_id, walk.case_id, walk.run_id)
         labels = [activity for activity, _, _ in walk.steps]
         graph.walks.append(_walk(walk_id, sessions.get(walk.session_id), labels, session_id=walk.session_id,
                                  thread_id=walk.run_id, case=walk.case_id, boundary=walk.boundary))  # fmt: skip
@@ -189,8 +192,9 @@ def from_session_graph(kind: str, history: Any, graph: Any) -> GraphData:
     """A WorkGraph or DecisionTrace of one session or thread: its nodes and edges, a walk per run stream (the
     chain of ``next`` edges), and its signals as annotations."""
     session_id = getattr(history, "session_id", None) or history.id
-    thread = None if session_id == history.id else history.id
-    data = GraphData(f"{kind}:{history.id}", kind, history.metadata.title or history.metadata.native_id or history.id,
+    thread = history.id if isinstance(history, Thread) else None
+    graph_id = identity(history.metadata.source_id, session_id, thread)
+    data = GraphData(f"{kind}:{graph_id}", kind, history.metadata.title or history.metadata.native_id or history.id,
                      {"session_id": session_id, "thread_id": thread})  # fmt: skip
     run_of = {event.id: event.run_id for event in history.selected_events}
     for node in graph.nodes:
