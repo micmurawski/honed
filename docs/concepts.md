@@ -1400,7 +1400,10 @@ Evolving a project's configuration for one harness from that harness's sessions 
   that none are recorded.
 - **Sourced reflection**: a reflection made already (in the session by `/reflect`, or by an earlier round, a stopped
   or discarded one included) that a round takes instead of paying again: same revision, and the same question (the
-  same prompt text and schema, `evidence["asked"]`, or the same prompt `name@version` and schema). The session index
+  same prompt text and schema, `evidence["asked"]`, or the same prompt `name@version` and schema).
+  One made since the release but before a **hand edit** is **carried**: its citations follow their lines, what it said
+  of the sections the edit changed is left out, and `evidence["carried"]` says so. One whose every rated section
+  changed is not taken. The session index
   keeps every one of them; `evolution.partition` (`Sessions.partition`) says which sessions they cover, wholly or up
   to a tail of later events.
 - **Estimate**: what a round will cost, worked out before it reflects: its sessions' size in tokens of evidence,
