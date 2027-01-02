@@ -116,8 +116,8 @@ sessions and at most 24 curations. A session that has to be repeated costs one m
 
 **To resume,** run the same command again. A session that failed, reached its time limit or a usage limit, or left a
 reflection unfinished starts again from the beginning, with the same version; an evolution that failed runs again
-without a new session. When a stop left a proposal open or a release half made, the error lists the commands to run
-first, in the experiment's `project/` folder: they release the proposal, drop it, or remove what was left. A release
+without a new session. When a stop left a proposal open, or changes uncommitted, the error lists the commands to run
+first, in the experiment's `project/` folder: they release the proposal, drop it, or undo the changes. A release
 that only was not installed yet is installed for you. An option left out keeps its value from the first start, and one
 with another value is refused. So is a rebuilt image: finish learning with the image and the honed version you started
 with.

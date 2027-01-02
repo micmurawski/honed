@@ -7,6 +7,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `honed evolve apply --push` without a proposal pushes the releases that were held back, e.g. a loop's. `honed evolve
+  status` shows a release that was not installed as `unfinished`.
 - A strategy can be a short script: `BASE = "benchmark"` and only what differs from honed's recipe. A misspelled name,
   or one that would change nothing, is refused. `prompts/curate.md` beside it is read, as `prompts/reflect.md` was.
 - A benchmark's `setup` in `benchmark.json`: the harness, the model under test, the judge, the way of grading, the image
@@ -150,6 +152,11 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- `honed evolve apply` can be run again after it stopped or its push failed: it does what was left. Before, a stopped one
+  said "no proposal is open", its release branch blocked the next release, and when the release was made but not installed,
+  **the next round took the old files for hand edits and undid the release**. `discard` drops a half-made release whole.
+- `honed evolve apply` checks that `main` has not moved before it releases, not after.
+- `honed evolve rollback` goes back to the first version too, and names the releases there are when it finds none.
 - Running `honed setup` again no longer overwrites a recipe or prompt you edited, or resets the runtime to the harness. It
   names the files it kept; `--replace-edited` puts honed's own back and saves yours in `.honed/cache/replaced/`. The first
   run on an older install cannot tell edits apart: it updates changed files and saves the old ones there.

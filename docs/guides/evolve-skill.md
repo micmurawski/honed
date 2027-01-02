@@ -61,7 +61,12 @@ remote (`--no-push` to hold it back).
 | `/evolve discard` | `honed evolve discard [-m WHY]` | Drop the proposal, and tell later curators it was refused and why. |
 | `/evolve ignore …` | `honed evolve ignore PATTERN… [--remove]` | Leave targets out of evolution. |
 | `/evolve status` | `honed evolve status` | Version, open proposal, harness, runtime, what is evolved and ignored. |
-| | `honed evolve rollback VERSION` | Install an earlier release again, as a new version. |
+| | `honed evolve rollback VERSION` | Install an earlier release again (the first version too), as a new version. |
+
+**`apply` can be run again.** When it was stopped, or its push failed, the same command does what was left. Until then a
+round, `ignore` and `rollback` refuse to start, and `status` shows the version under `unfinished`. `discard` still drops
+a proposal whose release was only half made. `honed evolve apply --push` without a proposal pushes the releases you held
+back with `--no-push`, or that a loop made.
 
 Before the recipe runs, honed checks the installed files for **drift**: edits made by hand (or by another tool)
 since the last install are committed to the workspace as your change, so a round never overwrites them.

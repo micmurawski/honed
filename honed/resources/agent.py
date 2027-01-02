@@ -432,7 +432,10 @@ class AgentConfig(BaseModel):
         if outline is not None:
             (root / RATINGS_FILE).write_text(outline, encoding="utf-8")
             _git(root, "add", RATINGS_FILE)
-        sha = commit(root, message or f"Release {self.name} {version}")
+        # Nothing is staged when an earlier release of this version stopped, and was amended since.
+        staged = _git(root, "diff", "--cached", "--name-only").strip()
+        sha = (commit(root, message or f"Release {self.name} {version}") if staged
+               else _git(root, "rev-parse", "HEAD").decode().strip())
         _git(root, "branch", branch, sha)
         if push is not None:
             _git(root, "push", "--quiet", push, f"refs/heads/{branch}:refs/heads/{branch}")
