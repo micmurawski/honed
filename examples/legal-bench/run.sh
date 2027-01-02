@@ -6,8 +6,9 @@
 # Needs git, Docker, and the image built from the Dockerfile here (HONED_BENCHMARK_IMAGE, default honed-legal), with
 # Claude Code credentials in HONED_BENCHMARK_ENV (default ~/.config/honed/claude.env, e.g. CLAUDE_CODE_OAUTH_TOKEN=...
 # from `claude setup-token`). It makes many real model calls: each round runs 24 dev cases 3 times, grades each run
-# criterion by criterion (about 60 criteria a case), and the test split is 100 cases. Try ROUNDS=1 first, and a
-# smaller split (honed benchmark split) to learn what a round costs.
+# criterion by criterion (about 60 criteria a case), and the test split is 100 cases. Try ROUNDS=1 first, and
+# HONED_BENCHMARK_SAMPLE=2 (rounds on 2 dev cases), to learn what a round costs. The models are in benchmarks/lab's
+# benchmark.json.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -23,13 +24,15 @@ docker image inspect "$HONED_BENCHMARK_IMAGE" >/dev/null 2>&1 || {
 command -v honed >/dev/null || { echo "Install honed first: python3 -m pip install -e $REPO" >&2; exit 1; }
 
 # 1. The project: the configuration to evolve (CLAUDE.md), the benchmark kept beside it (benchmarks/lab: the pinned
-#    source and the split, no task data), and the recipe. `honed setup` versions the configuration.
-mkdir -p "$PROJECT" && cp -R "$HERE/project/." "$PROJECT"
-cp "$REPO/honed/evolve/recipes/benchmark.py" "$PROJECT/benchmarks/evolve.py"
+#    source and the split, no task data), and the recipe (benchmarks/evolve.py). `honed setup` versions the configuration.
+# A project that is there already keeps its files: your changes to them, and what earlier rounds released.
+mkdir -p "$PROJECT"
+[ -d "$PROJECT/benchmarks" ] || cp -R "$HERE/project/." "$PROJECT"
 echo "Project: $PROJECT"
 honed setup "$PROJECT" --harness claude --local
 cd "$PROJECT"
-git add -A && git commit -qm "The legal agent's benchmark and recipe"
+git add -A
+git diff --cached --quiet || git commit -qm "The legal agent's benchmark and recipe"
 
 # 2. The benchmark: fetch the pinned tasks into the cache, and check the split against them.
 honed benchmark check benchmarks/lab
@@ -46,5 +49,5 @@ for round in $(seq 1 "$ROUNDS"); do
 done
 
 # 4. Report: the held-out test split, once, on the release. It is recorded; running it again needs --again.
-honed benchmark test benchmarks/lab --image "$HONED_BENCHMARK_IMAGE" --env-file "$HONED_BENCHMARK_ENV"
+honed benchmark test benchmarks/lab
 echo "See every candidate by its dev score in the report's Lineage tab."

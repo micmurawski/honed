@@ -39,6 +39,14 @@
     "dev": 3,
     "test": 1
   },
+  "setup": {
+    "harness": "claude",
+    "model": "claude-sonnet-5-6",
+    "judge": "claude-sonnet-5-6",
+    "grading": "agentic",
+    "image": "honed-legal",
+    "timeout": 3600
+  },
   "score": {
     "pooled": 1.0,
     "all_pass": 0.0,

@@ -63,9 +63,8 @@ the sandbox, so the tools must be in its image, as they are in `examples/legal-b
 `batch` criteria per call. One criterion per call (`batch=1`) is what the harness-optimization study did. A run too
 large for `max_chars` is refused rather than cut: grade that run agentically.
 
-In the benchmark recipe, set `JUDGE` (or `HONED_JUDGE_MODEL`). On the command line, use
-`honed benchmark test --judge claude-sonnet-5-5`. Keep the judge the same across rounds and for the held-out run;
-otherwise the scores do not compare.
+For a benchmark, say so in the `setup` of its `benchmark.json`: `"grading": "procedural"` and the `"judge"` model.
+Rounds and the held-out run both read it, so their scores compare.
 
 ## A procedural curator
 

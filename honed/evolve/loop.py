@@ -22,8 +22,9 @@ from typing import Any
 from honed.reflection.runtimes import ReflectionError
 from honed.verification import Incomplete, limit_reached
 
-from .round import Proposal, Recipe, apply, discard, load_recipe, run
+from .round import Proposal, Recipe, apply, discard, run
 from .spending import BudgetSpent, Spending
+from .strategy import load_recipe
 
 
 @dataclass(frozen=True)
@@ -94,6 +95,9 @@ class Rounds:
                 self._stop = error
             raise
         number = len(self.done) + 1
+        if proposal.uncounted and self.spending.capped:
+            self.echo(f"Round {number} used a model and reported nothing spent, so the cap does not hold: the "
+                      "recipe must call evolution.spend (one copied from an earlier honed does not)")
         if proposal.version is None:
             self.done.append(Round(number, None, proposal.reason))
             self.echo(f"Round {number}: nothing released: {proposal.reason}")
@@ -147,8 +151,9 @@ def default_loop(rounds: Rounds) -> str | None:
     return None
 
 
-def loop(project: str | Path = ".", *, recipe: str | Path | Recipe, rounds: int = 10, budget: float | None = None,
-         budget_tokens: int | None = None, patience: int = 3, echo: Callable[[str], None] = print) -> Looped:
+def loop(project: str | Path = ".", *, recipe: str | Path | Recipe | ModuleType, rounds: int = 10,
+         budget: float | None = None, budget_tokens: int | None = None, patience: int = 3,
+         echo: Callable[[str], None] = print) -> Looped:
     """Run the ``loop(rounds)`` that ``recipe`` defines, or ``default_loop``, over at most ``rounds`` rounds of it
     (``Rounds``). What it returns says why it ended.
 
@@ -162,7 +167,7 @@ def loop(project: str | Path = ".", *, recipe: str | Path | Recipe, rounds: int 
         raise ValueError("the budget must be more than 0")
     if rounds < 1 or patience < 1:
         raise ValueError("rounds and patience must be at least 1")
-    module = recipe if callable(recipe) else load_recipe(Path(recipe))
+    module = recipe if callable(recipe) or isinstance(recipe, ModuleType) else load_recipe(Path(recipe))
     going = Rounds(project, module, limit=rounds, patience=patience, spending=Spending(budget, budget_tokens),
                    echo=echo)
     stopped: object = None

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import fcntl
 import hashlib
+import inspect
 import json
 import os
 import random
@@ -20,8 +21,8 @@ from types import ModuleType
 from typing import TYPE_CHECKING, Any
 
 from honed.benchmark import Suite
-from honed.evolve.round import load_script
 from honed.evolve.setup import WORKSPACE, honed_version
+from honed.evolve.strategy import BASES, base_of, defined_names, load_script
 from honed.harnesses import Harness
 from honed.reflection.runtimes import Runtime
 from honed.resources import AgentConfig
@@ -37,6 +38,7 @@ STEPS = "steps.jsonl"
 LOCK = ".lock"
 RECIPE = "recipe.py"  # The experiment's copy of the script that chooses what a group curates from.
 HOOKS = ("choose_episodes", "choose_reflections")
+IGNORED = ("propose", "loop", "choose_runs", "choose_sessions")  # What a recipe may define that no experiment calls.
 BENCHMARK = Path("project/benchmarks/lab")  # In the example's folder.
 LEARNING_SPLIT = "dev"
 TEST_SPLIT = "test"
@@ -262,9 +264,19 @@ def _using_index(index: Path) -> Iterator[None]:
 
 
 def _recipe_text(path: Path) -> str:
-    """The script at ``path``, which must define one of ``HOOKS``: a misspelled one would change nothing unnoticed."""
-    if not any(callable(getattr(load_script(path), name, None)) for name in HOOKS):
+    """The script at ``path``, which must define one of ``HOOKS``: a misspelled one would change nothing unnoticed. What
+    would fail only after sessions are paid for is refused here."""
+    if (base := base_of(path)) is not None and base not in BASES:
+        raise ExperimentError(f"recipe: {path} has another script as its BASE, which the experiment would not keep")
+    module, named = load_script(path), defined_names(path)
+    if not named & set(HOOKS):
         raise ExperimentError(f"recipe: {path} defines neither {' nor '.join(HOOKS)}")
+    for name, given in (("choose_episodes", "(episodes, group)"), ("choose_reflections", "(evolution, reflections)")):
+        if name in named:
+            try:
+                inspect.signature(getattr(module, name)).bind(None, None)
+            except TypeError as error:
+                raise ExperimentError(f"recipe: {name} is called as {name}{given}: {error}") from error
     return path.read_text(encoding="utf-8")
 
 
@@ -277,11 +289,10 @@ def open_experiment(folder: Path, *, example: Path, runtime: Runtime, given: Map
     and those in ``DEFAULTS``; one that is missing or ``None`` was left out. ``recipe`` is a script's path: the
     experiment keeps a copy and its hash, so another script is refused like any other changed setting.
 
-    With ``create``, a folder without an
-    experiment gets one, whose settings are written once everything is checked, the starting configuration for text of
-    the test split included. Then its project is made; one that a stop left half-made is made again. While the
-    experiment is open, its session index is this process's, and no other command can open it. A folder inside
-    honed's own repository is refused.
+    With ``create``, a folder without an experiment gets one, whose settings are written once everything is checked,
+    the starting configuration for text of the test split included. Then its project is made; one that a stop left
+    half-made is made again. While the experiment is open, its session index is this process's, and no other command
+    can open it. A folder inside honed's own repository is refused.
     """
     from .project import first_version, is_made, make_project
 
