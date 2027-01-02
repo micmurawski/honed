@@ -40,6 +40,11 @@ def _hash(value: Any) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
+def session_source_key(harness: str, source_id: str) -> str:
+    """Scope a source by harness without exporting a potentially private path."""
+    return _hash((harness, source_id))
+
+
 class Snapshot:
     """A copy of the index, as large as the index itself: its file is deleted once nothing refers to it any more,
     or when the process ends."""
@@ -368,6 +373,11 @@ class Session(EventSequence):
     def session_id(self) -> str:
         """The normalized session identity, for use as an event-sequence source."""
         return self.id
+
+    @cached_property
+    def source_key(self) -> str:
+        """A harness-scoped source ID safe to include in exports even when the source ID is a path."""
+        return session_source_key(self.metadata.harness, self.metadata.source_id)
 
     @property
     def session(self) -> Session:

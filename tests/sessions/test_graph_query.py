@@ -146,6 +146,15 @@ def test_cli_query_info_json_and_piping(artifact, store):
     assert "path" in fields.output and "select" in fields.output
 
 
+def test_older_graph_keys_prompt_a_new_export(artifact, store):
+    manifest = graphstore.read_manifest(artifact)
+    manifest["exports"]["weighted"]["builder_version"] = 1
+    (artifact / "manifest.json").write_text(json.dumps(manifest))
+    assert graphstore.stale(artifact, store.path) == [
+        "weighted: graph format changed, export again to refresh the evidence links"
+    ]
+
+
 def test_stale_inputs_are_reported(artifact, store):
     manifest = json.loads((artifact / "manifest.json").read_text())
     session = next(iter(manifest["exports"]["aeg"]["input"]["sessions"]))

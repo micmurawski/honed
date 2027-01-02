@@ -12,11 +12,12 @@ from itertools import islice
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Self
 
+from ..adapters import identity
 from ..models import Event
-from ..redact import Redaction
+from ..redact import GraphMetadata, Redaction
 from ..session import Session
 from ..threads import Thread, expand_threads
-from .representation import Answer, GraphRepresentation, _count, answers
+from .representation import Answer, GraphRepresentation, QuerySpec, _count, answers
 from .workgraph import WorkGraph, _mermaid_label, render_mermaid_png
 
 if TYPE_CHECKING:
@@ -67,10 +68,12 @@ class WeightedWalk:
     """One case's activities in order, within one recorded run stream: (activity, event ID, timestamp) per step."""
 
     case_id: str
+    harness: str
     session_id: str
     run_id: str
     boundary: str | None
     steps: tuple[tuple[str, str, str | None], ...]
+    metadata: GraphMetadata
 
 
 @dataclass
@@ -166,10 +169,13 @@ class WeightedPatternView(GraphRepresentation):
         omitted_event_count = 0
         walks: list[WeightedWalk] = []
 
+        redaction = redaction or Redaction()
         for session in histories:
-            if isinstance(session, Thread) or case_scope == "session":
-                boundary = "thread" if case_scope == "thread" else "session"
-                cases_for_session = [(session.id, session.selected_events, boundary)]
+            metadata = redaction.graph_metadata(session.metadata)
+            if isinstance(session, Thread):
+                cases_for_session = [(session.id, session.selected_events, "thread")]
+            elif case_scope == "session":
+                cases_for_session = [(session.id, session.selected_events, "session")]
             else:
                 cases_for_session = [
                     (trajectory.id, trajectory.selected_events, trajectory.boundary)
@@ -182,13 +188,14 @@ class WeightedPatternView(GraphRepresentation):
                         "unassigned",
                     ))
 
-            for case_id, case_events, boundary in cases_for_session:
+            for local_id, case_events, boundary in cases_for_session:
+                case_id = identity(session.source_key, session.session_id, case_scope, local_id)
                 cases.add(case_id)
                 boundary_counts[boundary] += 1
                 graph = WorkGraph.from_events(
                     case_events,
-                    trajectory_id=case_id if case_scope == "trajectory" else None,
-                    session_id=session.session_id if isinstance(session, Thread) else session.id,
+                    trajectory_id=local_id if case_scope == "trajectory" else None,
+                    session_id=session.session_id,
                     boundary=boundary if case_scope == "trajectory" else None,
                 )
                 omitted_event_count += graph.omitted_event_count
@@ -197,20 +204,22 @@ class WeightedPatternView(GraphRepresentation):
                 }
                 streams: dict[tuple[str, str, str], list[tuple[Event, str]]] = defaultdict(list)
                 for node in graph.nodes:
-                    if node.kind == "signal" or not node.event_ids:
+                    if node.kind in {"signal", "tool_progress"} or not node.event_ids:
                         continue
                     event = event_by_id[node.event_ids[0]]
-                    key = _activity(event)
-                    if redaction is not None:
-                        key = redaction.text(key)
+                    # Harness context (e.g. Codex's running-process list) is not an agent activity.
+                    if event.kind == "message" and event.role == "developer":
+                        continue
+                    key = redaction.text(_activity(event))
                     streams[(event.source_id, event.session_id, event.run_id)].append((event, key))
                     count = activity_counts[key]
                     count.occurrences += 1
                     count.cases.add(case_id)
 
                 for (_source_id, session_id, run_id), stream in streams.items():
-                    walks.append(WeightedWalk(case_id, session_id, run_id, boundary,
-                                              tuple((key, event.id, event.timestamp) for event, key in stream)))
+                    walks.append(WeightedWalk(case_id, session.metadata.harness, session_id, run_id, boundary,
+                                              tuple((key, event.id, event.timestamp) for event, key in stream),
+                                              metadata))
                     for pattern_length in pattern_lengths:
                         for start in range(len(stream) - pattern_length + 1):
                             window = stream[start : start + pattern_length]
@@ -251,6 +260,18 @@ class WeightedPatternView(GraphRepresentation):
         cases = _count(self.case_count, self.case_scope + " case")
         return f"{cases}, {_count(len(self.pattern_counts), 'distinct pattern')}"
 
+    @classmethod
+    def query_specs(cls, **options: Any) -> list[QuerySpec]:
+        lengths = sorted(set(options.get("pattern_lengths", (2,))))
+        specs = super().query_specs()
+        for spec in specs:
+            if spec.name == "patterns":
+                spec.params["length"]["enum"] = lengths
+        return [s for s in specs if s.name != "transitions" or 2 in lengths]
+
+    def queries(self) -> list[QuerySpec]:
+        return self.query_specs(pattern_lengths=self.pattern_lengths)
+
     def _counts(
         self, name: str, ranked: Iterable[WeightedActivity | WeightedPattern | WeightedTransition], top: int
     ) -> Answer:
@@ -267,10 +288,12 @@ class WeightedPatternView(GraphRepresentation):
         return sorted(self.pattern_counts, key=lambda p: (-p.cases, -p.occurrences, len(p.activities), p.activities))
 
     @answers("Which contiguous activity sequences recur across cases?", best=True)
-    def patterns(self, length: int = 0, top: int = 10) -> Answer:
-        if length and length not in self.pattern_lengths:
+    def patterns(self, length: int | None = None, top: int = 10) -> Answer:
+        if length is not None and (type(length) is not int or length < 2):
+            raise ValueError("length must be an integer of at least 2")
+        if length is not None and length not in self.pattern_lengths:
             raise ValueError(f"length {length} was not counted. Set pattern_lengths or use --pattern-length {length}")
-        ranked = (p for p in self.ranked_patterns() if not length or len(p.activities) == length)
+        ranked = (p for p in self.ranked_patterns() if length is None or len(p.activities) == length)
         return self._counts("patterns", ranked, top)
 
     @answers("Which adjacent activities recur, overall or after a given source activity?")

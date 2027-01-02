@@ -201,7 +201,7 @@ class ExecutionGraphView(GraphRepresentation):
         )  # fmt: skip
 
     def selection_summary(self, selected: int) -> str:
-        sessions = len({case.session_id for case in self.cases})
+        sessions = len({(case.harness, case.session_id) for case in self.cases})
         return f"{_count(len(self.cases), 'branch')} from {_count(sessions, 'session')} at {self.abstraction}"
 
     @answers("How did the recorded execution branches end?")
@@ -278,7 +278,7 @@ class ExecutionGraphView(GraphRepresentation):
         return {
             "abstraction": self.abstraction,
             "cases": len(self.cases),
-            "sessions": len({case.session_id for case in self.cases}),
+            "sessions": len({(case.harness, case.session_id) for case in self.cases}),
             "harnesses": dict(Counter(case.harness for case in self.cases)),
             "outcomes": dict(Counter(s.outcome for s in self.sequences).most_common()),
             "events": sum(len(case.events) for case in self.cases),

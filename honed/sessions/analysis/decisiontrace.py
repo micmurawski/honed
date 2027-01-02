@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any
 
 from ..immutable import Record
 from ..models import Event
-from ..redact import Redaction
+from ..redact import GraphMetadata, Redaction
 from ..session import EventSequence, Trajectory
 from ..trajectories import _stream
 from .workgraph import WorkGraph, _compact, _mermaid_label, render_mermaid_png
@@ -72,6 +72,7 @@ class DecisionTrace:
         self.nodes = tuple(nodes or ())
         self.edges = tuple(edges)
         self.source_graph = source_graph
+        self.metadata = source_graph.metadata
         self.session_id = session_id
 
     @classmethod
@@ -81,10 +82,11 @@ class DecisionTrace:
         *,
         session_id: str | None = None,
         redaction: Redaction | None = None,
+        metadata: GraphMetadata | None = None,
     ) -> DecisionTrace:
         """Create the deterministic trace, reusing WorkGraph redaction and event filtering."""
         source_graph = WorkGraph.from_events(
-            events, session_id=session_id, redactor=redaction.graph_event if redaction else None
+            events, session_id=session_id, redactor=redaction.graph_event if redaction else None, metadata=metadata
         )
         event_records = [
             Event.model_validate(item.model_dump(mode="json") if hasattr(item, "model_dump") else item)
@@ -94,22 +96,17 @@ class DecisionTrace:
         visible_nodes = [node for node in source_graph.nodes if node.kind != "signal"]
         graph_node_by_event = {node.event_ids[0]: node for node in visible_nodes if node.event_ids}
 
-        def stream_key(event: Event) -> tuple[str, str, str, str]:
-            return event.source_id, event.session_id, event.run_id, event.call_id or ""
-
-        calls: dict[tuple[str, str, str, str], str] = {}
-        results: dict[tuple[str, str, str, str], str] = {}
-        for event_id in graph_node_by_event:
-            event = by_id[event_id]
-            if not event.call_id:
-                continue
-            if event.kind == "tool_call":
-                calls[stream_key(event)] = event_id
-            elif event.kind == "tool_result":
-                results[stream_key(event)] = event_id
-
-        result_for_call = {call_id: results[key] for key, call_id in calls.items() if key in results}
-        call_for_result = {result_id: call_id for call_id, result_id in result_for_call.items()}
+        # Use the same evidence links as WorkGraph, including every chunk of a polled command.
+        result_for_call: dict[str, str] = {}
+        evidence: dict[str, list[str]] = defaultdict(list)
+        attached: set[str] = set()
+        for edge in source_graph.edges:
+            if edge.relation in {"progress", "returned"}:
+                call, result = edge.source.removeprefix("event:"), edge.target.removeprefix("event:")
+                evidence[call].append(result)
+                attached.add(result)
+                if edge.relation == "returned":
+                    result_for_call[call] = result
         trace_node_for_event: dict[str, str] = {}
         nodes: list[DecisionNode] = []
         event_order = {event.id: index for index, event in enumerate(event_records)}
@@ -118,14 +115,14 @@ class DecisionTrace:
             if not source_node.event_ids:
                 continue
             event_id = source_node.event_ids[0]
-            if event_id in call_for_result:
+            if event_id in attached:
                 continue
             event = by_id[event_id]
             related_result_id = result_for_call.get(event_id)
             related_result = by_id.get(related_result_id) if related_result_id else None
             trace_id = f"step:{event_id}"
             trace_node_for_event[event_id] = trace_id
-            event_ids = (event_id, related_result_id) if related_result_id else (event_id,)
+            event_ids = (event_id, *evidence.get(event_id, ()))
             if event.kind == "message" and event.role == "user":
                 kind = "request"
                 summary = source_node.summary
@@ -163,8 +160,8 @@ class DecisionTrace:
                 completed_at=related_result.timestamp if related_result else None,
                 status=result_status,
             ))
-            if related_result_id:
-                trace_node_for_event[related_result_id] = trace_id
+            for linked in event_ids[1:]:
+                trace_node_for_event[linked] = trace_id
 
         # Keep detected behavioral patterns as sidecar nodes, linked to their event evidence.
         signal_node_ids: set[str] = set()
@@ -190,7 +187,7 @@ class DecisionTrace:
         # Preserve observed parentage and signal evidence, while action-result links
         # are represented inside the combined action episode itself.
         for edge in source_graph.edges:
-            if edge.relation == "next" or edge.relation == "returned":
+            if edge.relation in {"next", "returned", "progress"}:
                 continue
             source_id = edge.source.removeprefix("event:")
             target_id = edge.target.removeprefix("event:")
