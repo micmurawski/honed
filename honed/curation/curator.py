@@ -34,6 +34,7 @@ from honed.resources.git import _git, agent_at, branch_name, commit, commit_jour
 from honed.resources.journal import Entry, Journal, Kept, dump_journal, locate, take_out
 from honed.resources.ratings import RatingPolicy, RatingScale, since_last_modification
 from honed.resources.reflection import REFERENCE_PATTERN, ReflectionItem
+from honed.resources.rejections import REJECTIONS_FILE, read_rejections, rejections_outline
 from honed.resources.targets import STRUCTURED_KINDS, ResourceTarget
 from honed.resources.views import agent_outline
 from honed.resources.workspace import JOURNAL_FILE, MANIFEST, mark_new_targets, read_workspace
@@ -61,6 +62,14 @@ entry's key. Keep a section's marker on its heading when you edit, move,
 or rename it: that is how the section's history follows it. A new section needs no marker; deleting a
 section deletes its marker; never copy a marker. `journal.jsonl` (the history of every section) may be
 read but not edited; neither may `agent.json`."""
+
+REJECTED = """## Changes rejected before
+
+These changes were tried in earlier rounds and rejected; they are not in the configuration. Newest first, with the
+verdict and what each changed. Do not make one again, reworded or moved, unless the reflections show something its
+verdict does not answer; then say in the commit what is different this time.
+
+{rejections}"""
 
 FROZEN = """These parts are frozen: they belong to the configuration but are not yours to change, and your edits to
 them are undone: {patterns}."""
@@ -135,6 +144,12 @@ def held_out_view(clone: Path) -> dict[str, str | None]:
     text = file.read_bytes().decode()
     readable = without_held_out(text)
     return {VERIFICATIONS_FILE: readable} if readable != text else {}
+
+
+def rejections_view(clone: Path) -> dict[str, str | None]:
+    """``rejections.jsonl`` as committed, as a ``view`` of ``CurationTools``: a curator may read it, not change it."""
+    file = clone / REJECTIONS_FILE
+    return {REJECTIONS_FILE: file.read_bytes().decode() if file.is_file() else None}
 
 
 class CurationTools:
@@ -281,6 +296,12 @@ class CurationContext:
     tools: CurationTools
     outline: str | None
     frozen: Sequence[str]
+    rejections: str = ""  # The changes refused in earlier rounds (``rejections_outline``); "" when there are none.
+
+    @property
+    def rejected(self) -> str:
+        """The prompt's section on the changes refused before, or "" without any."""
+        return REJECTED.format(rejections=self.rejections) if self.rejections else ""
 
     @property
     def files(self) -> AgentFiles:
@@ -289,7 +310,8 @@ class CurationContext:
 
     def message(self) -> str:
         """The task as an agentic curator is given it."""
-        return _message(self.prompt, self.reflections, self.items, self.clone, self.outline, self.frozen)
+        return _message(self.prompt, self.reflections, self.items, self.clone, self.outline, self.frozen,
+                        self.rejected)
 
 
 class BaseCurator(Role):
@@ -327,7 +349,8 @@ class BaseCurator(Role):
         ``policy``, default ``since_last_modification``), and neither the reflections (``shown``) nor the
         clone's files (``readable_files``) show a rating dropped by their decay; nor do
         the files show a held-out run (``held_out_view``). Uncommitted
-        journal entries are committed, so the curator reads the current journal. ``extra`` is stored on every entry.
+        journal entries are committed, so the curator reads the current journal. The prompt also lists the changes
+        refused before (``rejections.jsonl``), so they are not made again. ``extra`` is stored on every entry.
         """
         root = agent.checked_workspace("curate")
         policy = policy or since_last_modification
@@ -346,8 +369,10 @@ class BaseCurator(Role):
             clone = Path(directory).resolve() / "agent"
             _git(Path(directory), "clone", "-q", "--no-checkout", str(root), str(clone))
             _git(clone, "checkout", "-q", "-b", branch, base)
-            tools = CurationTools(clone, self.author, view=readable_files(journal, rated_on) | held_out_view(clone))
-            context = CurationContext(prompt, agent, given, items, clone, tools, outline, agent.frozen)
+            tools = CurationTools(clone, self.author, view={
+                **readable_files(journal, rated_on), **held_out_view(clone), **rejections_view(clone)})
+            refused = rejections_outline(read_rejections(clone), current=agent.revision)
+            context = CurationContext(prompt, agent, given, items, clone, tools, outline, agent.frozen, refused)
             summary, record = self.work(context)
             if summary is None:
                 raise CurationError("no_finish", f"The curator ended without calling finish "
@@ -508,10 +533,11 @@ def _kept_targets(items: list[_Item], journal: Journal) -> list[ResourceTarget]:
 
 
 def _message(prompt: str, reflections: Sequence[Reflection], items: list[_Item], workspace: Path,
-             outline: str | None = None, frozen: Sequence[str] = ()) -> str:
+             outline: str | None = None, frozen: Sequence[str] = (), rejected: str = "") -> str:
     listed, ratings = reviews(reflections, items, outline)
     return (f"{INSTRUCTIONS}\n\n## Task\n\n{prompt}\n\n## Reflections\n\n{listed}\n\n## The configuration\n\n"
-            f"{WORKSPACE.format(workspace=workspace)}{frozen_note(frozen)}{ratings}\n\n## Committing\n\n{COMMITTING}")
+            f"{WORKSPACE.format(workspace=workspace)}{frozen_note(frozen)}{ratings}"
+            f"{chr(10) * 2 + rejected if rejected else ''}\n\n## Committing\n\n{COMMITTING}")
 
 
 def reviews(reflections: Sequence[Reflection], items: list[_Item], outline: str | None = None) -> tuple[str, str]:

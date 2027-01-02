@@ -155,6 +155,8 @@ class ModelEdits:
         listed, ratings = reviews(context.reflections, context.items, context.outline)
         prompt = (f"## Task\n\n{context.prompt}\n\n## Reflections\n\n{listed}{ratings}\n\n## The configuration's "
                   f"files (line-numbered for citing; edit without the numbers)\n\n{listing}")
+        if context.rejected:
+            prompt += f"\n\n{context.rejected}"
         if context.frozen:
             prompt += "\n\nFrozen (do not edit): " + ", ".join(context.frozen)
         system = EDITS.format(instructions=INSTRUCTIONS)

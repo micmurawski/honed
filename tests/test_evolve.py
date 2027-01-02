@@ -168,6 +168,69 @@ def test_discard_drops_the_proposal_and_its_edits(project):
     assert "max 3" in (workspace / "skills/retry/SKILL.md").read_text()
 
 
+def rejections(project):
+    from honed.resources.rejections import read_rejections
+
+    return read_rejections(project / WORKSPACE)
+
+
+def curating(prompts):
+    """A recipe whose curator keeps the configuration and notes the prompt it was given."""
+    from honed.curation import Curator
+
+    from .test_curation import ScriptedCurator
+
+    def propose(evolution):
+        runtime = ScriptedCurator(lambda root, tool: tool("finish", summary="Nothing."))
+        Curator(runtime=runtime).curate("Fix it.", [], evolution.candidate())
+        prompts.extend(runtime.sent)
+
+    return propose
+
+
+def test_a_discarded_proposal_and_its_reason_are_told_to_the_next_curator(project):
+    evolve.install_evolve_skill(project, "claude")
+    revision = AgentConfig.from_workspace(project / WORKSPACE).revision
+    evolve.run(project, recipe=scripted_recipe([("max 3", "max 2", "Two tries are enough")], {}))
+    evolve.discard(project, "We need the third try on CI")
+    (kept,) = rejections(project)
+    assert kept["reason"] == "discarded by the user: We need the third try on CI" and kept["base"] == "1.0.0"
+    assert kept["changes"] == [{"target": "skill:retry#Retry > Limits", "kind": "modified",
+                                "reason": "Two tries are enough"}]
+    assert git(project / WORKSPACE, "status", "--porcelain") == ""
+    assert AgentConfig.from_workspace(project / WORKSPACE).revision == revision  # Not part of the configuration.
+    prompts = []
+    evolve.run(project, recipe=curating(prompts))
+    (prompt,) = prompts
+    assert "## Changes rejected before" in prompt and "**REJECTED**" in prompt
+    assert "We need the third try on CI" in prompt and "Two tries are enough" in prompt
+
+    evolve.run(project, recipe=scripted_recipe([("ex1", "ex2", "Another example")], {}))
+    evolve.discard(project)
+    assert rejections(project)[1]["reason"] == "discarded by the user, who gave no reason"
+
+
+def test_what_a_round_refused_survives_its_proposal_whatever_becomes_of_it(project):
+    evolve.install_evolve_skill(project, "claude")
+
+    def propose(evolution):
+        from .pipelines import pipeline
+
+        worse, better = evolution.candidate("worse"), evolution.candidate("better")
+        pipeline(worse, ("max 3", "max 9", "More tries"))
+        evolution.reject(worse, "not better on lab-dev", score=(0.7, 0.8))
+        pipeline(better, ("ex1", "ex2", evolution.round))
+        return better.reload()
+
+    assert evolve.run(project, recipe=propose).version == "1.0.1"
+    assert rejections(project)[0]["score"] == {"candidate": 0.7, "release": 0.8}  # On the proposal…
+    evolve.discard(project, "No")
+    assert [r["reason"] for r in rejections(project)] == ["not better on lab-dev", "discarded by the user: No"]
+    assert evolve.run(project, recipe=propose).version == "1.0.1"
+    evolve.apply(project)  # …and main still moves forward to it.
+    assert len(rejections(project)) == 3
+
+
 def test_ignoring_leaves_the_installed_skill_alone(project):
     evolve.install_evolve_skill(project, "claude")
     agent = evolve.ignore(project, ["skill:retry"])

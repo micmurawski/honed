@@ -11,7 +11,8 @@ the dev split is the gate, the test split is never read (``honed benchmark test`
 each round adds one change, and a candidate is promoted on the score ``pooled − w × tokens`` (plus the all-pass rate, if
 the benchmark weighs it), computed from raw results with today's weights. Every dev run is recorded in the
 configuration's ``verifications.jsonl``, so the report's Lineage view places each candidate by its score, the ones
-not promoted included.
+not promoted included. A refused change is recorded in the workspace's ``rejections.jsonl`` with its score, and the next
+rounds' curators are shown it.
 """
 
 import os
@@ -262,9 +263,15 @@ def curate(evolution: Evolution, candidate: AgentConfig):
 @node(validate=False)
 def guard(evolution: Evolution, suite: Suite, proposals: list):
     """The changes that quote no case: never a test case, and (REFUSE_DEV_QUOTES) no dev case."""
-    kept = [proposal for proposal in proposals if _quotes(evolution, suite, proposal) is None]
+    kept, refused = [], []
+    for proposal in proposals:
+        if (quotes := _quotes(evolution, suite, proposal)) is None:
+            kept.append(proposal)
+        else:
+            refused.append(quotes)
+            evolution.reject(proposal, quotes)  # Later curators are told; it names no case.
     if not kept:
-        evolution.nothing(_quotes(evolution, suite, proposals[0]) or "every change quotes a case")
+        evolution.nothing(refused[0])
         return {"proposal": None}, "stop"
     return {"proposals": kept}, "go"
 
@@ -290,12 +297,17 @@ def verify(evolution: Evolution, suite: Suite, proposals: list, incumbent: dict,
     weights = suite.manifest.score
 
     def judged(label: str, agent: AgentConfig) -> tuple:
+        """The candidate, the decision on it, and its summary. A refusal is recorded for later curators, unless runs
+        without a result are the reason: that says nothing about the change."""
         runs = _dev(evolution, suite, agent, agent)
         summary = _summary(evolution, label, runs)
         decision = decide(summary, incumbent, weights, cases=(runs.per_eval(WITH_SKILL), incumbent_cases),
                           no_result=(runs.no_result[WITH_SKILL], incumbent_no_result))
         if decision.paired:
             evolution.log.info(f"{label} case by case: {decision.paired}")
+        if not decision.promote and not runs.no_result[WITH_SKILL] and not incumbent_no_result:
+            evolution.reject(agent, f"not better on {_subject(suite)}: {decision.reason}",
+                             score=(decision.candidate, decision.incumbent))
         return agent, decision, summary
 
     decided = [judged(proposal.workspace.name if proposal.workspace else "candidate", proposal)
