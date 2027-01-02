@@ -93,7 +93,7 @@ def export_workgraphs(
         thread = history.id if not isinstance(history, Session) else None
         key = identity(history.source_key, history.session_id, thread)
         stem = f"{representation}-{'thread' if thread else 'session'}-{key}"
-        title = record.title or record.native_id or record.id
+        title = graph.metadata.title or record.native_id or record.id
         diagram = graph.to_mermaid()
         details = (
             f"{record.harness} · {record.started_at or 'time unknown'} · "

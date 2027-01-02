@@ -9,6 +9,7 @@ from difflib import get_close_matches
 from itertools import islice
 from typing import TYPE_CHECKING, Any, Self
 
+from ..redact import Redaction
 from ..session import Session
 from ..threads import Thread
 from .decisiontrace import DecisionTrace
@@ -16,7 +17,6 @@ from .representation import Answer, GraphRepresentation, _count, answers
 from .workgraph import WorkGraph
 
 if TYPE_CHECKING:
-    from ..redact import Redaction
     from .representations.figures import Figure
 
 _STATUSES = ("failure", "success", "unreported", "error")
@@ -28,13 +28,16 @@ def session_graph(
     history: Session | Thread, representation: str = "workgraph", *, redaction: Redaction | None = None
 ) -> WorkGraph | DecisionTrace:
     """The same per-session projection for graph exports and typed questions."""
-    session_id = history.id if isinstance(history, Session) else history.session_id
+    redaction = redaction or Redaction()
+    metadata = redaction.graph_metadata(history.metadata)
     if representation == "workgraph":
         return WorkGraph.from_events(
-            history.selected_events, session_id=session_id, redactor=redaction.graph_event if redaction else None
+            history.selected_events, session_id=history.session_id, redactor=redaction.graph_event, metadata=metadata
         )
     if representation == "decision-trace":
-        return DecisionTrace.from_events(history.selected_events, session_id=session_id, redaction=redaction)
+        return DecisionTrace.from_events(
+            history.selected_events, session_id=history.session_id, redaction=redaction, metadata=metadata
+        )
     raise ValueError("representation must be workgraph or decision-trace")
 
 

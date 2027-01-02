@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any
 
 from ..immutable import Record
 from ..models import Event
+from ..redact import GraphMetadata, Redaction
 from ..scanner.patterns import FrustrationSpike, StubbornToolLoop
 from ..session import EventSequence, Trajectory
 from ..trajectories import _stream
@@ -169,6 +170,7 @@ class WorkGraph:
         boundary: str | None = None,
         redacted: Mapping[str, int] | None = None,
         event_stream_count: int = 1,
+        metadata: GraphMetadata | None = None,
     ) -> None:
         if source is not None:
             if nodes is not None or edges or source_events:
@@ -193,6 +195,7 @@ class WorkGraph:
         self.session_id = session_id
         self.boundary = boundary
         self.redacted = dict(redacted or {})
+        self.metadata = metadata or GraphMetadata()
         self.event_stream_count = event_stream_count
 
     @classmethod
@@ -205,14 +208,13 @@ class WorkGraph:
         boundary: str | None = None,
         excerpt_chars: int = 220,
         redactor: Callable[[dict[str, Any], Counter[str]], dict[str, Any]] | None = None,
+        metadata: GraphMetadata | None = None,
     ) -> WorkGraph:
         """Build a stable graph without model calls or semantic classification."""
         if excerpt_chars < 32:
             raise ValueError("excerpt_chars must be at least 32")
         counts: Counter[str] = Counter()
         if redactor is None:
-            from honed.sessions.redact import Redaction
-
             redactor = Redaction().graph_event
         parsed: list[Event] = []
         source: dict[str, dict[str, Any]] = {}
@@ -348,7 +350,7 @@ class WorkGraph:
                    omitted_event_count=len(parsed) - len(visible),
                    overview=overview,
                    trajectory_id=trajectory_id, session_id=session_id, boundary=boundary, redacted=counts,
-                   event_stream_count=len(streams))
+                   event_stream_count=len(streams), metadata=metadata)
 
     @classmethod
     def from_trajectory(cls, trajectory: Trajectory, **options: Any) -> WorkGraph:

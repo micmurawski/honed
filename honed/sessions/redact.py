@@ -25,7 +25,11 @@ from collections import Counter
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from .immutable import Record
+    from .models import SessionMetadata
 
 # (kind, pattern): the whole match is replaced.
 SECRETS: tuple[tuple[str, str], ...] = (
@@ -51,6 +55,14 @@ ASSIGNMENT = re.compile(
 NOT_A_VALUE = re.compile(r"[A-Za-z_][A-Za-z0-9_.]*|[0-9.]+|[$<%].*|\[REDACTED.*")
 SECRET_NAME = re.compile(r"(?i)(password|passwd|secret|token|api_?key|access_?key|private_?key|credential)")
 HOMES = re.compile(r"(?<![\w.-])(/Users/|/home/)(?!(?:user|Shared)\b)[^/\s\"'\\:]+")
+
+
+@dataclass(frozen=True)
+class GraphMetadata:
+    """Display fields a graph writer can use without reopening the unredacted session."""
+
+    title: str | None = None
+    cwd: str | None = None
 
 
 @dataclass(frozen=True)
@@ -117,6 +129,12 @@ class Redaction:
         if isinstance(value, dict):
             return {key: item if key in keep else self._value(item, counts, keep) for key, item in value.items()}
         return value
+
+    def graph_metadata(self, metadata: Record | SessionMetadata) -> GraphMetadata:
+        return GraphMetadata(
+            self.text(metadata.title) if metadata.title else None,
+            self.text(metadata.cwd) if metadata.cwd else None,
+        )
 
     def graph_event(self, event: dict[str, Any], counts: Counter[str]) -> dict[str, Any]:
         """Mask an event's content while preserving the fields that identify and link graph evidence.

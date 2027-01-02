@@ -1,6 +1,8 @@
 """The same recorded events as weighted counts, individual events and linked actions."""
 
 import json
+import sqlite3
+from contextlib import closing
 
 import pytest
 from click.testing import CliRunner
@@ -265,6 +267,41 @@ def test_repeated_input_is_idempotent_but_conflicting_copies_are_ambiguous(metho
     assert create_representation([h, h], method).query(query) == create_representation([h], method).query(query)
     with pytest.raises(ValueError, match="ambiguous session"):
         create_representation([h, _session_with_run("shared", "main", "another source")], method)
+
+
+def test_saved_graphs_never_recover_unmasked_commands_paths_or_titles(tmp_path):
+    from honed.sessions.analysis import graphstore
+    from honed.sessions.analysis.export import export_workgraphs
+
+    marker = "fictional-private-project"
+    path = f"/home/fictional/{marker}"
+    args = {"cmd": f"python -m pytest {path}/test_app.py", "path": path}
+    call = ev(1, "tool_call", harness="codex", tool_name="exec_command", call_id="c", arguments=args)
+    call = call.model_copy(update={"cwd": path})
+    result = ev(2, "tool_result", "tool", harness="codex", call_id="c", status="failure", text=f"Failed {marker}")
+    session = Session.from_events([call, result])
+    metadata = {**session.metadata.model_dump(), "title": marker, "cwd": path}
+    history = Session.from_events(session.events, metadata=metadata)
+    policy = Redaction(literals=(marker,))
+    for kind in ("aeg", "weighted", "workgraph", "decision-trace"):
+        view = create_representation([history], kind, redaction=policy)
+        if kind == "aeg":
+            assert marker not in str(view.cases)
+            assert "TEST:fail" in view.query("variants").rows[0]["variant"]
+            graphs = graphstore.from_aeg(view)
+        elif kind == "weighted":
+            graphs = graphstore.from_weighted(view, [history])
+        else:
+            graphs = [graphstore.from_session_graph(kind, history, view.graphs[0])]
+            export_workgraphs(None, tmp_path / kind, histories=[history], graphs=view.graphs, representation=kind)
+        assert marker not in str(graphs) and "[REDACTED:literal]" in str(graphs)
+        database = graphstore.save(tmp_path, kind, graphs, histories=[history])
+    with closing(sqlite3.connect(database)) as db:
+        dump = "\n".join(db.iterdump())
+        assert marker not in dump and call.id in dump
+    for file in tmp_path.rglob("*.html"):
+        assert marker not in file.read_text()
+    assert history.metadata.title == marker
 
 
 def test_redacting_event_content_preserves_links_even_when_text_matches_an_id():

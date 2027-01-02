@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any, Literal, Self
 
 from ..adapters import identity
 from ..models import Event
-from ..redact import Redaction
+from ..redact import GraphMetadata, Redaction
 from ..session import Session
 from ..threads import Thread, expand_threads
 from .representation import Answer, GraphRepresentation, QuerySpec, _count, answers
@@ -73,6 +73,7 @@ class WeightedWalk:
     run_id: str
     boundary: str | None
     steps: tuple[tuple[str, str, str | None], ...]
+    metadata: GraphMetadata
 
 
 @dataclass
@@ -168,7 +169,9 @@ class WeightedPatternView(GraphRepresentation):
         omitted_event_count = 0
         walks: list[WeightedWalk] = []
 
+        redaction = redaction or Redaction()
         for session in histories:
+            metadata = redaction.graph_metadata(session.metadata)
             if isinstance(session, Thread):
                 cases_for_session = [(session.id, session.selected_events, "thread")]
             elif case_scope == "session":
@@ -207,9 +210,7 @@ class WeightedPatternView(GraphRepresentation):
                     # Harness context (e.g. Codex's running-process list) is not an agent activity.
                     if event.kind == "message" and event.role == "developer":
                         continue
-                    key = _activity(event)
-                    if redaction is not None:
-                        key = redaction.text(key)
+                    key = redaction.text(_activity(event))
                     streams[(event.source_id, event.session_id, event.run_id)].append((event, key))
                     count = activity_counts[key]
                     count.occurrences += 1
@@ -217,7 +218,8 @@ class WeightedPatternView(GraphRepresentation):
 
                 for (_source_id, session_id, run_id), stream in streams.items():
                     walks.append(WeightedWalk(case_id, session.metadata.harness, session_id, run_id, boundary,
-                                              tuple((key, event.id, event.timestamp) for event, key in stream)))
+                                              tuple((key, event.id, event.timestamp) for event, key in stream),
+                                              metadata))
                     for pattern_length in pattern_lengths:
                         for start in range(len(stream) - pattern_length + 1):
                             window = stream[start : start + pattern_length]

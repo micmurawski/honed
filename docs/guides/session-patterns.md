@@ -110,8 +110,9 @@ tool call and its result as separate events. DecisionTrace joins them into an ac
 the recording links them. Ask either method for `overview` or `signals`, or use `session=ID` to focus on one
 selected session or thread. These two methods show the first 20 matches by default and tell you when more
 are available. Use `top=100` to see more. In Python, `.graphs` gives the original graphs in input order.
-Custom redaction applies to graph content, including nested `cwd` arguments and messages. Top-level source IDs, event
-types and statuses stay available for linking results back to the index.
+Redaction covers graph content, including nested `cwd` arguments, command samples, file paths and messages.
+Saved graphs use the masked session title and working directory. Top-level source IDs, event types and
+statuses stay available for linking results back to the index.
 
 Use `status=failure` for failures, `status=success` for successes and `status=unreported` for missing statuses.
 A valid filter can match zero rows. Honed suggests corrections for misspellings such as `status=failed`

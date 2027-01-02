@@ -83,8 +83,8 @@ def _walk(walk_id: str, history: Any, steps: list[str], **extra: Any) -> dict[st
         or getattr(history, "id", None),
         "thread_id": extra.pop("thread_id", None),
         "harness": extra.pop("harness", None) or (metadata.harness if metadata else None),
-        "title": extra.pop("title", None) or (metadata.title if metadata else None),
-        "cwd": extra.pop("cwd", None) or (metadata.cwd if metadata else None),
+        "title": extra.pop("title", None),
+        "cwd": extra.pop("cwd", None),
         "started_at": extra.pop("started_at", None) or (metadata.started_at if metadata else None),
         "outcome": extra.pop("outcome", None),
         "steps": steps,
@@ -178,6 +178,7 @@ def from_weighted(view: Any, histories: Sequence[Any]) -> list[GraphData]:
         labels = [activity for activity, _, _ in walk.steps]
         history = sessions.get((walk.harness, walk.session_id))
         graph.walks.append(_walk(walk_id, history, labels, session_id=walk.session_id,
+                                 title=walk.metadata.title, cwd=walk.metadata.cwd,
                                  thread_id=walk.run_id, case=walk.case_id, boundary=walk.boundary))  # fmt: skip
         for step, (activity, event_id, at) in enumerate(walk.steps):
             graph.occurrences.append({"element": "node", "element_id": activity, "walk_id": walk_id, "step": step,
@@ -197,7 +198,7 @@ def from_session_graph(kind: str, history: Any, graph: Any) -> GraphData:
     session_id = getattr(history, "session_id", None) or history.id
     thread = history.id if isinstance(history, Thread) else None
     graph_id = identity(history.source_key, session_id, thread)
-    data = GraphData(f"{kind}:{graph_id}", kind, history.metadata.title or history.metadata.native_id or history.id,
+    data = GraphData(f"{kind}:{graph_id}", kind, graph.metadata.title or history.metadata.native_id or history.id,
                      {"session_id": session_id, "thread_id": thread})  # fmt: skip
     run_of = {event.id: event.run_id for event in history.selected_events}
     for node in graph.nodes:
@@ -221,7 +222,7 @@ def from_session_graph(kind: str, history: Any, graph: Any) -> GraphData:
         first = by_id[steps[0]]
         run_id = next((run_of.get(i) for i in first.event_ids if i in run_of), None) or thread
         walk_id = f"{history.id}/{number}" if len(chains) > 1 else history.id
-        data.walks.append(_walk(walk_id, history, steps,
+        data.walks.append(_walk(walk_id, history, steps, title=graph.metadata.title, cwd=graph.metadata.cwd,
                                 session_id=session_id, thread_id=run_id))  # fmt: skip
         for step, node_id in enumerate(steps):
             node = by_id[node_id]

@@ -749,13 +749,13 @@ def _session_graphs(histories: list[Any], method: str, output_format: str | None
         click.echo(json.dumps({"graphs": [{
             "session_id": getattr(history, "session_id", None) or history.id,
             "thread_id": None if isinstance(history, Session) else history.id,
-            "title": history.metadata.title, "graph": graph.to_dict()} for history, graph in graphs]},
+            "title": graph.metadata.title, "graph": graph.to_dict()} for history, graph in graphs]},
             ensure_ascii=False, indent=2, default=str))  # fmt: skip
     elif output_format == "mermaid":
         click.echo(graphs[0][1].to_mermaid())
     else:
         for history, graph in graphs:
-            title = history.metadata.title or history.metadata.native_id or history.id
+            title = graph.metadata.title or history.metadata.native_id or history.id
             click.echo(f"# {title}\n\n{graph.to_markdown()}\n")
 
 
