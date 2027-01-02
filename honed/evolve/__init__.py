@@ -9,7 +9,7 @@ from honed.sessions.reflections import Part, Partition
 
 from .defaults import FAILURE_MODES, SCHEMA, USEFULNESS
 from .estimate import Estimate
-from .loop import Looped, loop
+from .loop import Looped, Rounds, default_loop, loop
 from .round import (
     Applied,
     Batch,
@@ -42,11 +42,13 @@ __all__ = [
     "Part",
     "Partition",
     "Proposal",
+    "Rounds",
     "Setup",
     "Spending",
     "adopt",
     "amend",
     "apply",
+    "default_loop",
     "diff",
     "discard",
     "evolve_skill",

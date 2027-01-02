@@ -92,8 +92,9 @@ A round:
 1. Checks the benchmark against its source, and checks that the release quotes no test case.
 2. Runs the release on dev, `runs` times per case, in the sandbox. This happens once per release: later rounds reuse
    the runs.
-3. Picks the `REFLECT_ON` cases the release did worst on. For each, a reflector gets one run's session, with every
-   criterion it failed and the grader's evidence.
+3. Picks runs to reflect on: by default the worst run of each of the `REFLECT_ON` cases the release did worst on
+   ([`choose_runs`](#make-it-yours)). For each, a reflector gets the run's session, with every criterion it failed and
+   the grader's evidence.
 4. A curator makes **one** change. Its prompt asks for a mechanism that fixes failures across cases, and forbids
    copying any case's facts into the configuration.
 5. **Guard:**
@@ -140,7 +141,8 @@ Settings at the top of the recipe:
 
 ## A loop
 
-`honed evolve loop` runs such rounds one after the other and releases each winner before the next round starts:
+`honed evolve loop` runs such rounds one after the other, as the recipe's [`loop`](#make-it-yours) says. The one it comes
+with releases each winner before the next round starts:
 
 ```sh
 honed evolve loop --recipe benchmarks/evolve.py --rounds 10 --budget 50
@@ -168,6 +170,57 @@ curator reads them.
 A round with a winner costs three times what running dev once does: the change on dev, then the change and the release
 on as many fresh cases. The first round also runs the release on dev. Try the recipe by hand first: a loop repeats
 whatever a single round does, wrong or right.
+
+## Make it yours
+
+The strategy is three functions in your copy of the recipe. What they do as shipped is only a default:
+
+| Function | Decides | As shipped |
+| --- | --- | --- |
+| `choose_runs(evolution, runs)` | Which of the release's dev runs are reflected on | The worst run of the `REFLECT_ON` worst cases |
+| `choose_reflections(evolution, reflections)` | Which reflections the curator works from | All of them |
+| `loop(rounds)` | What `honed evolve loop` does after each round | Release what is confirmed; stop after `--patience` rounds without a release |
+
+Reflect on the cases whose runs disagree most, instead of the worst ones:
+
+```python
+def choose_runs(evolution, runs):
+    rates = {}
+    for run in runs.of(WITH_SKILL):
+        if run.error is None:
+            rates.setdefault(run.eval_id, []).append(run)
+    spread = lambda case: max(r.grading.pass_rate for r in case) - min(r.grading.pass_rate for r in case)
+    cases = sorted(rates.values(), key=spread, reverse=True)[:REFLECT_ON]
+    return [min(case, key=lambda run: run.grading.pass_rate) for case in cases]
+```
+
+Try two candidates a round once progress stalls, and stop after three releases:
+
+```python
+def loop(rounds):
+    global CANDIDATES
+    released = 0
+    for proposal in rounds:          # Each step runs a round.
+        if proposal.confirmed:
+            rounds.release()
+            released += 1
+            if released == 3:
+                return "three releases"
+        elif proposal.version is None:
+            CANDIDATES = 2           # The recipe is loaded once, so this holds for the next rounds.
+```
+
+In a loop:
+
+- `rounds.release()` releases and installs the open proposal, `rounds.refuse(reason)` drops it and tells later curators
+  why, and leaving it open ends the loop. `rounds.done` lists the finished rounds.
+- **honed keeps the limits.** The cap, usage limits and `--rounds` end the loop whatever the function does, and nothing is
+  pushed. An unconfirmed change needs `rounds.release(unconfirmed=True)`.
+- **The cap counts what the recipe reports** with `evolution.spend(usage, what)`. Report the model calls you add.
+- **The function starts anew** when the command carries on after a cap or a limit, so its own counters do too.
+
+The ratings of a reflection that `choose_reflections` leaves out still count in the outline the curator sees. Leave its
+run out in `choose_runs` to keep it away from the curator altogether.
 
 ## The test split
 

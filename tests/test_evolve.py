@@ -608,6 +608,18 @@ def test_the_recipe_hands_reflectors_the_failure_findings_and_can_select_by_them
     recipe.write_text(recipe.read_text().replace('SELECT = "all"', 'SELECT = "findings"'))
     evolve.run(project)
     assert set(focused) == {"s5"}  # Only the session with findings is reflected on.
+    evolve.discard(project)
+
+    focused.clear()  # What the recipe's own function chooses, asked anew.
+    recipe.write_text(recipe.read_text().replace('SELECT = "findings"', 'SELECT = "all"').replace(
+        "    return sessions\n", "    return [s for s in sessions if s.metadata.native_id == 's2']\n"))
+    prompt = recipe.parent / "prompts" / "reflect.md"
+    prompt.write_text(re.sub(r"(?m)^version: .*$", "version: 99", prompt.read_text()) + "\nAsk anew.\n")
+    evolve.run(project)
+    assert set(focused) == {"s2"}
+    evolve.discard(project)
+    recipe.write_text(recipe.read_text().replace("    return reflections\n", "    return []\n"))
+    assert evolve.run(project).reason == "no reflection was chosen to curate from"
 
 
 def test_a_round_sources_existing_reflections_and_reflects_only_on_the_rest(project, monkeypatch):

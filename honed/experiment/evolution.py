@@ -4,7 +4,7 @@ reflections alone, and whose proposal is applied at once. No score is involved."
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Literal
@@ -15,7 +15,7 @@ from honed.curation import BaseCurator
 from honed.evolve import FAILURE_MODES, USEFULNESS, Evolution
 from honed.evolve.round import _pending, _proposal_version
 from honed.evolve.setup import CACHE, WORKSPACE
-from honed.reflection import Prompt
+from honed.reflection import Prompt, Reflection
 from honed.resources import AgentConfig, bump_version
 from honed.resources.git import _git, agent_at, branch_name, commit_journal
 from honed.resources.harness import installed_agents
@@ -43,6 +43,7 @@ anything above:
 _PACKAGED = Path(honed.evolve.__file__).parent / "skills" / "evolve" / "prompts" / "curate.md"
 CURATE = f"{Prompt.load(_PACKAGED).text.strip()}\n\n{CURATE_INSTRUCTION}"
 SCALES = (USEFULNESS, FAILURE_MODES)
+Choose = Callable[[list[Reflection]], Iterable[Reflection]]
 
 
 @dataclass(frozen=True)
@@ -149,7 +150,7 @@ def _kept_reason(evolution: Evolution, candidate: AgentConfig) -> str:
 
 
 def _curate(experiment: Experiment, group: int, ids: Sequence[str], curator: BaseCurator,
-            evolution: Evolution) -> tuple[Outcome, AgentConfig | None]:
+            evolution: Evolution, choose: Choose | None = None) -> tuple[Outcome, AgentConfig | None]:
     """The group's outcome, and the candidate to propose, if there is one."""
     if not ids:
         return Outcome("no change", reason="no reflection"), None
@@ -157,6 +158,8 @@ def _curate(experiment: Experiment, group: int, ids: Sequence[str], curator: Bas
     if not reflections:
         return Outcome("no change", reason=f"no reflection on the installed version: {len(ids)} judged content the "
                                            "agent had edited"), None
+    if choose is not None and not (reflections := list(choose(reflections))):
+        return Outcome("no change", reason="the recipe chose no reflection"), None
     # Named after the group, so a round that stopped late in one group never lends its candidate to the next.
     candidate = evolution.candidate(f"group-{group:02d}")
     if evolution.curated(candidate):
@@ -192,14 +195,19 @@ def _keep_reflections(experiment: Experiment, ids: Sequence[str]) -> None:
     commit_journal(experiment.project / WORKSPACE)
 
 
-def evolve_group(experiment: Experiment, group: int, reflections: Sequence[str], curator: BaseCurator) -> Outcome:
+def evolve_group(experiment: Experiment, group: int, reflections: Sequence[str], curator: BaseCurator, *,
+                 curate_from: Sequence[str] | None = None, choose: Choose | None = None) -> Outcome:
     """Evolve the installed version from ``group``'s ``reflections`` (ids in the experiment's index) with ``curator``,
     and release and install what it changed. The reflections stay in the journal whatever comes of them. The outcome is
-    recorded before anything is proposed; that the group is finished is the caller's to record."""
+    recorded before anything is proposed; that the group is finished is the caller's to record.
+
+    ``curate_from`` are the ids to curate from instead of the group's, and ``choose`` picks among those that judged
+    the installed version."""
     _keep_reflections(experiment, reflections)
 
     def propose(evolution: Evolution) -> AgentConfig | None:
-        outcome, proposal = _curate(experiment, group, reflections, curator, evolution)
+        outcome, proposal = _curate(experiment, group, reflections if curate_from is None else curate_from, curator,
+                                    evolution, choose)
         _record(experiment, group, outcome)
         if outcome.reason is not None:
             evolution.log.info(f"{outcome.kind}: {outcome.reason}")

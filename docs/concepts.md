@@ -1164,11 +1164,16 @@ rate less a price on tokens (and the all-pass rate, if weighed), and a candidate
 the release by a margin.
 
 A **loop** (`honed evolve loop`) runs scored rounds without a person between
-them. It releases only a **confirmed** winner: one that beat the release on dev
+them. What it releases and when it stops is the recipe's `loop(rounds)`. As
+shipped, that releases only a **confirmed** winner: one that beat the release on dev
 and also scores above it on **fresh** cases, drawn from outside every split and
 used for one decision only. Their verification is recorded as held out, with the
-ids of its cases, so a later draw leaves them out. A loop has a spending cap,
-and stops after a number of rounds in a row that release nothing.
+ids of its cases, so a later draw leaves them out. It stops after a number of
+rounds in a row that release nothing. The spending cap, and that an unconfirmed
+change is released only when the recipe says so, are honed's own.
+
+Which runs are reflected on, and which reflections are curated from, are the
+recipe's to choose too (`choose_runs`, `choose_reflections`).
 
 The `lab` format uses LAB's own text: a task's prompt is the system prompt of
 LAB's harness (`lab_core/harness/system_prompt.md` in the source), word for
@@ -1186,7 +1191,7 @@ documents there.
 | Score | `benchmark.score(summary, weights)`; `benchmark.decide(candidate, incumbent, weights)` → `Decision` |
 | A round | `honed/evolve/recipes/benchmark.py`, run with `honed evolve --recipe` |
 | Fresh cases | `suite.fresh(count, agent=…, seed=…)`; `suite.fresh_labels(evals)` records them as used; `suite.unused(agent)` |
-| A loop | `evolve.loop(project, recipe=…, rounds=…, budget=… or budget_tokens=…, patience=3)` → `Looped`; a recipe calls `evolution.spend(usage, what)` and `evolution.confirm(why)` |
+| A loop | `evolve.loop(project, recipe=…, rounds=…, budget=… or budget_tokens=…, patience=3)` → `Looped`; the recipe's `loop(rounds)` is given `evolve.Rounds` (iterate; `release()`, `refuse(reason)`), else `evolve.default_loop`; a recipe calls `evolution.spend(usage, what)` and `evolution.confirm(why)` |
 
 ### Experiment
 
@@ -1264,6 +1269,11 @@ import into the experiment's index, and, when its group is complete, the group's
 `evolve_every` episodes (by default 1), or after the last one. The next episode uses the version the evolution
 released.
 
+An experiment's own script can choose what a group's evolution curates from: `choose_episodes(episodes, group)` returns
+some of the episodes finished so far, or none to wait for a later group, and `choose_reflections(reflections)` picks
+among their reflections. Only those on the installed version can be curated from. The experiment keeps a copy of the
+script and refuses another one, and each evolution's step records the episodes chosen.
+
 An episode records its task, the version it used, how its session ended, its reflections with their triggers, and the
 version made, or why there is none: no reflection, the curator's reason, what a change that was thrown away quotes, or
 that its group evolves after a later episode.
@@ -1301,7 +1311,7 @@ measure is not the benchmark's score.
 | Concept | Python |
 | --- | --- |
 | honed's own measure | `experiment.measure.measure(experiment)` → `Measure` (`episodes`: number, helpful, harmful; `versions`: helpful, harmful by version); `str(…)` gives both tables |
-| Learning | `experiment.learn.learn(folder, example=…, model=…)` → `Learned` (`finished`, `episodes`, `versions`: those made, without the first version) |
+| Learning | `experiment.learn.learn(folder, example=…, model=…, recipe=…)` → `Learned` (`finished`, `episodes`, `versions`: those made, without the first version) |
 | Episode | `Experiment.episodes()` → `Episode`s (`number`, `task`, `used`, `result`, `reflections`, `made`, `reason`) |
 
 ### Starting configuration

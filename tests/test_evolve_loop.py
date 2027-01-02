@@ -2,7 +2,9 @@
 
 import dataclasses
 import json
+import re
 import shutil
+from pathlib import Path
 
 import pytest
 from click.testing import CliRunner
@@ -181,6 +183,99 @@ def test_a_loop_releases_no_proposal_its_recipe_did_not_confirm(bench):
                          echo=lambda line: None)
     assert looped.released == () and "without confirming" in looped.stopped and "max 3" in bench.installed()
     assert evolve.status(bench.project)["proposal"] == "1.0.1"  # Left open for a person.
+
+
+def scripted(bench, **functions):
+    """The bench's recipe with its functions replaced: each is the text of a function's body."""
+    text = bench.recipe.read_text()
+    for name, body in functions.items():
+        arguments = {"loop": "rounds", "choose_runs": "evolution, runs",
+                     "choose_reflections": "evolution, reflections"}[name]
+        text = text.replace(f"def {name}(", f"def {name}_before(", 1)
+        text = text.replace("def _suite(", f"def {name}({arguments}):\n    {body}\n\n\ndef _suite(", 1)
+    bench.recipe.write_text(text)
+
+
+def test_the_recipes_loop_decides_what_happens_between_rounds(bench):
+    """It refuses a confirmed change, changes a setting for the next round, and stops where it likes."""
+    scripted(bench, loop="""global REFLECT_ON
+    for proposal in rounds:
+        if len(rounds.done) == 1:
+            rounds.refuse("not this quarter")
+            REFLECT_ON = 1
+        else:
+            return f"enough: {rounds.release()}\"""")
+    bench.script()
+    looped, _ = bench.loop(rounds=9)
+    assert [done.reason for done in looped.rounds] == ["not this quarter", None]
+    assert looped.released == ("1.0.1",) and looped.stopped == "enough: 1.0.1" and "max 2" in bench.installed()
+    assert "not this quarter" in bench.prompts[1]  # The next curator is told.
+    logs = [path.read_text() for path in sorted((bench.project / ".honed/cache/rounds").glob("*/round.log"))]
+    assert [log.count("to reflect on") for log in logs] == [2, 1]  # The recipe is loaded once: its change holds.
+
+
+def test_the_recipes_loop_cannot_go_past_the_cap(bench):
+    scripted(bench, loop="""while True:
+        try:
+            next(rounds)
+        except StopIteration:
+            return "never said"
+        except Exception:
+            rounds.caught = getattr(rounds, "caught", 0) + 1
+            if rounds.caught == 3:
+                return "went on regardless\"""")
+    bench.recipe.write_text(bench.recipe.read_text().replace("PARALLEL = 4", "PARALLEL = 1"))
+    bench.script()
+    looped, _ = bench.loop(budget_tokens=1000)
+    assert looped.unfinished and "the budget of 1,000 tokens" in looped.stopped and len(bench.made) == 1
+
+
+@pytest.mark.parametrize("release, released", [("release()", ()), ("release(unconfirmed=True)", ("1.0.1",))])
+def test_an_unconfirmed_change_is_released_only_when_the_loop_says_so(bench, release, released):
+    scripted(bench, loop=f"next(rounds)\n    rounds.{release}")
+    bench.recipe.write_text(bench.recipe.read_text().replace("CONFIRM = None", "CONFIRM = 0"))
+    bench.script()
+    if released:
+        assert bench.loop()[0].released == released
+    else:
+        with pytest.raises(ValueError, match="unconfirmed=True"):
+            bench.loop()
+        assert "max 3" in bench.installed()
+
+
+def test_a_recipe_without_a_loop_gets_the_default_one(bench):
+    bench.recipe.write_text(bench.recipe.read_text().replace("def loop(", "def unused("))
+    bench.script(change=("ex1", "ex2"))
+    looped, _ = bench.loop(rounds=9, patience=2)
+    assert "2 round(s) in a row released nothing" in looped.stopped
+
+
+def test_the_recipe_chooses_the_runs_reflected_on_and_the_reflections_curated_from(bench):
+    scripted(bench, choose_runs=f"return [run for run in runs.of(WITH_SKILL) if run.eval_id == {DEV[1]!r}]")
+    bench.script()
+    evolve.run(bench.project, recipe=bench.recipe)
+    (log,) = (bench.project / ".honed/cache/rounds").glob("*/round.log")
+    assert f"to reflect on: {DEV[1]}" in log.read_text() and f"to reflect on: {DEV[0]}" not in log.read_text()
+    assert "curating from 1 of 1" in log.read_text()
+    evolve.discard(bench.project)
+    scripted(bench, choose_reflections="return []")
+    curated = len(bench.prompts)
+    assert evolve.run(bench.project, recipe=bench.recipe).reason == "no reflection was chosen to curate from"
+    assert len(bench.prompts) == curated
+
+
+def test_the_guides_examples_run(bench):
+    """The two functions docs/guides/benchmarks.md shows, put in the recipe as a reader would."""
+    guide = (Path(__file__).parents[1] / "docs/guides/benchmarks.md").read_text()
+    examples = re.findall(r"```python\n(def (?:choose_runs|loop)\(.*?)```", guide, re.DOTALL)
+    assert len(examples) == 2
+    marker = "def _suite("
+    bench.recipe.write_text(bench.recipe.read_text().replace(marker, "\n\n".join(examples) + "\n\n" + marker, 1))
+    bench.script(elsewhere="max 3")
+    looped, _ = bench.loop(rounds=1)
+    assert "but not on 2 case(s)" in looped.rounds[0].reason
+    bench.script()
+    assert bench.loop(rounds=1)[0].released == ("1.0.1",)
 
 
 def test_a_round_of_its_own_confirms_nothing_unless_the_recipe_says_so(bench):

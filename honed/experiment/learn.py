@@ -4,7 +4,7 @@ is involved: nothing here grades a run."""
 from __future__ import annotations
 
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -108,6 +108,10 @@ def _session(experiment: Experiment, number: int, task: str, runtime: Runtime, e
                             "result": FINISHED, "reflections": [asdict(found) for found in reflections]})
 
 
+def _reflections(episodes: Iterable[Episode]) -> list[str]:
+    return list(dict.fromkeys(found.id for episode in episodes for found in episode.reflections))
+
+
 def _evolution(experiment: Experiment, group: int, curator: BaseCurator, echo: Callable[[str], None]) -> None:
     if left := unfinished(experiment):
         ways = "".join(f"\n  {way}: {', '.join(f'`{command}`' for command in commands)}"
@@ -117,19 +121,27 @@ def _evolution(experiment: Experiment, group: int, curator: BaseCurator, echo: C
                               f"again:{ways}")
     if (installed := install_release(experiment)) is not None:
         echo(f"  installed version {installed}, whose release had stopped before that")
-    episodes = [episode for episode in experiment.episodes() if _group(experiment, episode.number)[0] == group]
+    before = experiment.episodes()
+    episodes = [episode for episode in before if _group(experiment, episode.number)[0] == group]
     done = settled(experiment, group, episodes[-1].used)
+    chosen: list[int] | None = None
     if done is None:
         try:
-            outcome = evolve_group(experiment, group, [found.id for episode in episodes
-                                                       for found in episode.reflections], curator)
+            recipe, picked = experiment.recipe(), episodes
+            if recipe is not None and hasattr(recipe, "choose_episodes"):
+                picked = list(recipe.choose_episodes(before, episodes))
+                chosen = [episode.number for episode in picked]
+                echo(f"  chosen to curate from: episodes {', '.join(map(str, chosen)) or 'none'}")
+            outcome = evolve_group(experiment, group, _reflections(episodes), curator,
+                                   curate_from=_reflections(picked), choose=getattr(recipe, "choose_reflections", None))
         except Exception as exc:  # Whatever a curator raises.
             raise ExperimentError(f"evolution of group {group}: {exc}. The same command continues: it goes on with "
                                   "this evolution, and repeats no session") from exc
         done = outcome.version, outcome.reason
     made, reason = done
     echo(f"  released version {made}" if made else f"  no new version: {reason}")
-    experiment.finish_step({"step": "evolution", "group": group, "made": made, "reason": reason})
+    experiment.finish_step({"step": "evolution", "group": group, "made": made, "reason": reason,
+                            **({} if chosen is None else {"chosen": chosen})})
 
 
 def _sandbox() -> Docker:
@@ -147,8 +159,9 @@ def default_runtime(folder: Path, *, model: str | None = None, timeout: float | 
 
 def learn(folder: Path, *, example: Path, model: str | None = None, tasks: int | None = None,
           evolve_every: int | None = None, seed: int | None = None, seed_config: str | None = None,
-          timeout: float | None = None, arm: str | None = None, runtime: Runtime | None = None,
-          curator: BaseCurator | None = None, echo: Callable[[str], None] = print) -> Learned:
+          timeout: float | None = None, arm: str | None = None, recipe: Path | None = None,
+          runtime: Runtime | None = None, curator: BaseCurator | None = None,
+          echo: Callable[[str], None] = print) -> Learned:
     """Learn in the experiment in ``folder``, made if there is none, on the benchmark in ``example``: a new session for
     each task, with the installed version, and after each group of episodes an evolution, whose version the next
     session uses. After the last episode the configuration is frozen: called again, it changes nothing.
@@ -159,12 +172,17 @@ def learn(folder: Path, *, example: Path, model: str | None = None, tasks: int |
     new session. One that stopped with its proposal open or its release half made is first finished or dropped by
     hand, with the commands the error gives; a release that only was not installed yet is installed.
 
+    ``recipe`` is a script that chooses what each group's evolution curates from, with either of two functions:
+    ``choose_episodes(episodes, group)`` is given every finished episode and the group's, and returns those whose
+    reflections are used (none: no evolution this time); ``choose_reflections(reflections)`` picks among them. Only
+    reflections on the installed version can be curated from. By default, all of the group's are.
+
     An option left out has its stored value, or at the first start its default (``settings.DEFAULTS``). By default
     Claude Code works on the tasks and curates, with ``model``, in the image ``HONED_BENCHMARK_IMAGE`` with the
     credentials in ``HONED_BENCHMARK_ENV``. ``echo`` is given the progress, line by line."""
     runtime = runtime or default_runtime(folder, model=model, timeout=timeout)
     given = {"model": model, "tasks": tasks, "evolve_every": evolve_every, "seed": seed, "seed_config": seed_config,
-             "timeout": timeout, "arm": arm}
+             "timeout": timeout, "arm": arm, "recipe": recipe}
     with open_experiment(folder, example=example, runtime=runtime, given=given, create=True) as experiment:
         settings = experiment.settings
         curator = curator or Curator(HARNESS, model=settings.model, sandbox=_sandbox())

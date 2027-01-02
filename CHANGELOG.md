@@ -7,6 +7,12 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- The strategy is the operator's. A recipe can define `loop(rounds)`: what `honed evolve loop` releases, refuses, and when
+  it stops; the benchmark recipe comes with the default one written out. `choose_runs` (benchmark recipe),
+  `choose_sessions` (default recipe) and `choose_reflections` (both) decide what is reflected on and curated from, and
+  an experiment takes a script with `choose_episodes` and `choose_reflections` (`learn.sh --recipe`). honed keeps the
+  spending cap, the usage limits and never pushing. The default recipe now reports what it spends to a loop. An
+  installed or copied recipe gets the functions when it is installed or copied again.
 - A scored loop: `honed evolve loop --recipe … --budget USD` (or `--budget-tokens`) runs rounds of the benchmark recipe
   and releases each winner before the next. A winner must also gain on cases drawn from outside every split, new ones
   for each decision. The loop stops at its cap, after 3 rounds in a row that release nothing, or at `--rounds`. It never

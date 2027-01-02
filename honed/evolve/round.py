@@ -363,6 +363,14 @@ def releases(project: str | Path = ".") -> list[tuple[datetime, str]]:
 
 def load_recipe(path: Path) -> ModuleType:
     """The recipe at ``path`` (``evolve.py``), imported; it reads its prompts from next to itself."""
+    module = load_script(path)
+    if not callable(getattr(module, "propose", None)):
+        raise TypeError(f"the recipe {path} must define propose(evolution)")
+    return module
+
+
+def load_script(path: Path) -> ModuleType:
+    """The Python file at ``path``, imported anew."""
     name = f"honed_recipe_{abs(hash(str(path.resolve())))}"
     spec = importlib.util.spec_from_file_location(name, path)
     if spec is None or spec.loader is None or not path.is_file():
@@ -374,8 +382,6 @@ def load_recipe(path: Path) -> ModuleType:
         spec.loader.exec_module(module)
     finally:
         sys.dont_write_bytecode = writes
-    if not callable(getattr(module, "propose", None)):
-        raise TypeError(f"the recipe {path} must define propose(evolution)")
     return module
 
 
@@ -465,14 +471,15 @@ def write_waiting_page(path: Path, message: str) -> None:
         f'</div><script id="honed-theme">{THEME_JS}</script></body></html>\n', encoding="utf-8")
 
 
-def run(project: str | Path = ".", *, recipe: str | Path | Recipe | None = None,
+def run(project: str | Path = ".", *, recipe: str | Path | Recipe | ModuleType | None = None,
         scales: Sequence[Any] = (), estimate_only: bool = False, spending: Spending | None = None,
         unattended: bool = False) -> Proposal:
     """Run a round (see the module): returns the proposal, or why there is none. ``recipe`` replaces the installed
-    evolve skill's ``evolve.py``: another script, or a ``propose`` function. ``scales`` replace the recipe's
-    (``recipe_scales``); a function has only these. With ``estimate_only`` the recipe stops once it has estimated the
-    round's cost (``Evolution.estimate``), before any model call. ``spending`` counts what the round uses and may cap
-    it, and ``unattended`` says that nobody will review the proposal: a loop (``honed.evolve.loop``) gives both."""
+    evolve skill's ``evolve.py``: another script (or one loaded already), or a ``propose`` function. ``scales`` replace
+    the recipe's (``recipe_scales``); a function has only these. With ``estimate_only`` the recipe stops once it has
+    estimated the round's cost (``Evolution.estimate``), before any model call. ``spending`` counts what the round
+    uses and may cap it, and ``unattended`` says that nobody will review the proposal: a loop (``honed.evolve.loop``)
+    gives both."""
     place = _place(project)
     root, workspace, cache = place.root, place.workspace, place.cache
     with _locked(cache):
@@ -482,7 +489,9 @@ def run(project: str | Path = ".", *, recipe: str | Path | Recipe | None = None,
             raise ValueError(f"the workspace has uncommitted edits: {_pending(workspace)}")
         if _behind_remote(workspace):
             raise ValueError(f"{_main(workspace)} is behind origin; fetch and fast-forward it first")
-        if callable(recipe):
+        if isinstance(recipe, ModuleType):
+            module = recipe
+        elif callable(recipe):
             module = ModuleType("honed_recipe")
             module.propose = recipe  # type: ignore[attr-defined]
         else:
