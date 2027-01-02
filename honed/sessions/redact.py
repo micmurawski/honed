@@ -107,12 +107,15 @@ class Redaction:
 
     def value(self, value: Any, counts: Counter[str]) -> Any:
         """A JSON value with every string in it redacted, except under ``keep`` keys."""
+        return self._value(value, counts, self.keep)
+
+    def _value(self, value: Any, counts: Counter[str], keep: frozenset[str]) -> Any:
         if isinstance(value, str):
             return self.text(value, counts)
         if isinstance(value, list):
-            return [self.value(item, counts) for item in value]
+            return [self._value(item, counts, keep) for item in value]
         if isinstance(value, dict):
-            return {key: item if key in self.keep else self.value(item, counts) for key, item in value.items()}
+            return {key: item if key in keep else self._value(item, counts, keep) for key, item in value.items()}
         return value
 
     def graph_event(self, event: dict[str, Any], counts: Counter[str]) -> dict[str, Any]:
@@ -125,7 +128,8 @@ class Redaction:
             "native_id", "parent_native_id", "call_id", "harness", "timestamp", "native_type", "kind", "role", "status",
         }
         content = {key: value for key, value in event.items() if key not in structure}
-        return event | self.value(content, counts)
+        # Replay needs an unchanged working directory. A graph never replays a session.
+        return event | self._value(content, counts, frozenset())
 
     def export(self, text: str) -> tuple[str, Counter[str]]:
         """An exported session (JSON Lines, or one JSON document) redacted record by record, and what was replaced."""

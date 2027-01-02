@@ -213,10 +213,7 @@ class WorkGraph:
         if redactor is None:
             from honed.sessions.redact import Redaction
 
-            # The graph does not fork a harness session, so its cwd need not be
-            # preserved for the runtime and should be redacted like other paths.
-            policy = Redaction(keep=frozenset())
-            redact = lambda value, tally: policy.value(value, tally)
+            redact = Redaction().graph_event
         else:
             redact = redactor
         parsed: list[Event] = []

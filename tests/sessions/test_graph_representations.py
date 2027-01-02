@@ -173,6 +173,19 @@ def test_redacting_event_content_preserves_links_even_when_text_matches_an_id():
         assert expanded.count(call.id) == 1  # The top-level ID remains, the nested argument is masked.
 
 
+@pytest.mark.parametrize(("method", "question"), [("workgraph", "events"), ("decision-trace", "actions")])
+@pytest.mark.parametrize("policy", [None, Redaction(), Redaction(literals=("/home/example/private",))])
+def test_graph_content_has_no_replay_exemptions(method, question, policy):
+    marker = "/home/example/private"
+    call = ev(1, "tool_call", tool_name="exec_command", call_id="c",
+              arguments={"cwd": marker, "nested": [{"cwd": marker}]})
+    view = create_representation([Session.from_events([call])], method, redaction=policy)
+    (row,) = view.query(question).rows
+    assert row["event_ids"] == [call.id]
+    assert marker not in row["summary"]
+    assert marker not in view.graphs[0].expand_source_events([call.id])
+
+
 @pytest.mark.parametrize(
     ("method", "question"), [("workgraph", "events"), ("decision-trace", "actions"), ("weighted", "patterns")]
 )
