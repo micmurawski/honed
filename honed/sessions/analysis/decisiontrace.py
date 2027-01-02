@@ -84,7 +84,7 @@ class DecisionTrace:
     ) -> DecisionTrace:
         """Create the deterministic trace, reusing WorkGraph redaction and event filtering."""
         source_graph = WorkGraph.from_events(
-            events, session_id=session_id, redactor=redaction.value if redaction is not None else None
+            events, session_id=session_id, redactor=redaction.graph_event if redaction else None
         )
         event_records = [
             Event.model_validate(item.model_dump(mode="json") if hasattr(item, "model_dump") else item)

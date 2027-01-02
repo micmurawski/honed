@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any, Literal, Self
 from ..models import Event
 from ..redact import Redaction
 from ..session import Session
+from ..threads import expand_threads
 from .representation import Answer, GraphRepresentation, _count, answers
 from .workgraph import WorkGraph, _mermaid_label, render_mermaid_png
 
@@ -119,7 +120,7 @@ class WeightedPatternView(GraphRepresentation):
         if len(sessions) == len(histories) and case_scope != "thread":
             return cls.from_sessions(sessions, case_scope=case_scope, redaction=redaction, **options)
         # A mixed selection counts each thread separately, including subagents of selected sessions.
-        threads = [t for h in histories for t in (h.threads if isinstance(h, Session) else [h])]
+        threads = expand_threads(histories, include_subagents=True)
         return cls.from_threads(threads, redaction=redaction, **options)
 
     def __init__(

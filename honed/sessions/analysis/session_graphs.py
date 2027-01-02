@@ -26,7 +26,7 @@ def session_graph(
     session_id = history.id if isinstance(history, Session) else history.session_id
     if representation == "workgraph":
         return WorkGraph.from_events(
-            history.selected_events, session_id=session_id, redactor=redaction.value if redaction is not None else None
+            history.selected_events, session_id=session_id, redactor=redaction.graph_event if redaction else None
         )
     if representation == "decision-trace":
         return DecisionTrace.from_events(history.selected_events, session_id=session_id, redaction=redaction)
@@ -83,24 +83,30 @@ class SessionGraphView(GraphRepresentation):
             raise LookupError(f"no selected session or thread matches {session!r}")
         return found
 
-    @answers("How many events, streams and signals are in each selected graph?")
-    def overview(self, session: str = "", top: int = 20) -> Answer:
-        rows = []
-        for case in self._select(session)[: self._limit(top)]:
+    def _matches(self, name: str, text: str, rows: Iterator[dict[str, Any]], top: int) -> Answer:
+        # Read one extra match so the caller can tell a complete answer from a sample.
+        found = list(islice(rows, self._limit(top) + 1))
+        notes = [f"Results limited to {top}. Increase top to see more matches."] if len(found) > top else []
+        return self._answer(name, text, found[:top], notes)
+
+    def _overview(self, session: str) -> Iterator[dict[str, Any]]:
+        for case in self._select(session):
             graph = case.graph
             source = graph.source_graph if isinstance(graph, DecisionTrace) else graph
-            rows.append(
-                case.identity
-                | {
-                    "streams": source.event_stream_count,
-                    "events": source.source_event_count,
-                    "omitted": source.omitted_event_count,
-                    "nodes": len(graph.nodes),
-                    "edges": len(graph.edges),
-                    "signals": sum(node.kind == "signal" for node in graph.nodes),
-                }
-            )
-        return self._answer("overview", "Each row describes one selected session or thread.", rows)
+            yield case.identity | {
+                "streams": source.event_stream_count,
+                "events": source.source_event_count,
+                "omitted": source.omitted_event_count,
+                "nodes": len(graph.nodes),
+                "edges": len(graph.edges),
+                "signals": sum(node.kind == "signal" for node in graph.nodes),
+            }
+
+    @answers("How many events, streams and signals are in each selected graph?")
+    def overview(self, session: str = "", top: int = 20) -> Answer:
+        return self._matches(
+            "overview", "Each row describes one selected session or thread.", self._overview(session), top
+        )
 
     def _nodes(self, session: str, kind: str, status: str) -> Iterator[dict[str, Any]]:
         for case in self._select(session):
@@ -118,8 +124,8 @@ class SessionGraphView(GraphRepresentation):
 
     @answers("Which behavioral signals were detected and which events support them?")
     def signals(self, session: str = "", top: int = 20) -> Answer:
-        rows = islice(self._nodes(session, "signal", ""), self._limit(top))
-        return self._answer("signals", "Each signal links to evidence in one recorded stream.", rows)
+        rows = self._nodes(session, "signal", "")
+        return self._matches("signals", "Each signal links to evidence in one recorded stream.", rows, top)
 
     def plot(self, title: str | None = None) -> Figure:
         from .representations.figures import shares
@@ -147,8 +153,8 @@ class WorkGraphView(SessionGraphView):
 
     @answers("Which events and signals were recorded, optionally filtered by kind and status?", best=True)
     def events(self, session: str = "", kind: str = "", status: str = "", top: int = 20) -> Answer:
-        rows = islice(self._nodes(session, kind, status), self._limit(top))
-        return self._answer("events", "Calls and results retain their separate event IDs.", rows)
+        rows = self._nodes(session, kind, status)
+        return self._matches("events", "Calls and results retain their separate event IDs.", rows, top)
 
 
 class DecisionTraceView(SessionGraphView):
@@ -156,5 +162,5 @@ class DecisionTraceView(SessionGraphView):
 
     @answers("Which tool actions were taken and what results were recorded for them?", best=True)
     def actions(self, session: str = "", status: str = "", top: int = 20) -> Answer:
-        rows = islice(self._nodes(session, "action", status), self._limit(top))
-        return self._answer("actions", "Each action includes its result when the recording links the two.", rows)
+        rows = self._nodes(session, "action", status)
+        return self._matches("actions", "Each action includes its result when the recording links the two.", rows, top)

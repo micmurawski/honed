@@ -24,6 +24,7 @@ from .export import FORMATS
 from .install import INSTALLABLE, InstalledSession
 from .session import EventSequence, Session
 from .sessions import DEFAULT_INDEX, Sessions, default_index
+from .threads import expand_threads
 
 if TYPE_CHECKING:
     from honed.resources import AgentConfig
@@ -460,11 +461,9 @@ def _histories(store: Sessions, results: list[dict[str, Any]], *, roots: bool) -
         session = sessions.setdefault(session_id, store.get(session_id))
         if thread_id is not None:
             histories.append(session.thread(thread_id))
-        elif roots:
-            histories += session.root_threads
         else:
             histories.append(session)
-    return histories
+    return expand_threads(histories) if roots else histories
 
 
 def _piped(store: Sessions, kind: str, *, roots: bool = False, command: str = "g",

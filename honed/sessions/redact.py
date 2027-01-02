@@ -115,6 +115,18 @@ class Redaction:
             return {key: item if key in self.keep else self.value(item, counts) for key, item in value.items()}
         return value
 
+    def graph_event(self, event: dict[str, Any], counts: Counter[str]) -> dict[str, Any]:
+        """Mask an event's content while preserving the fields that identify and link graph evidence.
+
+        Only top-level structural fields are exempt. A key such as ``id`` inside tool arguments is user data.
+        """
+        structure = {
+            "id", "source_id", "session_id", "session_native_id", "run_id", "parent_run_id",
+            "native_id", "parent_native_id", "call_id", "harness", "timestamp", "native_type", "kind", "role", "status",
+        }
+        content = {key: value for key, value in event.items() if key not in structure}
+        return event | self.value(content, counts)
+
     def export(self, text: str) -> tuple[str, Counter[str]]:
         """An exported session (JSON Lines, or one JSON document) redacted record by record, and what was replaced."""
         counts: Counter[str] = Counter()

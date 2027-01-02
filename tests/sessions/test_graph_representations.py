@@ -63,6 +63,7 @@ def test_calls_and_results_stay_traceable_across_views(histories, index):
         assert json.loads(json.dumps([g.to_dict() for g in view.graphs])) == [row["graph"] for row in exported]
         assert [row["session_id"] for row in view.query("overview").rows] == [h.id for h in histories]
         assert len(view.query("signals", session="aaaa").rows) == 1
+        assert view.query("overview", top=1).caveats and not view.query("overview", top=2).caveats
         with pytest.raises(LookupError, match="no selected"):
             view.query("overview", session="elsewhere")
     assert events.query("signals").rows == decisions.query("signals").rows
@@ -89,6 +90,11 @@ def test_explicit_threads_and_multi_stream_sessions_keep_their_boundaries():
     threads = create_representation([history], "weighted", case_scope="thread")
     assert threads.case_count == 2 and threads.case_scope == "thread"
     assert create_representation([worker], "weighted").case_scope == "thread"
+    overlap = create_representation([history, worker], "weighted")
+    assert overlap.walks == threads.walks and overlap.activities == threads.activities
+    root_thread = history.root_threads[0]
+    assert len(create_representation([history, root_thread], "aeg").cases) == 1
+    assert len(create_representation([history, worker], "aeg").cases) == 2
     for method in ("workgraph", "decision-trace"):
         view = create_representation([history, worker], method)
         whole, single = view.query("overview").rows
@@ -96,6 +102,36 @@ def test_explicit_threads_and_multi_stream_sessions_keep_their_boundaries():
         assert single["streams"] == 1 and single["thread_id"] == worker.id
         assert view.query("overview", session=worker.id).rows == [single]
         assert view.query("overview", session=history.metadata.native_id).rows == [whole, single]
+
+
+@pytest.mark.parametrize("method", ["aeg", "weighted"])
+def test_piping_both_sessions_and_their_threads_counts_each_stream_once(index, method):
+    runner = CliRunner()
+    sessions = json.loads(test_graph_cli.queried(index))
+    threads = json.loads(test_graph_cli.queried(index, "select:thread"))
+    mixed = json.dumps({"results": sessions["results"] + threads["results"]})
+    for args in (["g", method, "-o", "json"], ["rp", method, "overview" if method == "aeg" else "patterns", "--json"]):
+        cmd = ["s", "--index", index, *args]
+        single = runner.invoke(main, cmd, input=json.dumps(threads))
+        combined = runner.invoke(main, cmd, input=mixed)
+        assert single.exit_code == combined.exit_code == 0, combined.output
+        assert json.loads(single.stdout) == json.loads(combined.stdout)
+
+
+def test_redacting_event_content_preserves_links_even_when_text_matches_an_id():
+    call = ev(1, "tool_call", harness="codex", tool_name="exec_command", call_id="c", arguments={"id": "e1"})
+    result = ev(2, "tool_result", "tool", text="private", harness="codex", call_id="c", status="failure")
+    history = Session.from_events([call, result])
+    policy = Redaction(literals=("e1", "codex", "tool_call", "private", "failure"))
+    work = create_representation([history], "workgraph", redaction=policy)
+    trace = create_representation([history], "decision-trace", redaction=policy)
+    (action,) = trace.query("actions", status="failure").rows
+    assert action["event_ids"] == [call.id, result.id]
+    assert "private" not in action["summary"] and "[REDACTED:literal]" in action["summary"]
+    for source in (work.graphs[0], trace.graphs[0].source_graph):
+        expanded = source.expand_source_events([call.id, result.id])
+        assert "private" not in expanded and expanded.count("[REDACTED:literal]") >= 2
+        assert expanded.count(call.id) == 1  # The top-level ID remains, the nested argument is masked.
 
 
 @pytest.mark.parametrize(
@@ -135,6 +171,7 @@ def test_cli_discovery_answers_and_figures(index, tmp_path, method, question):
     assert "<svg" in html.read_text() and png.read_bytes().startswith(b"\x89PNG")
     if method != "weighted":
         assert answer["rows"][0]["thread_id"]
+        assert "Increase top" in answer["caveats"][0]
     assert "cannot use --outcomes" in represent(index, method, question, "--runs", str(tmp_path)).output
 
 

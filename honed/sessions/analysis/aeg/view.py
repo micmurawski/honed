@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Self
 
 from ...redact import Redaction
-from ...threads import Thread, selected_threads
+from ...threads import Thread, expand_threads
 from ..representation import Answer, GraphRepresentation, _count, answers
 from . import mining
 from .archetypes import archetypes as find_archetypes
@@ -128,8 +128,8 @@ class ExecutionGraphView(GraphRepresentation):
         **options: Any,
     ) -> Self:
         """Retain the original branches, user turns and usage that a step projection would discard."""
-        threads = [t for history in histories for t in selected_threads(history)]
-        reference = None if baseline is None else [t for history in baseline for t in selected_threads(history)]
+        threads = expand_threads(histories)
+        reference = None if baseline is None else expand_threads(baseline)
         return cls.build(threads, redaction=redaction, baseline=reference, **options)
 
     @classmethod

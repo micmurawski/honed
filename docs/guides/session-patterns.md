@@ -85,7 +85,8 @@ and optional judges use `honed s g aeg`.
 one session and once in another, the pair `action:shell.exec → result:failure` has three occurrences in two
 cases. Cases default to sessions. Use `--case-scope trajectory` for prompt trajectories or `--case-scope thread`
 for individual threads. A selection that includes explicit threads counts threads, expanding any selected
-sessions into their threads. Each pattern includes example event IDs.
+sessions into their threads. Both `weighted` and `aeg` count a stream once when the selection includes a session
+and a thread it already contributes. Each pattern includes example event IDs.
 
 ```sh
 honed s q --json 'select:session' | honed s rp weighted transitions source=action:shell.exec
@@ -98,7 +99,10 @@ parameter selects among the lengths already counted. Include length 2 when askin
 **`workgraph`** and **`decision-trace`** keep one graph per selected session or thread. WorkGraph keeps the
 tool call and its result as separate events. DecisionTrace joins them into an action with both event IDs when
 the recording links them. Ask either method for `overview` or `signals`, or use `session=ID` to focus on one
-selected session or thread. In Python, `.graphs` gives the original graphs in input order.
+selected session or thread. These two methods show the first 20 matches by default and tell you when more
+are available. Use `top=100` to see more. In Python, `.graphs` gives the original graphs in input order.
+Custom redaction applies to graph content such as tool arguments and messages. Top-level source IDs, event
+types and statuses stay available for linking results back to the index.
 
 ```sh
 honed s q --json 'harness:codex select:session' | honed s rp workgraph events kind=tool_result status=failure

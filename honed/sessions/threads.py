@@ -53,6 +53,16 @@ def selected_threads(history: Session | Thread) -> list[Thread]:
     raise TypeError(f"expected a Session or a Thread, got {type(history).__name__}")
 
 
+def expand_threads(histories: Iterable[Session | Thread], *, include_subagents: bool = False) -> list[Thread]:
+    """Keep the first occurrence of each stream, even if a session and a thread select it together."""
+    streams: dict[tuple[str, str, str], Thread] = {}
+    for history in histories:
+        threads = history.threads if include_subagents and isinstance(history, Session) else selected_threads(history)
+        for thread in threads:
+            streams.setdefault((thread.run.source_id, thread.session_id, thread.id), thread)
+    return list(streams.values())
+
+
 @dataclass(frozen=True)
 class ThreadMatch:
     """A behavioral match together with the thread that produced it."""
