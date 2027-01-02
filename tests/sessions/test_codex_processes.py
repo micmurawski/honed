@@ -71,6 +71,29 @@ def test_polls_preserve_evidence_and_resolve_once_across_syncs(tmp_path):
         assert edge["examples"][0]["event_ids"] == (events[0].id, events[-1].id)
 
 
+def test_transcripts_replay_the_native_poll_pairs_and_reindex_the_final_exit(tmp_path):
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    append(logs, call("exec"), result("exec", running(77)), call("poll", pid=77), result("poll", FAILURE))
+    with Sessions(tmp_path / "index.sqlite") as db:
+        db.add(logs, harness="codex")
+        original = db.get("test")
+        codex = original.export("codex")
+        claude = original.export("claude")
+        pairs = ["exec", "exec", "poll", "poll"]
+        rows = [json.loads(line) for line in codex.text.splitlines()]
+        assert [row["payload"]["call_id"] for row in rows if row["type"] == "response_item"] == pairs
+        blocks = [json.loads(line)["message"]["content"][0] for line in claude.text.splitlines()]
+        assert [block.get("id") or block["tool_use_id"] for block in blocks] == pairs
+        assert blocks[-1]["is_error"]
+
+        (logs / "rollout-copy.jsonl").write_text(codex.text)
+        db.sync()
+        copy = db.get(codex.session_id)
+        assert [(e.call_id, e.status) for e in copy.events if e.kind == "tool_result"] == [("exec", "failure")]
+        assert [a.status for a in acts(copy.events)] == ["failure"]
+
+
 def test_polling_processes_are_scoped_and_can_finish_out_of_order(tmp_path):
     logs = tmp_path / "logs"
     logs.mkdir()
