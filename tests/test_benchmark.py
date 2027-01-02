@@ -91,6 +91,7 @@ def bench_folder(root: Path, source: dict, split: dict | None, runs: int = 1) ->
     root.mkdir(parents=True, exist_ok=True)
     (root / "benchmark.json").write_text(json.dumps({
         "name": "lab", "source": source, "format": "lab", "runs": {"dev": runs, "test": 1},
+        "setup": {"model": "m", "judge": "j", "image": "honed-legal"},
         "score": {"pooled": 1.0, "all_pass": 0.5, "tokens_per_million": 0.005, "min_delta": 0.01}}))
     if split is not None:
         (root / "split.json").write_text(json.dumps(split))
@@ -476,14 +477,27 @@ def test_the_lab_examples_split_is_in_the_pinned_source():
 # --- a round of the benchmark recipe ------------------------------------------------------------------------------
 
 
+class Box(Docker):
+    """Docker by name only: nothing is started, and its image is known."""
+
+    def check(self):
+        pass
+
+    def image_id(self):
+        return "sha256:box"
+
+
 class Worker(Runtime):
     """The agent under test: writes the memo only when its skill says two tries; records a Claude transcript."""
 
     harness = "claude"
 
     def __init__(self):
-        super().__init__(sandbox=Docker("honed-legal"))
+        super().__init__(model="m", sandbox=Box("honed-legal"))
         self.calls = 0
+
+    def version(self):
+        return "2.1.0"
 
     def conversation(self, *args, **kwargs):
         raise NotImplementedError
@@ -556,7 +570,7 @@ def test_a_benchmark_round_proposes_only_a_change_that_scores_better(project, tm
 
     def verifier(*args, **kwargs):
         workers.append(Worker())
-        return Verifier(runtime=workers[-1], grader=PassingGrader())
+        return Verifier(runtime=workers[-1], grader=PassingGrader(model="j"))
 
     class ScriptedReflector:
         def __init__(self, harness, **options):
@@ -716,7 +730,7 @@ def test_a_round_makes_the_runs_without_a_result_again(project, tmp_path, monkey
         tool("finish", summary="Changed one thing.")
 
     monkeypatch.setattr(honed.verification, "Verifier",
-                        lambda *a, **k: Verifier(runtime=Crashing(), grader=PassingGrader()))
+                        lambda *a, **k: Verifier(runtime=Crashing(), grader=PassingGrader(model="j")))
     monkeypatch.setattr(honed.reflection, "Reflector", ScriptedReflector)
     monkeypatch.setattr(honed.curation, "Curator", lambda harness, **options: Curator(runtime=ScriptedCurator(script)))
 
@@ -802,7 +816,7 @@ def test_a_round_with_several_candidates_merges_those_that_beat_the_release(proj
 
     def verifier(*args, **kwargs):
         workers.append(Worker())
-        return Verifier(runtime=workers[-1], grader=PassingGrader())
+        return Verifier(runtime=workers[-1], grader=PassingGrader(model="j"))
 
     monkeypatch.setattr(honed.verification, "Verifier", verifier)
     monkeypatch.setattr(honed.reflection, "Reflector", ScriptedReflector)

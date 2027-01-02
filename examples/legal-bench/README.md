@@ -262,6 +262,7 @@ examples/legal-bench/run.sh /tmp/legal-agent 1
 ```
 
 It is expensive: a round is 72 dev runs of the candidate (and 72 of the release, once per release), each graded on
-about 60 criteria. The study put a 100-task test run at $120–160 with a cheaper model under test. Draw a smaller split
-to try it (`honed benchmark split benchmarks/lab --test 20 --force` after shrinking dev by hand), and set `MODEL` in
-`benchmarks/evolve.py`. See [Benchmarks](../../docs/guides/benchmarks.md).
+about 60 criteria. The study put a 100-task test run at $120–160 with a cheaper model under test. To try rounds
+cheaply, set `HONED_BENCHMARK_SAMPLE=2`: they then use 2 dev tasks (the 100 test runs at the end stay). The models are
+in `benchmarks/lab/benchmark.json`, under `setup`; what the rounds do is in `benchmarks/evolve.py`. See
+[Benchmarks](../../docs/guides/benchmarks.md).

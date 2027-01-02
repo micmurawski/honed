@@ -43,7 +43,7 @@ anything above:
 _PACKAGED = Path(honed.evolve.__file__).parent / "skills" / "evolve" / "prompts" / "curate.md"
 CURATE = f"{Prompt.load(_PACKAGED).text.strip()}\n\n{CURATE_INSTRUCTION}"
 SCALES = (USEFULNESS, FAILURE_MODES)
-Choose = Callable[[list[Reflection]], Iterable[Reflection]]
+Choose = Callable[[Evolution, list[Reflection]], Iterable[Reflection]]
 
 
 @dataclass(frozen=True)
@@ -158,7 +158,7 @@ def _curate(experiment: Experiment, group: int, ids: Sequence[str], curator: Bas
     if not reflections:
         return Outcome("no change", reason=f"no reflection on the installed version: {len(ids)} judged content the "
                                            "agent had edited"), None
-    if choose is not None and not (reflections := list(choose(reflections))):
+    if choose is not None and not (reflections := list(choose(evolution, reflections))):
         return Outcome("no change", reason="the recipe chose no reflection"), None
     # Named after the group, so a round that stopped late in one group never lends its candidate to the next.
     candidate = evolution.candidate(f"group-{group:02d}")

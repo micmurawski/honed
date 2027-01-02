@@ -7,8 +7,10 @@ from pathlib import Path
 
 import click
 
+from honed.sandbox import Docker
 from honed.utils import AliasedGroup
 
+from .setup import RunSetup
 from .split import Split, build, proportions
 from .suite import MANIFEST, HeldOutError, Suite
 
@@ -19,6 +21,20 @@ def _suite(folder: Path) -> Suite:
     if not (folder / MANIFEST).is_file():
         raise click.ClickException(f"no {MANIFEST} in {folder}")
     return Suite.load(folder)
+
+
+def _setup(suite: Suite, *, harness: str | None = None, model: str | None = None,
+           judge: str | None = None) -> RunSetup:
+    """The benchmark's setup, with what a command's options say instead."""
+    given = {"harness": harness, "model": model, "judge": judge, "grading": "procedural" if judge else None}
+    return suite.manifest.setup.model_copy(update={name: value for name, value in given.items() if value is not None})
+
+
+def _docker(suite: Suite, image: str | None, env_file: str | None) -> Docker:
+    try:
+        return suite.manifest.setup.sandbox(image=image, env_file=env_file)
+    except ValueError as error:
+        raise click.ClickException(str(error)) from None
 
 
 @click.group(name="benchmark", cls=AliasedGroup, aliases=["b", "bench"])
@@ -103,29 +119,20 @@ def estimate_command(folder: Path, project: Path, split_name: str, candidates: i
 @click.option("--fix", required=True, help="A shell command run in each run's project (a copy), e.g. one that moves "
                                            "the deliverables where the grader reads them.")
 @click.option("--into", type=click.Path(file_okay=False, path_type=Path), help="Default: next to RUNS, -replay-N.")
-@click.option("--image", required=True, help="The Docker image the fix and the grader run in.")
+@click.option("--image", help="The Docker image the fix and the grader run in.")
 @click.option("--env-file", help="Variables for the container.")
-@click.option("--harness", type=click.Choice(["claude", "codex"]), default="claude", show_default=True,
-              help="The grader's harness, without --judge.")
+@click.option("--harness", type=click.Choice(["claude", "codex"]), help="The grader's harness, without --judge.")
 @click.option("--judge", help="Grade procedurally with this Claude model. Use the judge RUNS were graded with.")
-def replay_command(folder: Path, runs: Path, fix: str, into: Path | None, image: str, env_file: str | None,
-                   harness: str, judge: str | None) -> None:
-    """Grade RUNS (a benchmark's runs folder) again after FIX, without running the agent: what the fix would score."""
-    from honed.reflection.runtimes import RUNTIMES
-    from honed.sandbox import Docker
-    from honed.verification import AgenticGrader, BaseGrader, Benchmark, ProceduralGrader, replay
+def replay_command(folder: Path, runs: Path, fix: str, into: Path | None, image: str | None,
+                   env_file: str | None, harness: str | None, judge: str | None) -> None:
+    """Grade RUNS (a benchmark's runs folder) again after FIX, without running the agent: what the fix would score.
+    An option left out is as "setup" in benchmark.json says."""
+    from honed.verification import Benchmark, replay
 
     suite = _suite(folder)
     source = Benchmark.load(runs)
     evals = suite.all().select([str(run.eval_id) for run in source.runs], benchmark=source.skill)
-    sandbox = Docker(image, env_file=env_file)
-    grader: BaseGrader
-    if judge:
-        from honed.models import AnthropicModel
-
-        grader = ProceduralGrader(AnthropicModel(judge, effort="low"), sandbox=sandbox)
-    else:
-        grader = AgenticGrader(RUNTIMES[harness](sandbox=sandbox))
+    grader = _setup(suite, harness=harness, judge=judge).verifier(_docker(suite, image, env_file)).grader
     target = into
     number = 1
     while target is None or (into is None and target.exists()):
@@ -142,27 +149,30 @@ def replay_command(folder: Path, runs: Path, fix: str, into: Path | None, image:
 @click.option("--project", type=click.Path(exists=True, file_okay=False, path_type=Path), default=Path("."),
               show_default=True, help="The project whose installed release is tested.")
 @click.option("--split", "split_name", default="test", show_default=True)
-@click.option("--image", required=True, help="The Docker image the agent and the grader run in.")
-@click.option("--env-file", help="Variables for the container, e.g. ~/.config/honed/claude.env.")
-@click.option("--harness", type=click.Choice(["claude", "codex", "pi", "opencode"]), default="claude",
-              show_default=True)
+@click.option("--image", help="The Docker image the agent and the grader run in.")
+@click.option("--env-file", help="Variables for the container (default: ~/.config/honed/claude.env).")
+@click.option("--harness", type=click.Choice(["claude", "codex", "pi", "opencode"]))
 @click.option("--model", help="The model the agent under test runs.")
 @click.option("--parallel", type=int, default=4, show_default=True)
-@click.option("--judge", help="Grade procedurally with this Claude model (e.g. claude-sonnet-5-5), one cached call per "
-                              "criterion, instead of an agent in the harness. Use the judge the dev rounds used.")
+@click.option("--judge", help="Grade procedurally with this Claude model, one cached call per criterion.")
 @click.option("--again", is_flag=True, help="Run it though this release was run on the split already.")
 @click.option("--max-runs", type=click.IntRange(min=1), help="Make at most this many new runs now; run the command "
                                                              "again to carry on.")
-def test_command(folder: Path, project: Path, split_name: str, image: str, env_file: str | None, harness: str,
-                 model: str | None, parallel: int, judge: str | None, again: bool, max_runs: int | None) -> None:
+def test_command(folder: Path, project: Path, split_name: str, image: str | None, env_file: str | None,
+                 harness: str | None, model: str | None, parallel: int, judge: str | None, again: bool,
+                 max_runs: int | None) -> None:
     """Run the held-out split once on the project's release, and record it (verifications.jsonl).
+
+    It is run and graded as "setup" in benchmark.json says, like the dev rounds. --image, --harness, --model and
+    --judge do it otherwise this once: the score then compares with no dev score.
 
     A run stopped before it finished (Ctrl-C, a usage limit, --max-runs) is carried on by the same command: the runs
     it finished are kept, and it is recorded once, when every run is made."""
     from honed.evolve.setup import WORKSPACE
     from honed.resources import AgentConfig
-    from honed.sandbox import Docker
-    from honed.verification import Incomplete, Verifier
+    from honed.verification import Incomplete
+
+    from .setup import cache_folder, prepare
 
     suite = _suite(folder)
     release = AgentConfig.from_workspace(project.resolve() / WORKSPACE)
@@ -175,19 +185,16 @@ def test_command(folder: Path, project: Path, split_name: str, image: str, env_f
         click.echo(f"leak: {leak.file} quotes {leak.case}: {leak.text!r}", err=True)
     if found:
         raise click.ClickException("the release quotes the held-out split: its score would not mean anything")
-    into = project.resolve() / ".honed" / "cache" / "benchmarks" / suite.subject(split_name) / (
-        (release.revision or "unknown").rsplit("@", 1)[-1] + ("-again" if again else ""))
-    sandbox = Docker(image, env_file=env_file)
-    grader = None
-    if judge:
-        from honed.models import AnthropicModel
-        from honed.verification import ProceduralGrader
-
-        grader = ProceduralGrader(AnthropicModel(judge, effort="low"), sandbox=sandbox)
+    verifier = _setup(suite, harness=harness, model=model, judge=judge).verifier(_docker(suite, image, env_file))
     try:
-        result = Verifier(harness, model=model, sandbox=sandbox, grader=grader).verify(
+        prepared = prepare(release, evals, verifier, runs=suite.runs(split_name))
+    except ValueError as error:
+        raise click.ClickException(str(error)) from None
+    into = cache_folder(project.resolve(), suite.subject(split_name)) / (prepared.name + ("-again" if again else ""))
+    try:
+        result = verifier.verify(
             release, evals, into=into, runs=suite.runs(split_name), configurations=(True, False), parallel=parallel,
-            retries=2, resume=True, max_runs=max_runs, suite=suite.labels(split_name))
+            retries=2, resume=True, max_runs=max_runs, suite={**suite.labels(split_name), "setup": prepared.setup})
     except Incomplete as stopped:
         raise click.ClickException(f"{stopped} (the same command)") from None
     summary = result.summary("with_skill")

@@ -39,8 +39,9 @@ installs did not write.
 
 ```text
 honed setup [DIR] [--harness H] [--ignore PATTERN …] [--remote URL | --create-remote [OWNER/NAME] | --local]
-            [--no-git-init] [--no-commit]
+            [--no-git-init] [--no-commit] [--replace-edited]
 honed skills install self-evolve [--project DIR] --harness H [--runtime H] [--ignore PATTERN …] [--remote URL]
+                                 [--replace-edited]
 honed skills uninstall self-evolve [--project DIR]
 honed evolve [--project DIR] [--json] [--recipe FILE] [--open] [--estimate]
 honed evolve loop --recipe PATH --budget USD | --budget-tokens N [--rounds N] [--patience N] [--json]
@@ -50,7 +51,8 @@ honed evolve init | remote URL
 
 Set a project up for [/evolve](../guides/evolve-skill.md), and run its rounds. `honed setup` does the whole setup
 in one step (`git init` if needed, the harness detected, a commit of what it installed); `skills install self-evolve`
-is the install alone.
+is the install alone. Both update the skills when run again and keep files of theirs you edited; `--replace-edited` puts
+honed's own back and saves yours in `.honed/cache/replaced/`.
 
 ```text
 honed skills install reflect (--project DIR | --global) --harness H [--harness H …]
@@ -62,15 +64,15 @@ honed benchmark check FOLDER
 honed benchmark split FOLDER [--by KEY] [--test N] [--harder KEY …] [--balance KEY …] [--size KEY] [--seed N]
                              [--keep-dev] [--force]
 honed benchmark estimate FOLDER [--project DIR] [--split NAME] [--candidates N]
-honed benchmark replay FOLDER RUNS --fix CMD --image IMAGE [--into DIR] [--env-file FILE] [--harness H]
+honed benchmark replay FOLDER RUNS --fix CMD [--image IMAGE] [--into DIR] [--env-file FILE] [--harness H]
                               [--judge MODEL]
-honed benchmark test FOLDER --image IMAGE [--env-file FILE] [--project DIR] [--split NAME] [--harness H]
+honed benchmark test FOLDER [--image IMAGE] [--env-file FILE] [--project DIR] [--split NAME] [--harness H]
                             [--model M] [--parallel N] [--judge MODEL] [--again]
 ```
 
 A [benchmark](../guides/benchmarks.md) kept in the repository: `check` fetches its source and checks the split
 against it, `split` draws `split.json`, and `test` runs a held-out split once on the project's release, in Docker, and
-records it; `estimate` prices a split's runs from the earlier ones; `replay` grades kept runs again after a fix, without running the agent; `--judge` grades with a [procedural grader](../guides/roles.md#a-cheaper-grader).
+records it; `estimate` prices a split's runs from the earlier ones; `replay` grades kept runs again after a fix, without running the agent. An option left out is as `setup` in `benchmark.json` says; `--judge` grades with a [procedural grader](../guides/roles.md#a-cheaper-grader).
 
 `/reflect` on its own, for a project or, with `--global`, for every project (into the harness's own folder, as
 `agent install --global`). `/evolve` itself is per project: its workspace and sessions belong to one project.
