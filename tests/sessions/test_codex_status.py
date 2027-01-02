@@ -41,7 +41,8 @@ def test_only_explicit_codex_exit_status_is_indexed(output, expected):
 
 
 @pytest.mark.parametrize(
-    ("version", "output"), [("native-1", '{"exit_code":1,"output":"bad query"}'), ("codex-3", FAILED)]
+    ("version", "output"),
+    [("native-1", '{"exit_code":1,"output":"bad query"}'), ("codex-3", FAILED), ("codex-4", FAILED)],
 )
 def test_sync_reindexes_old_codex_parser_without_changing_captured_history(tmp_path, monkeypatch, version, output):
     source = tmp_path / "logs"

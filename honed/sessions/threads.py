@@ -33,6 +33,15 @@ class Thread(EventSequence):
         return self.run.session_id
 
     @property
+    def source_key(self) -> str:
+        return self.session.source_key
+
+    @property
+    def key(self) -> tuple[str, str, str]:
+        """A run ID can be local to one session, and a session can exist in several sources."""
+        return self.source_key, self.session_id, self.id
+
+    @property
     def metadata(self) -> SessionMetadata:
         return SessionMetadata.model_validate(self.session.metadata.model_dump())
 
@@ -59,7 +68,7 @@ def expand_threads(histories: Iterable[Session | Thread], *, include_subagents: 
     for history in histories:
         threads = history.threads if include_subagents and isinstance(history, Session) else selected_threads(history)
         for thread in threads:
-            streams.setdefault((thread.run.source_id, thread.session_id, thread.id), thread)
+            streams.setdefault(thread.key, thread)
     return list(streams.values())
 
 

@@ -17,7 +17,7 @@ from honed.harnesses import HARNESSES, Harness
 from honed.utils import AliasedGroup
 
 from .analysis.export import export_workgraphs
-from .analysis.representation import METHODS, GraphRepresentation, create_representation, methods
+from .analysis.representation import CATALOG, METHODS, GraphRepresentation, create_representation
 from .analysis.weighted_patterns import WeightedPatternView, export_weighted_pattern_view
 from .events import UnsupportedConversion
 from .export import FORMATS
@@ -750,13 +750,13 @@ def _session_graphs(histories: list[Any], method: str, output_format: str | None
         click.echo(json.dumps({"graphs": [{
             "session_id": getattr(history, "session_id", None) or history.id,
             "thread_id": None if isinstance(history, Session) else history.id,
-            "title": history.metadata.title, "graph": graph.to_dict()} for history, graph in graphs]},
+            "title": graph.metadata.title, "graph": graph.to_dict()} for history, graph in graphs]},
             ensure_ascii=False, indent=2, default=str))  # fmt: skip
     elif output_format == "mermaid":
         click.echo(graphs[0][1].to_mermaid())
     else:
         for history, graph in graphs:
-            title = history.metadata.title or history.metadata.native_id or history.id
+            title = graph.metadata.title or history.metadata.native_id or history.id
             click.echo(f"# {title}\n\n{graph.to_markdown()}\n")
 
 
@@ -909,23 +909,17 @@ def represent_command(index: Path, method: str, question: str | None, parameters
       honed s q --json 'select:session count:200' | honed s represent deviance explain_failure --outcomes passed.json
       honed s q --json 'select:session count:200' | honed s represent deviance --runs out/dev --html why.html
     """
-    if question is None and html is None and png is None:
-        for spec in sorted(methods()[method].queries(), key=lambda q: not q.best):
-            given = " ".join(f"{name}=…" if p["required"] else f"[{name}=…]" for name, p in spec.params.items())
-            click.echo(f"{spec.name + ' ' + given:<34} {spec.question}{'  (best here)' if spec.best else ''}")
-        return
     if runs is not None and (outcomes or tasks):
         raise click.UsageError("--runs already gives the outcomes and tasks")
-    if (text or llm) and method != "global_cot":
-        raise click.UsageError("--text and --llm are for global_cot")
-    if encoder and method != "divergent_paths":
-        raise click.UsageError("--encoder is for divergent_paths")
-    if (outcomes or tasks or runs) and issubclass(methods()[method], GraphRepresentation):
+    flags = {"text": text, "llm": llm, "encoder": encoder, "abstraction": abstraction,
+             "pattern-length": pattern_lengths, "case-scope": case_scope}
+    for owner, entry in CATALOG.items():
+        if owner != method and any(flags[flag] for flag in entry.flags):
+            names = " and ".join(f"--{flag}" for flag in entry.flags)
+            raise click.UsageError(f"{names} {'are' if len(entry.flags) > 1 else 'is'} for {owner}")
+    cls = CATALOG[method].load()
+    if (outcomes or tasks or runs) and issubclass(cls, GraphRepresentation):
         raise click.UsageError(f"{method} describes recorded activity and cannot use --outcomes, --tasks or --runs")
-    if abstraction is not None and method != "aeg":
-        raise click.UsageError("--abstraction is for aeg")
-    if (pattern_lengths or case_scope) and method != "weighted":
-        raise click.UsageError("--pattern-length and --case-scope are for weighted")
     options: dict[str, Any] = {}
     if pattern_lengths:
         options["pattern_lengths"] = pattern_lengths
@@ -937,6 +931,16 @@ def represent_command(index: Path, method: str, question: str | None, parameters
         options["text"] = text
     if encoder:
         options["encoder"] = list(encoder)
+    if question is None and html is None and png is None:
+        for spec in sorted(cls.query_specs(**options), key=lambda q: not q.best):
+            given = " ".join(f"{name}=…" if p["required"] else f"[{name}=…]" for name, p in spec.params.items())
+            click.echo(f"{spec.name + ' ' + given:<34} {spec.question}{'  (best here)' if spec.best else ''}")
+            for name, param in spec.params.items():
+                values = param.get("enum") or param.get("examples")
+                if values:
+                    examples = "  ".join(f"{name}={value}" for value in values)
+                    click.echo(click.wrap_text(examples, initial_indent="    ", subsequent_indent="    "))
+        return
     if llm:
         from .analysis.aeg.labels import LLMLabeler
         from .analysis.representations.global_cot import llm_judge

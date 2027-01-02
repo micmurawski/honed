@@ -52,7 +52,7 @@ jobs:
           if os.environ["RELEASE_TAG"] != f"v{version}":
               raise SystemExit(f"Release tag must match pyproject.toml: v{version}")
           PY
-      - run: python -m pip install build twine
+      - run: python -m pip install build twine "mypy>=1.13"
       - name: Build wheel and source distribution
         run: python -m build
       - run: python -m twine check --strict dist/*
@@ -64,6 +64,11 @@ jobs:
           "$RUNNER_TEMP/release-smoke/bin/python" -I -c 'from importlib.resources import files; from honed.resources import AgentConfig; from honed.sessions import Sessions; from honed.reflection import Reflector; from honed.curation import Curator, Merger; assert AgentConfig(name="smoke").name == "smoke"; assert all(files("honed.flow").joinpath(asset).is_file() for asset in ("viz.css", "viz.js"))'
           cd "$RUNNER_TEMP"
           "$RUNNER_TEMP/release-smoke/bin/honed" --help
+      - name: Check the public session API against the installed wheel
+        run: |
+          cp tests/typing/session_representations.py "$RUNNER_TEMP/"
+          cd "$RUNNER_TEMP"
+          python -m mypy --strict --follow-imports=silent --python-executable release-smoke/bin/python session_representations.py
       - uses: actions/upload-artifact@v4
         with:
           name: python-distributions

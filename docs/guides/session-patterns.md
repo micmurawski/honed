@@ -46,6 +46,11 @@ Each method builds a `Representation` from the same indexed sessions or threads.
 exposes the method name, `queries()` and `query()`. This lets an agent use `tools()` or `ask()` with several methods.
 Every representation also has a `plot()` that writes HTML or PNG.
 
+Use one view of each method per agent request. Two views of the same method would produce identical tool names,
+so Honed rejects them before asking the model. To compare two cohorts, ask the same question of each separately.
+In Python, a literal method name gives the concrete view type. For a method chosen at runtime, use `queries()`
+to discover the questions available on the configured view.
+
 ```python
 from honed.sessions import Sessions
 from honed.sessions.analysis import create_representation
@@ -95,6 +100,8 @@ honed s q --json 'select:session' | honed s rp weighted patterns --pattern-lengt
 
 By default the view counts pairs. Repeat `--pattern-length` to count several lengths. The `length` question
 parameter selects among the lengths already counted. Include length 2 when asking about transitions.
+For example, `honed s rp weighted --pattern-length 3` lists the questions available for triples.
+Every length must be at least 2. A view that counts only triples omits the transitions tool.
 In Python, `counts.patterns(length=3)` and `counts.query("patterns", length=3)` return the same answer.
 Use `activity_counts`, `pattern_counts` and `transition_counts` for the underlying data.
 
@@ -103,8 +110,15 @@ tool call and its result as separate events. DecisionTrace joins them into an ac
 the recording links them. Ask either method for `overview` or `signals`, or use `session=ID` to focus on one
 selected session or thread. These two methods show the first 20 matches by default and tell you when more
 are available. Use `top=100` to see more. In Python, `.graphs` gives the original graphs in input order.
-Custom redaction applies to graph content such as tool arguments and messages. Top-level source IDs, event
-types and statuses stay available for linking results back to the index.
+Redaction covers graph content, including nested `cwd` arguments, command samples, file paths and messages.
+Saved graphs use the masked session title and working directory. Top-level source IDs, event types and
+statuses stay available for linking results back to the index.
+
+Use `status=failure` for failures, `status=success` for successes and `status=unreported` for missing statuses.
+A valid filter can match zero rows. Honed suggests corrections for misspellings such as `status=failed`
+and accepts additional values recorded by the harness. Run `honed s rp workgraph` for filter examples.
+When two harnesses use the same session ID, qualify it as `session=codex:ID`.
+Choose a single copy when two snapshots from one harness conflict.
 
 ```sh
 honed s q --json 'harness:codex select:session' | honed s rp workgraph events kind=tool_result status=failure
@@ -115,9 +129,14 @@ All four graph methods work directly on indexed histories. Use [graph exports](s
 for individual diagrams and reports, and [`honed s g query`](sessions.md#querying-graph-artifacts) to search
 across saved graphs by shared evidence.
 
-For Codex, the index and AEG share one parser for JSON results and complete native CLI headers. Running
-commands and partial headers have no recorded exit status. To refresh existing results, run `honed s sync`
-with the original logs available. Export the graphs again to refresh saved search results.
+For Codex, a command started by `exec_command` may finish in a later `write_stdin` call. The index tracks the
+process across syncs. WorkGraph keeps the running chunks and linked polls as `kind=tool_progress`.
+DecisionTrace gives the action every supporting event ID. AEG, rule checks and step comparisons use the
+command's final exit. Weighted patterns skip progress and developer context when counting adjacent activities.
+An unfinished process or ambiguous exit stays unknown. Each original record is available by event ID.
+
+After upgrading, run `honed s sync` with the original logs available and export the graphs again to refresh
+saved search results. Case and walk IDs are opaque. Use the session, thread and event IDs to follow the evidence.
 
 ## Outcomes are yours
 
@@ -127,7 +146,9 @@ methods use recorded evidence alone. Only the step-based methods accept `--outco
 and offer `reliability`.
 
 For the step-based methods, questions about popularity need no grades. Comparing outcomes needs at least four
-passes and four failures. You can supply grades in either of these forms.
+distinct passing sessions and four distinct failing sessions. A session and its explicitly selected root contribute
+one observation. Conflicting grades or tasks for the same recording produce an error. When assessing reliability,
+threads of the same session stay together in the held-out fold. You can supply grades in either of these forms.
 
 - `--outcomes passed.json`: a JSON object from session ID (the harness's, or the indexed one) to `true` or `false`.
   An ID that names none of the piped sessions is an error.

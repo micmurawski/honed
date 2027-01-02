@@ -23,7 +23,7 @@ from honed.sessions.analysis.representations import (
 )
 from honed.sessions.analysis.representations.deviance import programs
 from honed.sessions.analysis.representations.labels import graded_runs, read_labels
-from honed.sessions.analysis.representations.stats import auc
+from honed.sessions.analysis.representations.stats import auc, folds
 from honed.sessions.analysis.representations.steps import step_text, steps_from_events
 
 from .conftest import event
@@ -114,6 +114,11 @@ def test_every_method_uses_the_same_recordings_and_agent_interface(tmp_path):
     assert all(isinstance(method, Representation) and isinstance(method, Analysis) for method in methods.values())
     assert {tool["name"].split("__")[0] for tool in tools(methods.values())} == set(METHODS)
     graph, paths = methods["aeg"], methods["global_cot"]
+    assert graph.summary()["sessions"] == methods["weighted"].case_count == len(NATIVE)
+    work = methods["workgraph"]
+    assert len(work.query("overview").rows) == len(NATIVE)
+    sid = histories[0].id
+    assert work.query("overview", session=f"claude:{sid}").rows[0]["harness"] == "claude"
     events = {eid for seq in graph.sequences for action in seq.actions for eid in action.event_ids}
     calls = [step.event_id for case in paths.sessions for step in case.steps if step.kind == "tool"]
     assert len(calls) == 3 * len(NATIVE) and all(event_id in events for event_id in calls)
@@ -199,6 +204,45 @@ def test_labels_are_the_callers_and_a_mistyped_one_is_an_error():
     assert step_cases([session], outcomes={"s": True})[0].outcome is True
     with pytest.raises(LookupError, match="1 outcome label.*nativ-1"):
         step_cases([session], outcomes={"nativ-1": True})
+
+
+def test_root_aliases_resolve_once_in_either_order():
+    session = Session.from_events([ev(0, role="user", text="Go"), ev(1, text="Done")])
+    root = session.root_thread
+    for selected in ([session, root], [root, session]):
+        (case,) = step_cases(selected, outcomes={root.id: False}, tasks={session.id: "task"})
+        assert (case.id, case.outcome, case.task) == ("native-1", False, "task")
+        with pytest.raises(ValueError, match="conflicting outcome"):
+            step_cases(selected, outcomes={session.id: True, root.id: False})
+
+
+def test_overlapping_selections_cannot_supply_extra_grades():
+    sessions = [
+        Session.from_events([ev(0, text="Done").model_copy(
+            update={"session_id": sid, "session_native_id": sid, "run_id": f"run-{sid}"}
+        )]) for sid in ("a", "b", "c", "d")
+    ]
+    selected = sessions + [s.root_thread for s in sessions]
+    rep = create_representation(selected, "deviance", outcomes=lambda case: case.session_id in {"a", "b"})
+    assert len(rep.sessions) == 4
+    for query in ("explain_failure", "reliability"):
+        with pytest.raises(NotEnoughData, match="2 passed and 2 failed"):
+            rep.query(query)
+
+
+def test_sessions_stay_in_one_fold_and_count_once_per_outcome():
+    cases = batch(8)
+    for i, case in enumerate(cases):
+        case.session_id = f"session-{i % 4}"
+    with pytest.raises(NotEnoughData, match="2 passed and 2 failed"):
+        create_representation(cases, "deviance").query("reliability")
+    groups = ["mixed", "mixed", "bad", "bad", "good", "good"]
+    y = np.array([0, 1, 0, 0, 1, 1])
+    parts = folds(y, 2, groups=groups)
+    for group in set(groups):
+        assert len(set(parts[np.array(groups) == group])) == 1
+    for i in range(2):
+        assert set(y[parts == i]) == {0, 1}
 
 
 # --- the methods ----------------------------------------------------------------------------------------------------

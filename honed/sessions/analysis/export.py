@@ -7,6 +7,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+from ..adapters import identity
 from ..session import Session
 from ..sessions import Sessions
 from .decisiontrace import DecisionTrace
@@ -90,9 +91,9 @@ def export_workgraphs(
         graph = graphs[number] if graphs is not None else session_graph(history, representation)
         source_graph = graph if isinstance(graph, WorkGraph) else graph.source_graph
         thread = history.id if not isinstance(history, Session) else None
-        stem = f"{representation}-session-{(getattr(history, 'session_id', None) or history.id)[:16]}"
-        stem += f"-thread-{thread[:12]}" if thread else ""
-        title = record.title or record.native_id or record.id
+        key = identity(history.source_key, history.session_id, thread)
+        stem = f"{representation}-{'thread' if thread else 'session'}-{key}"
+        title = graph.metadata.title or record.native_id or record.id
         diagram = graph.to_mermaid()
         details = (
             f"{record.harness} · {record.started_at or 'time unknown'} · "

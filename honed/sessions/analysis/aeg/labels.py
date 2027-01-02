@@ -402,11 +402,12 @@ def label_case(case: Case, *, user_labels: dict[str, str] | None = None,
             if event.call_id:
                 by_call[event.call_id] = action
                 commands[event.call_id] = event.command
-        elif event.kind == "tool_result":
+        elif event.kind in {"tool_progress", "tool_result"}:
             paired = by_call.get(event.call_id or "")
             if paired is None:
                 continue
-            paired.outcome = settled(commands.get(event.call_id or ""), event)
+            if event.kind == "tool_result" or paired.outcome is None:
+                paired.outcome = settled(commands.get(event.call_id or ""), event)
             paired.end = event.timestamp or paired.end
             paired.event_ids.append(event.event_id)
             if paired.outcome == "fail" and event.error_text:
