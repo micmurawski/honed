@@ -32,6 +32,7 @@ from .models import (
     SourceReference,
     SyncReport,
 )
+from .rules import Rule, RuleError, RuleResult, check_rules, load_rules
 from .session import EventSequence, Results, SearchHit, Session, SessionView, Trajectory, TrajectorySplit
 from .sessions import Sessions, default_index, detect_harness
 from .threads import AgentThread, Thread, ThreadFamily, ThreadMatch
@@ -53,6 +54,9 @@ __all__ = [
     "InstalledSession",
     "ReadDetector",
     "Results",
+    "Rule",
+    "RuleError",
+    "RuleResult",
     "Run",
     "RunTrace",
     "SearchFilters",
@@ -83,12 +87,14 @@ __all__ = [
     "WeightedPatternView",
     "WeightedTransition",
     "WorkGraph",
+    "check_rules",
     "default_index",
     "detect_harness",
     "evidence_to_markdown",
     "export_events",
     "find_uses",
     "install_export",
+    "load_rules",
     "scanner",
     "split_trajectories",
 ]

@@ -15,7 +15,8 @@ The index defaults to `$HONED_INDEX`, else `~/.honed/learning.sqlite`. It keeps 
 | `uses WORKSPACE [--project DIR]` (alias `u`) | Which sections of a workspace's configuration the project's sessions [used](../guides/sessions.md#which-sections-sessions-use), and in how many sessions. Without `--project`, the project is the one the workspace belongs to. Writes nothing. Only Claude Code sessions are examined so far. |
 | `render [SESSION] [--trajectory N] [--through] [--format F] [--best-effort]` (alias `r`) | Markdown, or a harness's transcript format. |
 | `install [REFERENCES…] --to H [--trajectory N] [--through]` (alias `i`) | Install sessions where a harness can resume or fork them. |
-| `represent METHOD [QUESTION] [NAME=VALUE…] [--outcomes F] [--tasks F] [--runs DIR] [--text T] [--llm] [--encoder F] [--html F] [--png F] [--json]` (alias `rp`) | [What the piped sessions have in common](../guides/session-patterns.md), and what goes with passing and failing. Without a question, the questions `METHOD` answers. |
+| `check RULES [--show broken\|unknown] [--rule ID] [--limit N] [--json]` (alias `c`) | [Whether the piped sessions kept to written instructions](../guides/sessions.md#check-instructions-against-sessions), given as rules. |
+| `represent METHOD [QUESTION] [NAME=VALUE…] [--abstraction A] [--pattern-length N]… [--case-scope S] [--outcomes F] [--tasks F] [--runs DIR] [--text T] [--llm] [--encoder F] [--html F] [--png F] [--json]` (alias `rp`) | [Analyze piped sessions](../guides/session-patterns.md) with `aeg`, `weighted`, `workgraph`, `decision-trace`, `global_cot`, `divergent_paths` or `deviance`. Omit the question and output paths to list the method's questions. |
 | `graph COMMAND` (alias `g`) | Graph the sessions a query selected, and query the graphs (`graph query`). |
 
 ```text

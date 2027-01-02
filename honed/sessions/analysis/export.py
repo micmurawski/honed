@@ -7,9 +7,11 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+from ..adapters import identity
 from ..session import Session
 from ..sessions import Sessions
 from .decisiontrace import DecisionTrace
+from .session_graphs import session_graph
 from .workgraph import WorkGraph
 
 
@@ -43,16 +45,6 @@ def _page(title: str, diagram: str, details: str) -> str:
 </body>
 </html>
 """
-
-
-def session_graph(history: Any, representation: str = "workgraph") -> WorkGraph | DecisionTrace:
-    """The WorkGraph or DecisionTrace of a ``Session`` or a ``Thread``."""
-    if representation not in {"workgraph", "decision-trace"}:
-        raise ValueError("representation must be workgraph or decision-trace")
-    session_id = getattr(history, "session_id", None) or history.id
-    if representation == "workgraph":
-        return WorkGraph.from_events(history.selected_events, session_id=session_id)
-    return DecisionTrace.from_events(history.selected_events, session_id=session_id)
 
 
 def export_workgraphs(
@@ -99,9 +91,9 @@ def export_workgraphs(
         graph = graphs[number] if graphs is not None else session_graph(history, representation)
         source_graph = graph if isinstance(graph, WorkGraph) else graph.source_graph
         thread = history.id if not isinstance(history, Session) else None
-        stem = f"{representation}-session-{(getattr(history, 'session_id', None) or history.id)[:16]}"
-        stem += f"-thread-{thread[:12]}" if thread else ""
-        title = record.title or record.native_id or record.id
+        key = identity(history.source_key, history.session_id, thread)
+        stem = f"{representation}-{'thread' if thread else 'session'}-{key}"
+        title = graph.metadata.title or record.native_id or record.id
         diagram = graph.to_mermaid()
         details = (
             f"{record.harness} · {record.started_at or 'time unknown'} · "

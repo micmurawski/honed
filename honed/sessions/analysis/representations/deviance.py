@@ -10,8 +10,9 @@ from typing import Any
 
 import numpy as np
 
+from ..representation import Answer, answers
 from . import figures
-from .core import Answer, Representation, answers
+from .core import StepRepresentation
 from .stats import max_null, stratified_z
 from .steps import StepCase
 
@@ -136,7 +137,7 @@ def choose(
     return found
 
 
-class Deviance(Representation):
+class Deviance(StepRepresentation):
     method = "deviance"
 
     def __init__(
@@ -313,7 +314,7 @@ class Deviance(Representation):
                 )
             )
         cols.sort(key=lambda c: c[0])
-        rows = [
+        rows: list[dict[str, Any]] = [
             {"name": self.sessions[i].id, "outcome": self.sessions[i].outcome, "on": [i in w for _, _, w in cols]}
             for i in self.known
         ]

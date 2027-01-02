@@ -34,6 +34,8 @@ def test_setup_initializes_git_detects_the_harness_and_commits_only_what_it_inst
     committed = set(git(root, "show", "--name-only", "--format=", "HEAD").splitlines())
     assert {".honed/installed.json", ".gitignore",
             ".claude/skills/evolve/SKILL.md", ".claude/skills/reflect/SKILL.md"} <= committed
+    assert "/.honed/learning.sqlite" in (root / ".gitignore").read_text()
+    assert git(root, "check-ignore", ".honed/learning.sqlite") == ".honed/learning.sqlite"
     assert ".honed/workspace" not in committed and done.remote is None  # Local: out of the project.
     assert "notes.txt" not in committed and git(root, "status", "--porcelain", "notes.txt") == "?? notes.txt"
 
@@ -55,6 +57,16 @@ def test_setup_needs_a_harness_it_can_tell(tmp_path, monkeypatch):
     assert setup.detect_harness(tmp_path) == "pi"  # Nothing in the folder: the one on PATH.
 
 
+def test_codex_setup_uses_a_workspace_local_session_index(tmp_path):
+    root = tmp_path / "app"
+    setup.setup_project(root, harness="codex")
+    skill = (root / ".agents/skills/evolve/SKILL.md").read_text()
+    reflect = (root / ".agents/skills/reflect/SKILL.md").read_text()
+    assert "HONED_INDEX=.honed/learning.sqlite" in skill
+    assert "context/AGENTS.md#L12" in reflect and "skills/<name>/SKILL.md#L3" in reflect
+    assert "/.honed/learning.sqlite" in (root / ".gitignore").read_text()
+
+
 def test_setup_never_inits_the_home_folder_and_honors_no_git_init(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     with pytest.raises(ValueError, match="not a project folder"):
@@ -72,7 +84,7 @@ def test_the_cli_sets_up_and_installs_reflect_globally(tmp_path):
     result = runner.invoke(main, ["skills", "install", "reflect", "--global", "--harness", "claude"])
     assert result.exit_code == 0, result.output
     skill = tmp_path / "claude-home/skills/reflect/SKILL.md"
-    assert "--harness claude" in skill.read_text()
+    assert "--harness HARNESS" in skill.read_text() and "replace `HARNESS` with the agent running this session" in skill.read_text()
     assert runner.invoke(main, ["skills", "install", "reflect", "--global", "--harness", "claude"]).exit_code == 0
     result = runner.invoke(main, ["skills", "uninstall", "reflect", "--global"])
     assert "Removed /reflect for claude." in result.output and not skill.exists()
@@ -96,7 +108,7 @@ def test_setup_moves_a_thearc_project_to_honed(tmp_path):
     assert done.migrated and done.commit and not (root / ".thearc").exists()
     assert (root / ".honed/cache/note").read_text() == "local\n"
     assert "honed-evolve" in json.loads((root / ".honed/installed.json").read_text())["agents"]
-    assert (root / ".gitignore").read_text() == "/.honed/cache/\n/.honed/workspace/\n"
+    assert (root / ".gitignore").read_text() == "/.honed/cache/\n/.honed/workspace/\n/.honed/learning.sqlite\n"
     assert not git(root, "ls-files", ".thearc") and git(root, "status", "--porcelain") == ""
 
 

@@ -214,9 +214,15 @@ def strings(
 
 
 def shares(
-    title: str, subtitle: str, rows: list[dict[str, Any]], notes: Iterable[str] = (), width: int = 1240
+    title: str,
+    subtitle: str,
+    rows: list[dict[str, Any]],
+    notes: Iterable[str] = (),
+    width: int = 1240,
+    *,
+    unit: str = "sessions",
 ) -> Figure:
-    """rows: [{label, note, bars: [(outcome, how many did, out of)]}], drawn in the given order."""
+    """Draw rows in order. Each bar gives an optional grade, a count and its total in the given unit."""
     left, right, y, body = 24, width - 150, 34, ""
     mid = 560
     kinds = list(dict.fromkeys(o for r in rows for o, _, _ in r["bars"]))
@@ -225,7 +231,7 @@ def shares(
         body += (
             f'<path class="{KEY[o]}" d="M{mid + 210 * i} 10h22" stroke="{LIGHT[KEY[o]]}" stroke-width="8"/>'
             + _text(
-                mid + 210 * i + 32, 15, f"{total} {WORD[o]}" if o is not None else f"{total} sessions", "ink", 14, True
+                mid + 210 * i + 32, 15, f"{total} {WORD[o]}" if o is not None else f"{total} {unit}", "ink", 14, True
             )
         )
     for r in rows:
@@ -244,8 +250,9 @@ def shares(
             body += _text(right + 12, by + 5, f"{k} of {n}", "soft", 13)
         body += "</g>"
         y += tall + 20
+    labels = {**WORD, None: unit} if unit != "sessions" else WORD
     table = [
-        {"step": r["label"], **{WORD[o]: f"{k} of {n}" for o, k, n in r["bars"]}, "note": r.get("note", "")}
+        {"step": r["label"], **{labels[o]: f"{k} of {n}" for o, k, n in r["bars"]}, "note": r.get("note", "")}
         for r in rows
     ]
     return Figure(title, subtitle, body, width, y + 6, table, list(notes))

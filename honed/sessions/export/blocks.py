@@ -65,10 +65,25 @@ class Conversion:
         return Block(event, role, "text", text)
 
 
+def _replay_event(event: dict) -> dict:
+    """Unfold a Codex process into its original call/result pairs for transcript writers."""
+    if event["harness"] != "codex" or event["kind"] not in {"tool_progress", "tool_result"}:
+        return event
+    payload = event["raw"].get("payload")
+    if not isinstance(payload, dict) or not payload.get("call_id"):
+        return event
+    # Only recover the native link. Text and arguments may have been redacted.
+    if payload.get("type") == "function_call_output":
+        return {**event, "kind": "tool_result", "call_id": payload["call_id"]}
+    if payload.get("type") == "function_call" and event["kind"] == "tool_progress":
+        return {**event, "kind": "tool_call", "call_id": payload["call_id"]}
+    return event
+
+
 def to_blocks(events: list[dict], conversion: Conversion, target: str) -> list[Block]:
     blocks, calls = [], set()
     for event in events:
-        block = _block(event, conversion, target)
+        block = _block(_replay_event(event), conversion, target)
         if block.kind == "tool_call":
             if block.call_id in calls:
                 block = conversion.labelled(

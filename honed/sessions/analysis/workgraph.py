@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any
 
 from ..immutable import Record
 from ..models import Event
+from ..redact import GraphMetadata, Redaction
 from ..scanner.patterns import FrustrationSpike, StubbornToolLoop
 from ..session import EventSequence, Trajectory
 from ..trajectories import _stream
@@ -169,6 +170,7 @@ class WorkGraph:
         boundary: str | None = None,
         redacted: Mapping[str, int] | None = None,
         event_stream_count: int = 1,
+        metadata: GraphMetadata | None = None,
     ) -> None:
         if source is not None:
             if nodes is not None or edges or source_events:
@@ -193,6 +195,7 @@ class WorkGraph:
         self.session_id = session_id
         self.boundary = boundary
         self.redacted = dict(redacted or {})
+        self.metadata = metadata or GraphMetadata()
         self.event_stream_count = event_stream_count
 
     @classmethod
@@ -205,25 +208,19 @@ class WorkGraph:
         boundary: str | None = None,
         excerpt_chars: int = 220,
         redactor: Callable[[dict[str, Any], Counter[str]], dict[str, Any]] | None = None,
+        metadata: GraphMetadata | None = None,
     ) -> WorkGraph:
         """Build a stable graph without model calls or semantic classification."""
         if excerpt_chars < 32:
             raise ValueError("excerpt_chars must be at least 32")
         counts: Counter[str] = Counter()
         if redactor is None:
-            from honed.sessions.redact import Redaction
-
-            # The graph does not fork a harness session, so its cwd need not be
-            # preserved for the runtime and should be redacted like other paths.
-            policy = Redaction(keep=frozenset())
-            redact = lambda value, tally: policy.value(value, tally)
-        else:
-            redact = redactor
+            redactor = Redaction().graph_event
         parsed: list[Event] = []
         source: dict[str, dict[str, Any]] = {}
         for item in events:
             event = Event.model_validate(item.model_dump(mode="json") if hasattr(item, "model_dump") else item)
-            safe = redact(event.model_dump(mode="json"), counts)
+            safe = redactor(event.model_dump(mode="json"), counts)
             safe_event = Event.model_validate(safe)
             if safe_event.id in source:
                 raise ValueError(f"duplicate source event ID: {safe_event.id}")
@@ -293,8 +290,7 @@ class WorkGraph:
         edges: list[WorkEdge] = []
         event_node: dict[str, str] = {}
         event_by_id = {event.id: event for event in parsed}
-        call_nodes: dict[tuple[str, str, str, str], str] = {}
-        result_nodes: dict[tuple[str, str, str, str], str] = {}
+        pending: dict[tuple, str] = {}
         native_nodes: dict[tuple[str, str, str, str], str] = {}
         parent_links: list[tuple[str, str]] = []
 
@@ -319,10 +315,14 @@ class WorkGraph:
             nodes.append(node)
             event_node[event.id] = node_id
             stream = (event.source_id, event.session_id, event.run_id)
-            if event.kind == "tool_call" and event.call_id:
-                call_nodes[(*stream, event.call_id)] = node_id
-            elif event.kind == "tool_result" and event.call_id:
-                result_nodes[(*stream, event.call_id)] = node_id
+            if event.call_id:
+                key = (*_stream(event), event.call_id)
+                if event.kind == "tool_call":
+                    pending[key] = node_id
+                elif event.kind == "tool_progress" and key in pending:
+                    edges.append(WorkEdge(pending[key], node_id, "progress"))
+                elif event.kind == "tool_result" and key in pending:
+                    edges.append(WorkEdge(pending.pop(key), node_id, "returned"))
             if event.native_id:
                 native_nodes[(*stream, event.native_id)] = node_id
             if event.parent_native_id:
@@ -333,11 +333,6 @@ class WorkGraph:
             parent = native_nodes.get((child.source_id, child.session_id, child.run_id, parent_native_id))
             if parent and child_id in event_node:
                 edges.append(WorkEdge(parent, event_node[child_id], "parent"))
-
-        for key, call_node in call_nodes.items():
-            result_node = result_nodes.get(key)
-            if result_node:
-                edges.append(WorkEdge(call_node, result_node, "returned"))
 
         matches = []
         for stream_events in streams.values():
@@ -355,7 +350,7 @@ class WorkGraph:
                    omitted_event_count=len(parsed) - len(visible),
                    overview=overview,
                    trajectory_id=trajectory_id, session_id=session_id, boundary=boundary, redacted=counts,
-                   event_stream_count=len(streams))
+                   event_stream_count=len(streams), metadata=metadata)
 
     @classmethod
     def from_trajectory(cls, trajectory: Trajectory, **options: Any) -> WorkGraph:
