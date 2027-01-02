@@ -3,7 +3,7 @@
 Abstractions, from coarse to fine:
 
 * ``phase``           EXPLORE, PLAN, EDIT, TEST, DEBUG, VERIFY, SETUP, DELEGATE, ASK_USER, USER_TURN, DONE, …
-* ``phase+outcome``   the phase plus what matters about it: TEST:fail, VERIFY:ok, EDIT:fail, USER_TURN:CORRECTION
+* ``phase+outcome``   the phase plus what matters about it: TEST:fail, TEST:unknown, EDIT:fail, USER_TURN:CORRECTION
 * ``tail:K``          the last K phase+outcome states together (a k-tail): exact, and cluttered
 * ``label``           the action labels themselves (EXPLORE:test, TEST:fail, USER:APPROVE, …)
 

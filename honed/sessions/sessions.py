@@ -13,7 +13,7 @@ import builtins
 import json
 import os
 import sqlite3
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from datetime import UTC, datetime
 from itertools import islice
 from pathlib import Path
@@ -31,6 +31,8 @@ from .models import SearchFilters, SessionMetadata, SourceConfig, SyncReport
 from .session import Results, SearchHit, Session, Snapshot, query_events, read_only_index, search_filters
 
 if TYPE_CHECKING:
+    from honed.reflection import Reflection
+
     from .query import QueryMatch
     from .reflections import Partition
     from .threads import Thread, ThreadFamily
@@ -398,16 +400,18 @@ class Sessions:
             index.close()
 
     def partition(self, histories: Sequence[Session | Thread], prompt: Any, schema: Any, *, revision: str,
-                  tail_min: int = 1) -> Partition:
+                  tail_min: int = 1,
+                  earlier: Mapping[str, Callable[[Reflection], Reflection | None]] | None = None) -> Partition:
         """Split ``histories`` (sessions, or threads of them) by what the reflections kept here cover of them: those
         of ``revision``, made in the session or handed off, that ask the same question: ``prompt`` (the same text,
-        or the same ``name@version``) with ``schema``.
+        or the same ``name@version``) with ``schema``. ``earlier`` takes those of other revisions too: for each, what
+        makes a reflection on it one of ``revision`` (``honed.reflection.carry``), or ``None`` to leave it.
 
         A history is covered when fewer than ``tail_min`` of its events come after the furthest event its
         reflections judged; partly covered when more do; not reflected on when no reflection reaches into it."""
         from .reflections import partition
 
-        return partition(self, histories, prompt, schema, revision=revision, tail_min=tail_min)
+        return partition(self, histories, prompt, schema, revision=revision, tail_min=tail_min, earlier=earlier)
 
     def count(self, text: str) -> int:
         """How many results a query (see ``query``) has, without loading them.

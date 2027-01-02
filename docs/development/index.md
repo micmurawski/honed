@@ -23,7 +23,7 @@ call the real MCP tools. Live checks are the cookbook scripts.
 | Package | Holds |
 | --- | --- |
 | `honed.resources` | AgentConfig, resources, workspace, journal, ratings, markers, git, installation |
-| `honed.sessions` | Transcript indexing and selection; `uses.py` finds which sections a session used, `analysis/` contains graph and pattern views, `scanner/` behavioural matching, and `export/` harness conversions |
+| `honed.sessions` | Transcript indexing and selection; `uses.py` finds which sections a session used, `analysis/` contains graph and pattern views and session representations, `scanner/` behavioural matching, and `export/` harness conversions |
 | `honed.reflection` | Reflector, harness runtimes, the MCP tool server, Markdown rendering |
 | `honed.curation` | Curator and Merger, and mechanisms (hooks) a curator can install |
 | `honed.roles` | Base classes for the reflector, curator, merger and grader, agentic and procedural |

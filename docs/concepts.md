@@ -504,6 +504,16 @@ lossless for configuration content.
 | Evolution report | One HTML file (`honed report`) showing a workspace's history across branches: the evolution graph, each section's versions across a run, every change with its reason, ratings per section and revision, and the files at any revision. Built from the evolution dataset (`resources.evolution`). |
 | Evolution graph | The report's view of a workspace's history as the agent's evolution: each change commit a node, candidates as branches from their base, merges joined to the candidates they drew on (from the journal — dashed where git has no edge), releases as tags; bookkeeping commits hidden. Not a plain git commit graph. |
 
+### Session representations
+
+What one method found across a batch of sessions: not to be confused with the representations of an AgentConfig above.
+
+| Concept | What it is |
+| --- | --- |
+| **Step** (`sessions.analysis.representations.Step`) | One thing the agent did or said, in words every harness shares: `shell`, `read`, `edit`, a loaded skill. Built from normalized events, with each tool call joined to its answer, redacted, and with paths relative to the project. |
+| **Step case** (`StepCase`) | One session's main thread (or one thread) as steps, with the labels the caller gave it: its **outcome** (passed, failed or not known) and its **task**. honed never guesses an outcome from a transcript. |
+| **Session representation** (`Representation`) | A batch of step cases seen by one method (`global_cot`, `divergent_paths`, `deviance`). It answers a fixed list of typed questions with numbers, the sessions behind them and caveats, and refuses a question it is wrong for or has too little data for. Cases are compared within a harness and a task when enough of them have passes and failures. |
+
 ### Markers
 
 The workspace shows each target's **lineage ID** on the line that starts it, so
@@ -1400,7 +1410,10 @@ Evolving a project's configuration for one harness from that harness's sessions 
   that none are recorded.
 - **Sourced reflection**: a reflection made already (in the session by `/reflect`, or by an earlier round, a stopped
   or discarded one included) that a round takes instead of paying again: same revision, and the same question (the
-  same prompt text and schema, `evidence["asked"]`, or the same prompt `name@version` and schema). The session index
+  same prompt text and schema, `evidence["asked"]`, or the same prompt `name@version` and schema).
+  One made since the release but before a **hand edit** is **carried**: its citations follow their lines, what it said
+  of the sections the edit changed is left out, and `evidence["carried"]` says so. One whose every rated section
+  changed is not taken. The session index
   keeps every one of them; `evolution.partition` (`Sessions.partition`) says which sessions they cover, wholly or up
   to a tail of later events.
 - **Estimate**: what a round will cost, worked out before it reflects: its sessions' size in tokens of evidence,

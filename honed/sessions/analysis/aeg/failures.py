@@ -152,7 +152,7 @@ def _verification(sequence: CaseSequence, events: dict[str, CaseEvent]) -> list[
         # A check that never ran (blocked, invalid, cut off) says nothing about the code.
         checks = [i for i in range(edit + 1, final)
                   if actions[i].family in _CHECKS and not _blocked(actions[i], events)]
-        judged = [i for i in checks if actions[i].outcome]
+        judged = [i for i in checks if actions[i].outcome in {"ok", "fail"}]
         if not checks:
             found.append(_finding("no_verification", sequence, final,
                                   f"last edit at step {edit} ({_base(actions[edit])[:80]}); no test, build or run "
