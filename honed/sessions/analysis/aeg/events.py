@@ -13,8 +13,10 @@ from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from typing import Any
 
+from ...adapters import identity
 from ...models import Event
 from ...redact import Redaction
+from .exits import FAIL, OK, UNKNOWN, stated, summary
 
 OUTPUT_LIMIT = 500  # Characters of a tool's output kept, plus its error lines.
 _ERROR_LINE = re.compile(
@@ -46,14 +48,15 @@ class CaseEvent:
     timestamp: str | None
     harness: str
     role: str | None
-    kind: str  # user_msg, assistant_text, thinking, tool_call, tool_result, compaction, model_change, usage, api_error
+    kind: str  # user_msg, assistant_text, thinking, tool_call, tool_progress, tool_result, compaction, usage, ...
     tool_name: str | None = None
     action_kind: str | None = None
     call_id: str | None = None
     args_summary: str = ""
     command: str | None = None
     paths: tuple[str, ...] = ()
-    result_status: str | None = None  # ok, fail
+    result_status: str | None = None  # ok, fail, unknown: how the harness says the call ended
+    test_summary: str | None = None  # ok, fail: what a test runner's own summary in the output says
     error_text: str = ""
     text: str = ""
     tokens_in: int = 0
@@ -83,6 +86,7 @@ class Case:
     started_at: str | None
     events: list[CaseEvent] = field(default_factory=list)
     parent_thread_id: str | None = None  # The thread that spawned this one (a subagent's parent).
+    source_key: str | None = None  # Source IDs may contain local paths. Only export an opaque key.
 
     @property
     def model(self) -> str | None:
@@ -152,16 +156,16 @@ def _command(event: Event) -> str | None:
     return "\n".join(commands) if commands else None
 
 
-def _summary(event: Event, arguments: Any, command: str | None, paths: tuple[str, ...]) -> str:
+def _summary(arguments: Any, command: str | None, paths: tuple[str, ...]) -> str:
     if command:
-        return command[:200]
+        return command
     if paths:
-        return ", ".join(paths)[:200]
+        return ", ".join(paths)
     if isinstance(arguments, dict):
         for key in ("pattern", "query", "url", "description", "prompt", "subagent_type"):
             if isinstance(arguments.get(key), str):
-                return f"{key}={arguments[key]}"[:200]
-    return _text(arguments)[:200]
+                return f"{key}={arguments[key]}"
+    return _text(arguments)
 
 
 def _usage(raw: dict[str, Any]) -> tuple[int, int, float, str | None, str | None]:
@@ -226,7 +230,7 @@ def canonical(event: Event, redaction: Redaction | None = None) -> CaseEvent | N
                     model=model)  # fmt: skip
     clean = redaction.text if redaction is not None else (lambda text: text)
     if _api_error(event, raw):
-        row.kind, row.text = "api_error", clean((event.text or "")[:300])
+        row.kind, row.text = "api_error", clean(event.text or "")[:300]
     elif event.kind == "message" and event.role == "user":
         row.kind, row.text = "user_msg", clean(event.text or "")[:2000]
     elif event.kind == "message" and event.role == "assistant":
@@ -239,16 +243,27 @@ def canonical(event: Event, redaction: Redaction | None = None) -> CaseEvent | N
         arguments = _arguments(event)
         row.kind, row.tool_name, row.action_kind, row.call_id = "tool_call", event.tool_name, event.action_kind, \
             event.call_id  # fmt: skip
-        row.command = _command(event)
-        row.paths = _paths(event, arguments)
-        row.args_summary = clean(_summary(event, arguments, row.command, row.paths))
+        # Labels, findings and exports also read the command and paths directly. Mask before truncation.
+        command = _command(event)
+        paths = _paths(event, arguments)
+        row.command = clean(command) if command else None
+        row.paths = tuple(clean(path) for path in paths)
+        row.args_summary = clean(_summary(arguments, command, paths))[:200]
+    elif event.kind == "tool_progress":
+        row.kind, row.call_id, row.result_status = "tool_progress", event.call_id, UNKNOWN
+        row.text = clean(event.text or "")[:OUTPUT_LIMIT]
     elif event.kind == "tool_result":
-        head, errors = truncate_output(event.text or "")
-        failed = event.status == "failure" or (event.status is None and bool(_FAILED_START.match(head)))
         row.kind, row.tool_name, row.action_kind, row.call_id = "tool_result", event.tool_name, event.action_kind, \
             event.call_id  # fmt: skip
-        row.result_status = "fail" if failed else "ok"
-        row.text, row.error_text = clean(head), clean(errors)
+        # A normalized Codex result may be a list of blocks. Its display text has lost the envelope.
+        if event.harness == "codex" and event.status is None and raw.get("type") == "response_item":
+            row.result_status = UNKNOWN
+        else:
+            head = (event.text or "")[:OUTPUT_LIMIT]
+            failed = event.status == "failure" or (event.status is None and bool(_FAILED_START.match(head)))
+            row.result_status = FAIL if failed else stated(event.text or "", event.harness, event.status) or OK
+            row.test_summary = summary(event.text or "")
+        row.text, row.error_text = truncate_output(clean(event.text or ""))
     elif (changed := _model_change(raw, event.native_type)) is not None:
         row.kind, row.model = "model_change", changed
     elif _compaction(raw, event.native_type):
@@ -257,6 +272,11 @@ def canonical(event: Event, redaction: Redaction | None = None) -> CaseEvent | N
         row.kind = "usage"
     else:
         return None
+    if redaction is not None:
+        row.cwd = clean(row.cwd) if row.cwd else None
+        row.model = clean(row.model) if row.model else None
+        row.tool_name = clean(row.tool_name) if row.tool_name else None
+        row.action_kind = clean(row.action_kind) if row.action_kind else None
     return row
 
 
@@ -309,7 +329,7 @@ def _branches(events: list[Event]) -> list[tuple[str, list[Event], bool]]:
         path.reverse()
         if path and path[0] in roots:
             stream = [event for step in path for event in nodes[step]]
-            paths.append((leaf[:12], stream, leaf != last))
+            paths.append((leaf, stream, leaf != last))
     return paths
 
 
@@ -318,12 +338,14 @@ def cases_from_threads(threads: Iterable[Any], *, redaction: Redaction | None = 
     for thread in threads:
         session = thread.session
         metadata = session.metadata
+        display = redaction.graph_metadata(metadata) if redaction else metadata
         events = [Event.model_validate(e.model_dump()) if not isinstance(e, Event) else e for e in thread.events]
         for branch_id, stream, abandoned in _branches(events):
-            case_id = f"{thread.id[:12]}/{branch_id}" if branch_id != "main" else thread.id[:12]
+            case_id = identity(*thread.key, branch_id)
             case = Case(case_id, session.id, metadata.native_id, thread.id, branch_id, metadata.harness,
-                        thread.parent_id is None, abandoned, metadata.title, metadata.cwd,
-                        metadata.started_at, parent_thread_id=thread.parent_id)  # fmt: skip
+                        thread.parent_id is None, abandoned, display.title, display.cwd,
+                        metadata.started_at, parent_thread_id=thread.parent_id,
+                        source_key=session.source_key)  # fmt: skip
             rows: list[CaseEvent] = []
             kept: list[Event] = []
             for event in stream:

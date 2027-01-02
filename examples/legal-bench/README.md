@@ -105,6 +105,7 @@ missing.
 | `--model MODEL` | The model that works on the tasks and curates | none: required at the first start |
 | `--tasks N` | How many tasks to learn on | 24, the maximum |
 | `--evolve-every N` | Make a new version after every N tasks | 1 |
+| `--recipe FILE` | A script that chooses which episodes and reflections each new version is made from (`choose_episodes`, `choose_reflections`) | all of the N tasks' |
 | `--seed N` | Draws the order of the tasks | 0 |
 | `--seed-config NAME` | `lab-parity` starts with LAB's `docx`, `pptx` and `xlsx` skills, `bare` with `project/CLAUDE.md` alone | `lab-parity` |
 | `--timeout SECONDS` | The time limit of a task | 3600 |
@@ -115,8 +116,8 @@ sessions and at most 24 curations. A session that has to be repeated costs one m
 
 **To resume,** run the same command again. A session that failed, reached its time limit or a usage limit, or left a
 reflection unfinished starts again from the beginning, with the same version; an evolution that failed runs again
-without a new session. When a stop left a proposal open or a release half made, the error lists the commands to run
-first, in the experiment's `project/` folder: they release the proposal, drop it, or remove what was left. A release
+without a new session. When a stop left a proposal open, or changes uncommitted, the error lists the commands to run
+first, in the experiment's `project/` folder: they release the proposal, drop it, or undo the changes. A release
 that only was not installed yet is installed for you. An option left out keeps its value from the first start, and one
 with another value is refused. So is a rebuilt image: finish learning with the image and the honed version you started
 with.
@@ -261,6 +262,7 @@ examples/legal-bench/run.sh /tmp/legal-agent 1
 ```
 
 It is expensive: a round is 72 dev runs of the candidate (and 72 of the release, once per release), each graded on
-about 60 criteria. The study put a 100-task test run at $120–160 with a cheaper model under test. Draw a smaller split
-to try it (`honed benchmark split benchmarks/lab --test 20 --force` after shrinking dev by hand), and set `MODEL` in
-`benchmarks/evolve.py`. See [Benchmarks](../../docs/guides/benchmarks.md).
+about 60 criteria. The study put a 100-task test run at $120–160 with a cheaper model under test. To try rounds
+cheaply, set `HONED_BENCHMARK_SAMPLE=2`: they then use 2 dev tasks (the 100 test runs at the end stay). The models are
+in `benchmarks/lab/benchmark.json`, under `setup`; what the rounds do is in `benchmarks/evolve.py`. See
+[Benchmarks](../../docs/guides/benchmarks.md).

@@ -32,7 +32,7 @@ from honed.resources.workspace import JOURNAL_FILE
 from honed.roles import Role
 from honed.sandbox import Sandbox
 
-from .curator import WORKSPACE, Commit, CurationError, CurationTools, frozen_note
+from .curator import WORKSPACE, Commit, CurationError, CurationTools, frozen_note, held_out_view
 
 INSTRUCTIONS = """You are merging several improved versions — candidates — of an AI agent's configuration. Each
 was produced independently from the same base by a curator acting on reviews of how the agent behaved.
@@ -158,11 +158,12 @@ class BaseMerger(Role):
             clone = Path(directory).resolve() / "agent"
             _git(Path(directory), "clone", "-q", "--no-checkout", str(roots[0]), str(clone))
             _git(clone, "checkout", "-q", "-b", branch, base)
-            tools = CurationTools(clone, self.author)
+            tools = CurationTools(clone, self.author, view=held_out_view(clone))
             summary, record = self.work(MergeContext(prompt, base, found, proposals, clone, tools, frozen))
             if summary is None:
                 raise CurationError("no_finish", f"The merger ended without calling finish "
                                     f"({len(tools.commits)} commit(s) made)")
+            tools.end_view()
             journal = Journal.load(clone / JOURNAL_FILE)
             if record.get("usage"):  # On every entry; the merge's ID tells readers to count it once.
                 stamp["usage"] = record["usage"]

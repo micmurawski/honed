@@ -35,12 +35,26 @@ def _shingles(words: list[str], size: int) -> set[tuple[str, ...]]:
 
 
 def agent_texts(agent: AgentConfig) -> dict[str, str]:
-    """Every file of ``agent`` a harness would read: context, and each skill's instructions and files."""
+    """Every text of ``agent`` that is installed for a harness, by where it is kept: context, each skill's instructions
+    and files, hooks, MCP servers, rules, workflows and commands, and extensions."""
     texts = {f"context/{name}": document.content for name, document in agent.context.items()}
     for name, skill in agent.skills.items():
         texts[f"skills/{name}/SKILL.md"] = f"{skill.description}\n{skill.instructions}"
         texts.update({f"skills/{name}/{path}": content for path, content in skill.files.items()})
+    texts.update({f"hooks/{name}": _strings(hook.model_dump()) for name, hook in agent.hooks.items()})
+    texts.update({f"mcp/{name}": _strings(server.model_dump()) for name, server in agent.mcps.items()})
+    texts.update({resource.key: resource.content for resource in agent.resources.values()})
+    texts.update({f"extensions/{extension.key}": extension.content for extension in agent.extensions.values()})
     return texts
+
+
+def _strings(value: Any) -> str:
+    """Every string in ``value``, a line each. Not JSON: its escapes (``\\n``) would run into the words."""
+    if isinstance(value, dict):
+        return "\n".join(f"{key}\n{_strings(item)}" for key, item in value.items())
+    if isinstance(value, list | tuple):
+        return "\n".join(_strings(item) for item in value)
+    return value if isinstance(value, str) else ""
 
 
 def _case_shingles(case: Any, words: int) -> set[tuple[str, ...]]:

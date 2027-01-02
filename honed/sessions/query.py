@@ -180,10 +180,10 @@ FIELDS: dict[str, FieldSpec] = {
     "harness": FieldSpec("s.harness", "session", help="claude, codex, opencode, pi, …"),
     "source": FieldSpec("s.source_id", "session", help="registered source ID"),
     "session": FieldSpec("s.id", "session", help="session ID, native ID or ID prefix"),
-    "title": FieldSpec("s.title", "session", "contains", text=True, help="session title"),
+    "title": FieldSpec("s.title", "session", "contains", text=True, help="not recorded yet: an error"),
     "cwd": FieldSpec("s.cwd", "session", help="working folder, including its subfolders"),
     "thread": FieldSpec("r.id", "thread", help="thread (run) ID or ID prefix"),
-    "at": FieldSpec("r.parent_run_id", "thread", help="root or child (delegated) thread"),
+    "at": FieldSpec("r.parent_run_id", "thread", help="root, or child: a delegated thread or session"),
     "family": FieldSpec("r.id", "thread", help="the threads of a family: its root and every thread delegated below "
                         "it, across sessions; give any session, native or run ID (or prefix) in it"),
     "after": FieldSpec("s.started_at", "session", help="started at or after: ISO date, or 12h, 3d, 2w ago"),
@@ -609,7 +609,8 @@ class _Compiler:
         if isinstance(node, Or):
             return "(" + " OR ".join(self.compile(item, unit) for item in node.items) + ")"
         if isinstance(node, Not):
-            return f"NOT {self.compile(node.item, unit)}"
+            # The exact opposite: a value that is missing (NULL) does not match, so its negation does.
+            return f"NOT COALESCE({self.compile(node.item, unit)}, 0)"
         if _reflection_term(node):
             return self.reflections([node], unit)
         return self.term(node, unit)
@@ -687,6 +688,9 @@ class _Compiler:
             guard = f"{guard} AND {_HIDDEN}" if guard else _HIDDEN  # An in-session reflection's own turns.
         if term.field == "at":
             return self.at(term, unit)
+        if term.field == "title":
+            raise QuerySyntaxError("title: cannot be searched: the index does not record titles yet; "
+                                   "try user: or cwd:", self.query.text, term.position)
         if term.field == "family":
             return self.family(term)
         if term.field == "reflected":
@@ -776,8 +780,10 @@ class _Compiler:
         value = term.value.lower()
         if value not in {"root", "child"}:
             raise QuerySyntaxError("at: takes root or child", self.query.text, term.position)
-        column = "s.parent_session_id" if unit in {"session", "reflection"} else "r.parent_run_id"
-        return f"{column} IS {'' if value == 'root' else 'NOT '}NULL"
+        if unit in {"session", "reflection"}:  # A delegated session (a Codex subagent's) has only delegated threads.
+            root = "EXISTS (SELECT 1 FROM runs r WHERE r.session_id=s.id AND r.parent_run_id IS NULL)"
+            return root if value == "root" else f"(s.id IS NOT NULL AND NOT {root})"
+        return f"r.parent_run_id IS {'' if value == 'root' else 'NOT '}NULL"
 
 
 def compile_query(query: Query, *, now: datetime | None = None, scoped: bool = False) -> tuple[str, list[object]]:
@@ -800,17 +806,18 @@ def compile_query(query: Query, *, now: datetime | None = None, scoped: bool = F
         sql = (f"SELECT x.*, x.session_id AS session_id FROM reflections x LEFT JOIN sessions s ON s.id=x.session_id "
                f"WHERE {where}{scope} ORDER BY x.at DESC, x.id")
     elif query.select == "event":
-        rank, order = "", ""
+        ranking, events, order = "", "events e", ""
         if ranked := _lexical_terms(query.node, query):
-            rank = (
-                " LEFT JOIN (SELECT event_id, bm25(event_text) AS score FROM event_text WHERE event_text MATCH ?) "
-                "ranked ON ranked.event_id=e.id"
-            )
+            # Every result matches the ranked terms, so start from their matches. Joined the other way round, SQLite
+            # reads all matches again for each event.
+            ranking = ("WITH ranked AS MATERIALIZED (SELECT event_id, bm25(event_text) AS score FROM event_text "
+                       "WHERE event_text MATCH ?) ")
+            events = "ranked CROSS JOIN events e ON e.id=ranked.event_id"
             compiler.params.insert(0, " ".join(_lexical(term.value) for term in ranked))
             order = "ranked.score, "
         sql = (
-            "SELECT e.data AS data, e.session_id AS session_id FROM events e "
-            f"JOIN runs r ON r.id=e.run_id JOIN sessions s ON s.id=e.session_id{rank} "
+            f"{ranking}SELECT e.data AS data, e.session_id AS session_id FROM {events} "
+            "JOIN runs r ON r.id=e.run_id JOIN sessions s ON s.id=e.session_id "
             f"WHERE {where}{scope} ORDER BY {order}s.started_at DESC, e.source_id, e.session_id, e.path, "
             "e.byte_offset, e.subrecord, e.id"
         )
@@ -980,6 +987,64 @@ def execute(
             return QueryMatch(SessionIndex._session_from_row(row), loader=loader)
 
     return [build(row) for row in rows]
+
+
+_VALUES = {"status": "events", "kind": "events", "role": "events", "tool": "events", "action": "events",
+           "harness": "sessions", "rated": "ratings", "failure": "ratings"}  # Fields with few values, and their table.
+_CALL_FIELDS = {"shell", "tool", "action", "file", "call"}
+
+
+def _all_terms(node: Node | None) -> list[Term]:
+    if isinstance(node, Not):
+        return _all_terms(node.item)
+    if isinstance(node, And | Or):
+        return [term for item in node.items for term in _all_terms(item)]
+    return [node] if isinstance(node, Term) else []
+
+
+def unknown_values(index: SessionIndex, query: str | Query) -> list[str]:
+    """A line for each filter whose value occurs nowhere in the index (``status:failed``), with the values that do:
+    what to tell someone whose query found nothing."""
+    parsed = parse(query) if isinstance(query, str) else query
+    register_functions(index.connection)
+    source = {"events": ("events", {"tool": "tool_name", "action": "action_kind"}),
+              "sessions": ("sessions", {}), "ratings": ("reflection_ratings", {"rated": "rating", "failure": "rating"})}
+    lines = []
+    for term in _all_terms(parsed.node):
+        if term.field not in _VALUES or term.operator != "is":
+            continue
+        table, columns = source[_VALUES[term.field]]
+        column = columns.get(term.field, term.field)
+        where = {"rated": "scale NOT LIKE 'failure%'", "failure": "scale LIKE 'failure%'"}.get(term.field, "1")
+        rows = index.connection.execute(
+            f"SELECT {column}, count(*) FROM {table} WHERE {where} AND COALESCE({column}, '') <> '' "
+            f"GROUP BY 1 ORDER BY 2 DESC, 1").fetchall()
+        values = [str(row[0]) for row in rows]
+        wanted = term.value.casefold()
+        if any(value.casefold() == wanted or (term.field == "action" and value.casefold().startswith(f"{wanted}."))
+               for value in values):
+            continue
+        known = ", ".join(values[:10]) + (f" and {len(values) - 10} more" if len(values) > 10 else "")
+        lines.append(f"{term.field}:{term.value} is nowhere in the index; " + (f"it has {known}" if known else
+                                                                              "it has no values for this field"))
+    return lines
+
+
+def split_conditions(query: str | Query) -> str | None:
+    """A note for a thread or session query that asks for a call and a ``status`` side by side: each may hold for
+    a different event, so ``shell:pytest status:failure`` also finds a thread where another call failed."""
+    parsed = parse(query) if isinstance(query, str) else query
+
+    def split(node: Node | None) -> bool:
+        if isinstance(node, And):
+            fields = {item.field for item in node.items if isinstance(item, Term)}
+            return ("status" in fields and bool(fields & _CALL_FIELDS)) or any(split(item) for item in node.items)
+        return any(split(item) for item in node.items) if isinstance(node, Or) else False
+
+    if parsed.select not in {"thread", "session"} or not split(parsed.node):
+        return None
+    return (f"with select:{parsed.select}, status: and the other filters may hold for different events; "
+            "leave select: out to find the calls that have both")
 
 
 def describe_fields() -> str:

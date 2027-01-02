@@ -1,6 +1,10 @@
 ---
 name: reflect
-description: Record what helped or hurt in this project's HARNESS instructions and skills, from this session. You decide when; do not wait to be asked. Use it after recovering from a mistake or a wrong turn, when you learn or notice something that would help future work, when a substantial piece of work is finished (a commit or pull request, tests going from failing to passing, a multi-step task), and before the context is compacted. When no user is there to say the work is done (a non-interactive run), use it before your final answer. Also use it when the user says the work is done or types /reflect. Not for trivial sessions, or when nothing happened since your last reflection.
+description: >-
+  Record what helped or hurt in this project's agent instructions and skills from this session.
+  do not wait to be asked: reflect after a mistake, when you learn or notice something useful, when work is finished,
+  before context is compacted, or in a non-interactive run before your final answer. Also reflect when the user invokes /reflect
+  in Claude Code or $reflect in Codex. Not for trivial sessions, or when nothing happened since your last reflection.
 ---
 
 # Reflect
@@ -21,14 +25,23 @@ the last, or has nothing to say, is not worth making.
 
 ## Steps
 
+In each command below, replace `HARNESS` with the agent running this session: `claude`, `codex`, `pi`, `opencode`,
+or `antigravity`. Codex and Antigravity share the `.agents/skills` folder, so choose the one you are currently using.
+
+In Codex, prefix every `honed` command with `HONED_INDEX=.honed/learning.sqlite`. Codex's writable workspace
+contains the SQLite session index there; `honed setup` adds it to `.gitignore`. In other harnesses, run the
+commands as written.
+
 1. Run `honed reflect begin --harness HARNESS --trigger "<why now, in a few words>"` in the project's root folder.
    It prints a **marker**, the **question**, the answer's JSON schema, and how to cite lines.
-2. Answer the question about this session — since its start, or since your last reflection in it. Cite the lines of
-   the instructions and skills you actually followed or that should have guided you, by the paths you have them
-   under (`CLAUDE.md#L12`, `.claude/skills/<name>/SKILL.md#L3`), or the copies the command names. Rate a line only
-   when the session shows its effect; an empty rating is better than a guessed one.
-3. Write the JSON to a file and run `honed reflect submit <marker> --file <path>`. If it lists problems, fix them
-   and submit the complete reflection again, until it is accepted.
+2. Answer the question about this session — since its start, or since your last reflection in it. Cite lines only
+   from the release copies named by `honed reflect begin`, using paths relative to that folder (e.g.
+   `context/AGENTS.md#L12`, `skills/<name>/SKILL.md#L3`). Do not cite Honed's installed `/evolve` or `/reflect`
+   skills; they are not part of the judged release. Rate a line only when the session shows its effect; an empty
+   rating is better than a guessed one.
+3. Write the answer as valid JSON to a file (a single-quoted shell here-doc avoids interpolation; JSON `null` is not
+   Python syntax), then run `honed reflect submit <marker> --file <path>`. If it lists problems, fix them and submit
+   the complete reflection again, until it is accepted.
 4. Tell the user in one line that you reflected, and on what; then go on with their work. In a non-interactive run,
    leave that line out of your final answer.
 

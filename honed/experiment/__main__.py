@@ -65,12 +65,16 @@ def _check_honed(runtime: Runtime, example: Path, started: Settings | None) -> N
 @click.option("--seed-config", type=click.Choice(STARTING), help="The starting configuration (default: lab-parity).")
 @click.option("--timeout", type=float, help="Seconds per task (default: 3600).")
 @click.option("--arm", help="The experiment's name (default: the folder's).")
+@click.option("--recipe", type=click.Path(exists=True, dir_okay=False, path_type=Path),
+              help="A script that chooses the episodes and reflections each evolution curates from (default: all of "
+                   "its group's).")
 def learn_command(folder: Path, example: Path, model: str | None, tasks: int | None, evolve_every: int | None,
-                  seed: int | None, seed_config: str | None, timeout: float | None, arm: str | None) -> None:
+                  seed: int | None, seed_config: str | None, timeout: float | None, arm: str | None,
+                  recipe: Path | None) -> None:
     """Learn in the experiment in FOLDER, made if there is none. The same command continues one that stopped, and
     shows the result of one that is finished. An option left out keeps its value from the first start."""
     given = {"model": model, "tasks": tasks, "evolve_every": evolve_every, "seed": seed, "seed_config": seed_config,
-             "timeout": timeout, "arm": arm}
+             "timeout": timeout, "arm": arm, "recipe": recipe}
     with _failures_told(f"learning in {folder}"):
         runtime = default_runtime(folder, model=model, timeout=timeout)
         started = stored_settings(folder)

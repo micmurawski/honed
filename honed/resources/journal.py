@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import difflib
 import hashlib
 import json
@@ -43,6 +44,10 @@ def derived_entry_id(at: datetime, *parts: object) -> str:
 
 def _now() -> datetime:
     return datetime.now(UTC)
+
+
+def _utc(value: datetime) -> datetime:
+    return value.astimezone(UTC) if value.tzinfo else value.replace(tzinfo=UTC)
 
 
 class _Entry(BaseModel):
@@ -182,6 +187,46 @@ class Reflected(BaseModel):
         return self.evidence.get("session")
 
 
+class Used(BaseModel):
+    """Which targets one session used, and by which signals: ``uses`` maps a lineage ID to its sorted signals.
+
+    Kept in the journal file next to the entries, but not one of them: it has no target and no ID. The session and
+    its end identify it; a session that went on after it was recorded gets another line.
+    """
+
+    kind: Literal["used"] = "used"
+    session: str
+    revision: str | None  # The revision the session used; None when it is unknown.
+    ended_at: datetime
+    uses: dict[str, list[str]]
+
+    model_config = {"frozen": True, "extra": "forbid"}
+
+    @field_validator("ended_at")
+    @classmethod
+    def _ended_at_utc(cls, value: datetime) -> datetime:
+        return _utc(value)
+
+    @field_validator("uses")
+    @classmethod
+    def _sorted(cls, value: dict[str, list[str]]) -> dict[str, list[str]]:
+        return {identifier: sorted(set(signals)) for identifier, signals in sorted(value.items())}
+
+
+def _in_order(lines: Iterable[Used]) -> list[Used]:
+    """The distinct lines by end. Their text breaks ties, so the order never depends on the file's."""
+    distinct = {line.model_dump_json(): line for line in lines}
+    return [line for _, line in sorted(distinct.items(), key=lambda item: (item[1].ended_at, item[0]))]
+
+
+@dataclass(frozen=True)
+class Decayed:
+    """What a rating weighs by its scale's decay, and the number of uses of its section since that it follows from."""
+
+    uses: int
+    weight: float
+
+
 @dataclass(frozen=True)
 class Lineage:
     """One target's history across moves, oldest entry first. ``id`` is the ID the target had when the
@@ -204,6 +249,7 @@ class Journal(BaseModel):
     model_config = {"extra": "forbid"}
     entries: list[Entry] = Field(default_factory=list)
     reflections: list[Reflected] = Field(default_factory=list)  # Whole reflections, in the order they came.
+    uses: list[Used] = Field(default_factory=list)  # What each session used, in the order the sessions ended.
 
     def record_reflection(self, reflection: Reflected) -> bool:
         """Keep a whole reflection; False when it is already kept (by ID). Never rewritten."""
@@ -217,6 +263,22 @@ class Journal(BaseModel):
 
     def reflection(self, identifier: str) -> Reflected | None:
         return next((r for r in self.reflections if r.id == identifier), None)
+
+    def record_uses(self, *lines: Used) -> tuple[Used, ...]:
+        """Keep what sessions used; returns the lines that were new. A session already recorded with the same end
+        adds nothing, even when its uses differ."""
+        known = {(line.session, line.ended_at) for line in self.uses}
+        new = []
+        for line in lines:
+            if (line.session, line.ended_at) not in known:
+                known.add((line.session, line.ended_at))
+                new.append(line)
+        self.uses = _in_order([*self.uses, *new])
+        return tuple(new)
+
+    def current_uses(self) -> dict[str, Used]:
+        """Each session's current line, by session ID: the one with the latest end."""
+        return {line.session: line for line in _in_order(self.uses)}
 
     @property
     def curations(self) -> set[str]:
@@ -252,18 +314,18 @@ class Journal(BaseModel):
         path = Path(path)
         if not path.is_file():
             return cls()
-        entries, reflections = load_journal_records(path.read_text(encoding="utf-8"), name=path.name)
-        return cls(entries=entries, reflections=reflections)
+        entries, reflections, uses = load_journal_lines(path.read_text(encoding="utf-8"), name=path.name)
+        return cls(entries=entries, reflections=reflections, uses=uses)
 
     def dump(self, path: str | Path) -> None:
         """Write the whole journal, sorted by ID, replacing the file at once (never half-written)."""
         path = Path(path)
         temporary = path.with_name(f".{path.name}.tmp")
-        temporary.write_text(dump_journal(self.entries, self.reflections), encoding="utf-8")
+        temporary.write_text(dump_journal(self.entries, self.reflections, self.uses), encoding="utf-8")
         temporary.replace(path)
 
     @staticmethod
-    def append(path: str | Path, entries: Iterable[Entry | Reflected]) -> None:
+    def append(path: str | Path, entries: Iterable[Entry | Reflected | Used]) -> None:
         """Add entries to the end of a journal file without reading it; one write, one line per entry.
 
         Appending an entry that is already there is harmless: reading collapses repeated lines.
@@ -427,43 +489,138 @@ class Journal(BaseModel):
     def ratings(self, scale: str | None = None) -> list[Rated]:
         return [entry for entry in self.entries if entry.kind == "rated" and scale in {None, entry.scale}]
 
+    def decayed(self, scale: RatingScale) -> dict[str, Decayed]:
+        """The uses since and the weight of each rating on ``scale`` that has a decay rule, by entry ID.
+
+        A session counts when it ended after the judged one and used the rating's section by a signal of the rule.
+        """
+        result: dict[str, Decayed] = {}
+        if not scale.decays:
+            return result
+        current = self.current_uses()
+        for lineage in self.lineages():
+            lines = [line for line in current.values() if lineage.id in line.uses]
+            for entry in lineage.entries:
+                if entry.kind != "rated" or entry.scale != scale.name or (rule := scale.decay_of(entry.value)) is None:
+                    continue
+                reflection = self.reflection(entry.extra.get("reflection", ""))
+                judged = current.get(reflection.session) if reflection and reflection.session else None
+                since = judged.ended_at if judged else _utc(entry.at)  # Its own end is not after it: never counted.
+                uses = sum(line.ended_at > since and rule.counts(line.uses[lineage.id]) for line in lines)
+                result[entry.id] = Decayed(uses, rule.weight(uses))
+        return result
+
+    def dropped(self, scales: Iterable[RatingScale]) -> set[str]:
+        """The IDs of the ratings whose decay weight on one of ``scales`` is 0, whatever the policy."""
+        return {identifier for scale in scales for identifier, decayed in self.decayed(scale).items()
+                if decayed.weight == 0}
+
+    def readable(self, scales: Iterable[RatingScale] = ()) -> Journal:
+        """What an agent working on the configuration may read: the journal without the ratings dropped on
+        ``scales``, the whole reflections that contain one, and what sessions used. A rating's metadata may hold the
+        objects of ratings further inside: those of ratings dropped on every section they landed on are taken out."""
+        dropped, ratings = self.dropped(scales), self.ratings()
+        hidden = {rating.extra.get("reflection") for rating in ratings if rating.id in dropped}
+        counted = {(rating.item_id, rating.scale) for rating in ratings if rating.id not in dropped}
+        gone = sorted({rating.item_id for rating in ratings
+                       if rating.id in dropped and (rating.item_id, rating.scale) not in counted})
+        return Journal(entries=[_without_inside(entry, gone) if entry.kind == "rated" else entry
+                                for entry in self.entries if entry.id not in dropped],
+                       reflections=[reflection for reflection in self.reflections if reflection.id not in hidden])
+
     def summaries(self, scale: RatingScale, policy: RatingPolicy = count_all) -> dict[ResourceTarget, Summary]:
-        """Summary per live target for ``scale``; targets with no counted ratings have none."""
+        """Summary per live target for ``scale``; targets with no counted ratings have none.
+
+        The weight ``policy`` gives a rating is multiplied by its decay weight; a dropped rating is left out."""
         result = {}
+        decay = {identifier: decayed.weight for identifier, decayed in self.decayed(scale).items()}
         live = {lineage.target: lineage for lineage in self.lineages() if not lineage.removed}
         # Enclosing sections may hold no entries themselves, yet a roll-up policy gives them a summary.
         for ancestor in {a for target in live for a in target.ancestors()} - live.keys():
             live[ancestor] = Lineage(ancestor, (), removed=False, id=ancestor.id)
         for lineage in live.values():
-            weighted = ((rated.value, weight) for rated, weight in policy(lineage, self) if rated.scale == scale.name)
+            weighted = ((rated.value, weight * decay.get(rated.id, 1.0)) for rated, weight in policy(lineage, self)
+                        if rated.scale == scale.name and decay.get(rated.id) != 0)
             summary = scale.summarize(weighted)
             if summary is not None:
                 result[lineage.target] = summary
         return result
 
 
+def locate(output: Any, path: str) -> tuple[Any, Any]:
+    """The value at a JSON pointer into a reflection's output, and the list or object that holds it (``None`` for the
+    output itself)."""
+    holder: Any = None
+    value = output
+    for part in path.split("/")[1:]:
+        key = part.replace("~1", "/").replace("~0", "~")
+        if isinstance(value, list) and key.isdigit():
+            holder, value = value, value[int(key)]
+        elif isinstance(value, dict) and key in value:
+            holder, value = value, value[key]
+        elif key != "root":  # A Pydantic root model's field, which its JSON does not have.
+            raise ValueError(f"the reflection's output has nothing at {path}")
+    return holder, value
+
+
+def take_out(holder: Any, held: Any) -> None:
+    """Remove ``held``, as ``locate`` found it, from the list or object that holds it."""
+    if isinstance(holder, list):
+        holder[:] = [element for element in holder if element is not held]
+    else:
+        for key in [key for key, value in holder.items() if value is held]:
+            del holder[key]
+
+
+def _without_inside(rating: Rated, gone: Iterable[str]) -> Rated:
+    """``rating`` without the objects in its metadata that are the items ``gone`` (by item ID). Other ratings in such
+    an object have entries of their own."""
+    inside = [item.removeprefix(rating.item_id) for item in gone if item.startswith(f"{rating.item_id}/")]
+    if not inside:
+        return rating
+    metadata = copy.deepcopy(rating.metadata)
+    try:
+        # All found before any is removed, while their paths are still positions.
+        for holder, held in [locate(metadata, path) for path in inside]:
+            take_out(holder, held)
+    except (ValueError, IndexError):  # Not where the item's ID says: better no metadata than a dropped rating.
+        metadata = {}
+    return rating.model_copy(update={"metadata": metadata})
+
+
 _RECORD: TypeAdapter[Any] = TypeAdapter(
-    Annotated[Added | Modified | Moved | Removed | Rated | Kept | Reflected, Field(discriminator="kind")])
+    Annotated[Added | Modified | Moved | Removed | Rated | Kept | Reflected | Used, Field(discriminator="kind")])
 
 
-def dump_journal(entries: Iterable[Entry], reflections: Iterable[Reflected] = ()) -> str:
-    """One compact JSON entry per line, sorted by ID, then the whole reflections in the order they came."""
+def dump_journal(entries: Iterable[Entry], reflections: Iterable[Reflected] = (), uses: Iterable[Used] = ()) -> str:
+    """One compact JSON entry per line, sorted by ID, then the whole reflections in the order they came, then what
+    each session used in the order the sessions ended."""
     lines = [entry.model_dump_json() for entry in sorted(entries, key=lambda entry: entry.id)]
     lines += [reflection.model_dump_json() for reflection in sorted(reflections, key=lambda r: (r.at, r.id))]
+    lines += [line.model_dump_json() for line in _in_order(uses)]
     return "".join(line + "\n" for line in lines)
 
 
 def load_journal(text: str, *, name: str = "journal.jsonl") -> list[Entry]:
-    """Parse journal lines into entries (see ``load_journal_records``; whole reflections are left out)."""
-    return load_journal_records(text, name=name)[0]
+    """Parse journal lines into entries (see ``load_journal_lines``; everything else is left out)."""
+    return load_journal_lines(text, name=name)[0]
 
 
 def load_journal_records(text: str, *, name: str = "journal.jsonl") -> tuple[list[Entry], list[Reflected]]:
-    """Parse journal lines: the entries, and the whole reflections. Lines may be out of order or repeated (as after a
-    union merge or a replayed append); the same ID with different content is an error, since entries are never
-    rewritten. An unfinished last line — an append cut short — is skipped with a warning."""
+    """Parse journal lines: the entries, and the whole reflections (see ``load_journal_lines``; what sessions used is
+    left out)."""
+    entries, reflections, _ = load_journal_lines(text, name=name)
+    return entries, reflections
+
+
+def load_journal_lines(text: str, *, name: str = "journal.jsonl") -> tuple[list[Entry], list[Reflected], list[Used]]:
+    """Parse journal lines: the entries, the whole reflections, and what each session used. Lines may be out of order
+    or repeated (as after a union merge or a replayed append); the same ID with different content is an error, since
+    entries are never rewritten. Lines of kind ``used`` have no ID, so different ones for one session are all kept.
+    An unfinished last line — an append cut short — is skipped with a warning."""
     entries: dict[str, Entry] = {}
     reflections: dict[str, Reflected] = {}
+    uses: list[Used] = []
     lines = text.removesuffix("\n").split("\n")  # Not splitlines(): a JSON string may hold U+2028 and the like.
     for number, line in enumerate(lines, start=1):
         if not line.strip():
@@ -475,9 +632,13 @@ def load_journal_records(text: str, *, name: str = "journal.jsonl") -> tuple[lis
                 warnings.warn(f"{name}:{number}: skipping an unfinished last line", stacklevel=2)
                 continue
             raise ValueError(f"{name}:{number}: invalid entry: {error}") from None
+        if isinstance(record, Used):
+            uses.append(record)
+            continue
         found: dict[str, Any] = reflections if isinstance(record, Reflected) else entries
         if record.id in found and found[record.id] != record:
             raise ValueError(f"{name}:{number}: entry {record.id} differs from an earlier line")
         found[record.id] = record
     return (sorted(entries.values(), key=lambda entry: entry.id),
-            sorted(reflections.values(), key=lambda r: (r.at, r.id)))
+            sorted(reflections.values(), key=lambda r: (r.at, r.id)),
+            _in_order(uses))

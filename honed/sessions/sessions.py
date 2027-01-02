@@ -13,7 +13,7 @@ import builtins
 import json
 import os
 import sqlite3
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from datetime import UTC, datetime
 from itertools import islice
 from pathlib import Path
@@ -28,9 +28,11 @@ from .immutable import Record
 from .index import SessionIndex
 from .install import InstalledSession
 from .models import SearchFilters, SessionMetadata, SourceConfig, SyncReport
-from .session import Results, SearchHit, Session, query_events, read_only_index, search_filters
+from .session import Results, SearchHit, Session, Snapshot, query_events, read_only_index, search_filters
 
 if TYPE_CHECKING:
+    from honed.reflection import Reflection
+
     from .query import QueryMatch
     from .reflections import Partition
     from .threads import Thread, ThreadFamily
@@ -126,7 +128,8 @@ class Sessions:
             trajectory = sessions.get("14a6b5fe").trajectories[0]
 
     The first read after a synchronization copies the index into ``artifact_dir``;
-    sessions and results keep reading that snapshot.
+    sessions and results keep reading that snapshot. It is deleted when none of them is left, or when the process
+    ends.
     """
 
     def __init__(self, index_path: str | Path | None = None, *, artifact_dir: str | Path | None = None):
@@ -137,7 +140,7 @@ class Sessions:
             Path(artifact_dir).expanduser().resolve() if artifact_dir else self.path.with_suffix(".artifacts")
         )
         self.index = SessionIndex(self.path)
-        self._snapshot: Path | None = None
+        self._snapshot: Snapshot | None = None
         self._revision: tuple | None = None
 
     def close(self) -> None:
@@ -363,13 +366,13 @@ class Sessions:
         sensitive = (mode == "literal") if case_sensitive is None else case_sensitive
 
         def generate() -> Iterator[SearchHit]:
-            path = self._capture()
-            index = read_only_index(path)
+            snapshot = self._capture()
+            index = read_only_index(snapshot.path)
             sessions: dict[str, Session] = {}
             try:
                 for row in query_events(index, text, selection, mode, sensitive):
                     if row["session_id"] not in sessions:
-                        sessions[row["session_id"]] = self._get(path, row["session_id"])
+                        sessions[row["session_id"]] = self._get(snapshot, row["session_id"])
                     event = Record(index.get_event(row["id"]).model_dump(mode="json"))
                     ranges = (
                         SessionIndex._literal_ranges(event.text, text, sensitive) if text and mode == "literal" else []
@@ -389,24 +392,26 @@ class Sessions:
         """
         from .query import execute
 
-        path = self._capture()
-        index = read_only_index(path)
+        snapshot = self._capture()
+        index = read_only_index(snapshot.path)
         try:
-            return execute(index, text, limit=limit, offset=offset, loader=lambda session: self._get(path, session))
+            return execute(index, text, limit=limit, offset=offset, loader=lambda session: self._get(snapshot, session))
         finally:
             index.close()
 
     def partition(self, histories: Sequence[Session | Thread], prompt: Any, schema: Any, *, revision: str,
-                  tail_min: int = 1) -> Partition:
+                  tail_min: int = 1,
+                  earlier: Mapping[str, Callable[[Reflection], Reflection | None]] | None = None) -> Partition:
         """Split ``histories`` (sessions, or threads of them) by what the reflections kept here cover of them: those
         of ``revision``, made in the session or handed off, that ask the same question: ``prompt`` (the same text,
-        or the same ``name@version``) with ``schema``.
+        or the same ``name@version``) with ``schema``. ``earlier`` takes those of other revisions too: for each, what
+        makes a reflection on it one of ``revision`` (``honed.reflection.carry``), or ``None`` to leave it.
 
         A history is covered when fewer than ``tail_min`` of its events come after the furthest event its
         reflections judged; partly covered when more do; not reflected on when no reflection reaches into it."""
         from .reflections import partition
 
-        return partition(self, histories, prompt, schema, revision=revision, tail_min=tail_min)
+        return partition(self, histories, prompt, schema, revision=revision, tail_min=tail_min, earlier=earlier)
 
     def count(self, text: str) -> int:
         """How many results a query (see ``query``) has, without loading them.
@@ -415,8 +420,8 @@ class Sessions:
         """
         from .query import count
 
-        path = self._capture()
-        index = read_only_index(path)
+        snapshot = self._capture()
+        index = read_only_index(snapshot.path)
         try:
             return count(index, text)
         finally:
@@ -427,11 +432,11 @@ class Sessions:
         selection = search_filters(filters)
 
         def generate() -> Iterator[Any]:
-            path = self._capture()
-            index = read_only_index(path)
+            snapshot = self._capture()
+            index = read_only_index(snapshot.path)
             try:
                 for record in index.iter_candidate_sessions(selection):
-                    yield from self._get(path, record.id).match(pattern)
+                    yield from self._get(snapshot, record.id).match(pattern)
             finally:
                 index.close()
 
@@ -502,7 +507,7 @@ class Sessions:
 
     # --- snapshots ----------------------------------------------------------------------------------------------
 
-    def _capture(self) -> Path:
+    def _capture(self) -> Snapshot:
         """A read-only copy of the index, refreshed when it changed (also by another connection)."""
         revision = (
             self.index.revision,
@@ -521,14 +526,15 @@ class Sessions:
                 destination.close()
             path = self.artifact_dir / f"{uuid4().hex}.sqlite"
             temporary.rename(path)
-            self._snapshot, self._revision = path, revision
+            self._snapshot, self._revision = Snapshot(path), revision
         return self._snapshot
 
     @staticmethod
-    def _get(path: Path, session_id: str) -> Session:
-        index = read_only_index(path)
+    def _get(snapshot: Snapshot, session_id: str) -> Session:
+        index = read_only_index(snapshot.path)
         try:
             metadata = index.get_session(session_id)
         finally:
             index.close()
-        return Session(Record(metadata.model_dump(mode="json")), f"{path.stem}:{session_id}", path)
+        return Session(Record(metadata.model_dump(mode="json")), f"{snapshot.path.stem}:{session_id}",
+                       snapshot.path, _snapshot=snapshot)

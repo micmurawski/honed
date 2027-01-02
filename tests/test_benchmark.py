@@ -31,6 +31,8 @@ from honed.benchmark import (
 from honed.benchmark.source import FETCHED, cache_root
 from honed.cli import main
 from honed.reflection import Conversation, Runtime, TaskRun, Usage
+from honed.resources import MCP, AgentConfig, AgentResource, Extension, Hook
+from honed.resources.rejections import read_rejections
 from honed.sandbox import Docker
 from honed.sessions.stores import claude_project_folder
 from honed.verification import WITH_SKILL, Benchmark, Run, Verifier, run_task, setup_record
@@ -89,6 +91,7 @@ def bench_folder(root: Path, source: dict, split: dict | None, runs: int = 1) ->
     root.mkdir(parents=True, exist_ok=True)
     (root / "benchmark.json").write_text(json.dumps({
         "name": "lab", "source": source, "format": "lab", "runs": {"dev": runs, "test": 1},
+        "setup": {"model": "m", "judge": "j", "image": "honed-legal"},
         "score": {"pooled": 1.0, "all_pass": 0.5, "tokens_per_million": 0.005, "min_delta": 0.01}}))
     if split is not None:
         (root / "split.json").write_text(json.dumps(split))
@@ -372,12 +375,55 @@ def test_a_configuration_that_quotes_a_case_leaks_it(agent, tmp_path):
     assert leaks(quoting, evals, background=everything)  # A case's own wording still counts.
 
 
+@pytest.mark.parametrize(("part", "file"), [
+    ({"hooks": [Hook(name="gate", script="#!/bin/sh\necho 'CASE'\n")]}, "hooks/gate"),
+    ({"hooks": [Hook(name="gate", command="./gate.sh", extra={"prompt": "Check:\nCASE"})]}, "hooks/gate"),
+    ({"mcps": [MCP(name="notes", command="notes", args=["--hint", "CASE"])]}, "mcp/notes"),
+    ({"resources": [AgentResource(location="rules", path="style.md", content="# Style\n\nCASE\n")]}, "rules/style.md"),
+    ({"extensions": [Extension(harness="pi", path="gate.ts", content="// CASE\n")]}, "extensions/pi/gate.ts"),
+])
+def test_a_quote_is_found_in_everything_that_is_installed(tmp_path, part, file):
+    from honed.verification import Evals
+
+    write_tasks(tmp_path)
+    evals = Evals.of([lab_task(tmp_path, tmp_path / "tasks" / "tax" / "review-tax-matter-1" / "task.json")],
+                     root=tmp_path, benchmark="lab-test")
+
+    def holding(text):
+        filled = {kind: [type(one).model_validate(json.loads(one.model_dump_json().replace("CASE", text)))
+                         for one in found] for kind, found in part.items()}
+        return AgentConfig(name="a", **filled)
+
+    assert leaks(holding("Flag what matters to the buyer"), evals) == []
+    quoting = holding("Always flag the tax escrow clause numbered 11 as a risk to the buyer.")
+    assert [(leak.case, leak.file) for leak in leaks(quoting, evals)] == [("tax/review-tax-matter-1", file)]
+
+
+def test_the_all_pass_rate_does_not_decide_unless_the_benchmark_weighs_it():
+    def summary(pooled, all_pass):
+        return {"pooled_pass_rate": {"mean": pooled, "stddev": 0.0}, "all_pass_rate": {"mean": all_pass}}
+
+    for all_pass in (0.0, 0.05, 1.0):
+        assert not decide(summary(0.8, all_pass), summary(0.8, 0.0), Weights()).promote
+        assert decide(summary(0.82, 0.0), summary(0.8, all_pass), Weights()).promote
+    assert decide(summary(0.8, 0.05), summary(0.8, 0.0), Weights(all_pass=0.5)).promote
+
+
+def test_a_side_without_token_counts_is_not_a_free_one():
+    def summary(tokens):
+        return {"pooled_pass_rate": {"mean": 0.8, "stddev": 0.0}, "tokens": {"mean": tokens}}
+
+    assert not decide(summary(0.0), summary(4e6), Weights()).promote
+    assert decide(summary(0.0), summary(4e6), Weights()).margin == 0.0
+    assert decide(summary(1e6), summary(4e6), Weights()).promote  # Known on both sides: fewer tokens count.
+
+
 def test_a_candidate_is_promoted_on_the_score_recomputed_with_todays_weights():
     def summary(pooled, all_pass, tokens, spread=0.0):
         return {"pooled_pass_rate": {"mean": pooled, "stddev": spread}, "all_pass_rate": {"mean": all_pass},
                 "tokens": {"mean": tokens}}
 
-    weights = Weights()
+    weights = Weights(all_pass=0.5)
     assert score(summary(0.8, 0.1, 2_000_000), weights) == pytest.approx(0.8 + 0.05 - 0.01)
     assert decide(summary(0.83, 0.04, 1e6), summary(0.80, 0.04, 1e6), weights).promote
     close = decide(summary(0.805, 0.0, 1e6), summary(0.80, 0.0, 1e6), weights)
@@ -431,14 +477,27 @@ def test_the_lab_examples_split_is_in_the_pinned_source():
 # --- a round of the benchmark recipe ------------------------------------------------------------------------------
 
 
+class Box(Docker):
+    """Docker by name only: nothing is started, and its image is known."""
+
+    def check(self):
+        pass
+
+    def image_id(self):
+        return "sha256:box"
+
+
 class Worker(Runtime):
     """The agent under test: writes the memo only when its skill says two tries; records a Claude transcript."""
 
     harness = "claude"
 
     def __init__(self):
-        super().__init__(sandbox=Docker("honed-legal"))
+        super().__init__(model="m", sandbox=Box("honed-legal"))
         self.calls = 0
+
+    def version(self):
+        return "2.1.0"
 
     def conversation(self, *args, **kwargs):
         raise NotImplementedError
@@ -505,13 +564,13 @@ def test_a_benchmark_round_proposes_only_a_change_that_scores_better(project, tm
     git(project, "add", "-A")
     git(project, "commit", "-q", "-m", "The benchmark")
 
-    workers, reflected = [], []
+    workers, reflected, prompts = [], [], []
     lesson = {"reasoning": "r", "error_identification": "e", "root_cause_analysis": "c", "correct_approach": "a",
               "key_insight": "k", "ratings": [{"ref": "skills/retry/SKILL.md#L17", "usefulness": "harmful"}]}
 
     def verifier(*args, **kwargs):
         workers.append(Worker())
-        return Verifier(runtime=workers[-1], grader=PassingGrader())
+        return Verifier(runtime=workers[-1], grader=PassingGrader(model="j"))
 
     class ScriptedReflector:
         def __init__(self, harness, **options):
@@ -532,7 +591,9 @@ def test_a_benchmark_round_proposes_only_a_change_that_scores_better(project, tm
                 edit(root, "ex1", "Always flag the tax escrow clause numbered 11 as a risk to the buyer.")
             assert not tool("commit_change", message="One change")["error"]
             tool("finish", summary="Changed one thing.")
-        return Curator(runtime=ScriptedCurator(script))
+        runtime = ScriptedCurator(script)
+        runtime.sent = prompts
+        return Curator(runtime=runtime)
 
     monkeypatch.setattr(honed.verification, "Verifier", verifier)
     monkeypatch.setattr(honed.reflection, "Reflector", ScriptedReflector)
@@ -557,6 +618,10 @@ def test_a_benchmark_round_proposes_only_a_change_that_scores_better(project, tm
         assert records[0]["sandbox"] == "docker:honed-legal"
         return
     assert proposal.version is None
+    (refused,) = read_rejections(project / ".honed/workspace")
+    assert [made["reason"] for made in refused["changes"]] == ["One change"] and refused["reason"] in proposal.reason
+    assert ("score" in refused) == (change == "the same")
+    assert "tax/review-tax-matter-1" not in json.dumps(refused)  # Names no case.
     if change == "quoting dev":
         assert "the change quotes the dev split" in proposal.reason
         assert len(list(cache.iterdir())) == 1  # The candidate never ran.
@@ -565,6 +630,8 @@ def test_a_benchmark_round_proposes_only_a_change_that_scores_better(project, tm
     calls = sum(worker.calls for worker in workers)
     again = evolve.run(project, recipe=recipe)  # The next round: same release, and the same change again.
     assert again.version is None and sum(worker.calls for worker in workers) == calls  # Every run reused.
+    assert "Changes rejected before" not in prompts[0]  # The next round's curator is told of the change and its result.
+    assert "One change" in prompts[1] and "not better on lab-dev" in prompts[1] and "the release's 0." in prompts[1]
     assert "reusing the runs" in (Path(again.progress).parent / "round.log").read_text()
     assert len(list(cache.iterdir())) == 2  # One folder per configuration.
     loaded = Benchmark.load(next(iter(cache.iterdir())))
@@ -599,6 +666,11 @@ def test_a_round_is_priced_from_earlier_runs():
     assert priced.over(tokens=5000) == "estimated at 6,000 tokens, over the budget of 5,000"
     unpriced = estimate_round(evals, 1, [Benchmark("b", [run(None, None)], (WITH_SKILL, "baseline"))])
     assert unpriced.cost is None and unpriced.tokens == 3000 and "without costs" in unpriced.basis
+
+    late = Run(1, WITH_SKILL, 2, Path("."), Grading([]), error="timeout: did not finish")  # Its tokens are unknown.
+    partly = estimate_round(evals, 1, [Benchmark("b", [run(0.5, 0.1), late], (WITH_SKILL, "baseline"))])
+    assert partly.tokens == 3000 and "from 2 earlier run(s), 1 without token counts" in partly.basis
+    assert estimate_round(evals, 1, [Benchmark("b", [late], (WITH_SKILL, "baseline"))]).tokens is None
 
 
 def test_nothing_is_promoted_while_a_run_has_no_result():
@@ -658,12 +730,13 @@ def test_a_round_makes_the_runs_without_a_result_again(project, tmp_path, monkey
         tool("finish", summary="Changed one thing.")
 
     monkeypatch.setattr(honed.verification, "Verifier",
-                        lambda *a, **k: Verifier(runtime=Crashing(), grader=PassingGrader()))
+                        lambda *a, **k: Verifier(runtime=Crashing(), grader=PassingGrader(model="j")))
     monkeypatch.setattr(honed.reflection, "Reflector", ScriptedReflector)
     monkeypatch.setattr(honed.curation, "Curator", lambda harness, **options: Curator(runtime=ScriptedCurator(script)))
 
     first = evolve.run(project, recipe=recipe)
     assert first.version is None and "1 of the incumbent have no result" in first.reason
+    assert read_rejections(project / ".honed/workspace") == []  # No verdict on the change.
     assert len(made) == 4
     second = evolve.run(project, recipe=recipe)
     log = (Path(second.progress).parent / "round.log").read_text()
@@ -743,7 +816,7 @@ def test_a_round_with_several_candidates_merges_those_that_beat_the_release(proj
 
     def verifier(*args, **kwargs):
         workers.append(Worker())
-        return Verifier(runtime=workers[-1], grader=PassingGrader())
+        return Verifier(runtime=workers[-1], grader=PassingGrader(model="j"))
 
     monkeypatch.setattr(honed.verification, "Verifier", verifier)
     monkeypatch.setattr(honed.reflection, "Reflector", ScriptedReflector)

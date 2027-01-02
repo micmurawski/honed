@@ -21,6 +21,7 @@ from honed.sandbox import Docker
 from honed.sessions import Sessions
 from honed.verification.task import LimitReached
 
+from .test_benchmark import RECIPE
 from .test_curation import ScriptedCurator
 from .test_experiment_session import Learner
 from .test_experiment_settings import write_lab
@@ -123,6 +124,70 @@ def test_a_session_without_a_reflection_calls_no_curator_and_records_none(tmp_pa
     second = learned.episodes[1]
     assert (second.reflections, second.made, second.reason) == ((), None, "no reflection")
     assert learned.episodes[2].used == "1.0.1" and learned.versions == ["1.0.1", "1.0.2"]
+
+
+CHOOSES = """
+def choose_episodes(episodes, group):
+    return [] if len(episodes) == 1 else episodes
+
+
+def choose_reflections(evolution, reflections):
+    return reflections[:LIMIT]
+"""
+
+
+@pytest.mark.parametrize("limit, made", [(9, ["1.0.1", "1.0.2"]), (0, [])])
+def test_a_script_chooses_the_episodes_and_reflections_a_group_curates_from(tmp_path, example, limit, made):
+    """The first group is told to wait; the second curates from its own episode and the one that waited."""
+    log, source, folder, recipe = [], example(3), tmp_path / "trial", tmp_path / "choose.py"
+    recipe.write_text(CHOOSES.replace("LIMIT", str(limit)))
+    curator = adding(log)
+    learned = start(folder, source, Worker(log), curator, recipe=recipe)
+    assert learned.versions == made and log.count("curator") == len(made)
+    steps = [json.loads(line) for line in (folder / "steps.jsonl").read_text().splitlines()]
+    evolutions = [step for step in steps if step["step"] == "evolution"]
+    assert [step["chosen"] for step in evolutions] == [[], [1, 2], [1, 2, 3]]
+    assert evolutions[0]["reason"] == "no reflection" and (limit or "chose no reflection" in evolutions[1]["reason"])
+    if made:  # Two reflections, both on 1.0.0; then one, as the first two judged an older version.
+        assert ["curating from 2" in text for text in _round_logs(folder)] == [False, True, False]
+
+
+def _round_logs(folder):
+    return [path.read_text() for path in sorted((folder / "project/.honed/cache/rounds").glob("*/round.log"))]
+
+
+@pytest.mark.parametrize("text", [
+    None, 'BASE = "benchmark"\n\n\ndef choose_reflections(evolution, reflections):\n    return reflections[:1]\n'])
+def test_one_recipe_serves_a_round_and_an_experiment(tmp_path, example, text):
+    log, said, recipe = [], [], tmp_path / "evolve.py"
+    recipe.write_text(text or RECIPE.read_text())
+    learned = start(tmp_path / "trial", example(1), Worker(log), adding(log), recipe=recipe, echo=said.append)
+    assert learned.versions == ["1.0.1"]
+    assert (text is None) == any("loop, propose are not used" in line for line in said)  # Named: choose_runs too.
+
+
+def test_an_experiment_keeps_its_script_and_refuses_another(tmp_path, example):
+    source, folder, recipe = example(1), tmp_path / "trial", tmp_path / "choose.py"
+    recipe.write_text("def chose_episodes(episodes, group):\n    return group\n")
+    with pytest.raises(ExperimentError, match="defines neither choose_episodes nor choose_reflections"):
+        start(folder, source, Worker([]), adding([]), recipe=recipe)
+    recipe.write_text("def choose_reflections(reflections):\n    return reflections\n")
+    with pytest.raises(ExperimentError, match=r"called as choose_reflections\(evolution, reflections\)"):
+        start(folder, source, Worker([]), adding([]), recipe=recipe)
+    recipe.write_text('BASE = "other.py"\n')
+    with pytest.raises(ExperimentError, match="another script as its BASE"):
+        start(folder, source, Worker([]), adding([]), recipe=recipe)
+    assert not folder.exists()
+    recipe.write_text(CHOOSES.replace("LIMIT", "9"))
+    start(folder, source, Worker([]), adding([]), recipe=recipe)
+    recipe.write_text(CHOOSES.replace("LIMIT", "1"))
+    with pytest.raises(ExperimentError, match="recipe is"):
+        start(folder, source, Worker([]), adding([]), recipe=recipe)
+    start(folder, source, Worker([]), adding([]))  # Left out: the stored one.
+    (folder / "recipe.py").write_text("changed = True\n")
+    with (open_experiment(folder, example=source, runtime=Worker([])) as experiment,
+          pytest.raises(ExperimentError, match="not the script")):
+        experiment.recipe()
 
 
 def test_learning_never_sees_the_criteria_and_needs_no_judges_keys(tmp_path, example, monkeypatch):
@@ -352,27 +417,24 @@ def test_an_open_proposal_is_finished_by_hand_first(left_open, monkeypatch, stop
         if stopped == "before its branch":
             workspace_git(folder, "branch", "-D", "release/1.0.1")
     ways = refused_by_hand(*left_open)
-    assert list(ways) == ["to release it", "to drop it"]
+    assert ways == {"to release it": ["honed evolve apply"], "to drop it": ["honed evolve discard"]}
     carry_out(folder, ways[way], monkeypatch)
     finishes(go_on(), made, log, 2)
 
 
-def test_a_release_left_by_a_discarded_proposal_is_removed_by_hand_first(left_open, monkeypatch):
+def test_a_discarded_proposal_leaves_nothing_of_its_half_made_release(left_open, monkeypatch):
     folder, go_on, log = left_open
     stop_in_release(folder, monkeypatch)
     honed.evolve.discard(folder / "project")
-    ways = refused_by_hand(*left_open)
-    assert list(ways) == ["to remove it"]
-    carry_out(folder, ways["to remove it"], monkeypatch)
     finishes(go_on(), DROPPED, log, 2)
 
 
-def test_a_release_stopped_just_before_main_moved_is_removed_by_hand_and_made_again(left_open, monkeypatch):
+def test_a_release_stopped_just_before_main_moved_is_an_open_proposal_again(left_open, monkeypatch):
     folder, go_on, log = left_open
     stop_in_release(folder, monkeypatch)
-    workspace_git(folder, "checkout", "-q", "main")
-    carry_out(folder, refused_by_hand(*left_open)["to remove it"], monkeypatch)
-    finishes(go_on(), RELEASED, log, 3)  # The proposal was never dropped, so its group is curated again.
+    workspace_git(folder, "checkout", "-q", "main")  # As a release of an earlier honed left it.
+    carry_out(folder, refused_by_hand(*left_open)["to release it"], monkeypatch)
+    finishes(go_on(), RELEASED, log, 2)
 
 
 def test_a_release_that_was_not_installed_is_installed(left_open, monkeypatch):

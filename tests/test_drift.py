@@ -1,6 +1,7 @@
 """Drift: hand edits to an installation are committed to the workspace before anything overwrites them."""
 
 from honed.resources import Hook, AgentConfig
+from honed.resources.harness import get_harness
 
 
 def installed(agent, tmp_path, *harnesses):
@@ -22,13 +23,13 @@ def test_a_hand_edit_is_committed_as_the_users_change_and_kept_by_the_next_insta
     assert entry.target.section == "Retry > Limits" and entry.extra["author"] == "user" and not drift.conflicts
     assert {t.section: i for t, i in drift.agent.journal.ids().items()}["Retry > Limits"] == limits  # One history.
     drift.agent.install("codex", project)
-    assert "max 4" in (project / ".codex/skills/retry/SKILL.md").read_text()
+    assert "max 4" in (project / ".agents/skills/retry/SKILL.md").read_text()
 
 
 def test_copies_edited_differently_conflict_and_a_removal_needs_every_copy(agent, tmp_path):
     workspace, project = installed(agent, tmp_path, "claude", "codex")
     for harness, limit in (("claude", "max 4"), ("codex", "max 5")):
-        skill = project / f".{harness}/skills/retry/SKILL.md"
+        skill = project / get_harness(harness).location("skills") / "retry/SKILL.md"
         skill.write_text(skill.read_text().replace("max 3", limit))
     (project / ".claude/rules/style.md").unlink()  # Still in Codex's copy…
     drift = workspace.sync_installation(project, ["claude", "codex"])

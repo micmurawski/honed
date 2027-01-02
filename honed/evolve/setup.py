@@ -13,8 +13,9 @@ import json
 import re
 import shutil
 import subprocess
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from importlib import metadata, resources
 from pathlib import Path
 from typing import cast
@@ -34,7 +35,8 @@ REFLECT_HARNESSES: tuple[Harness, ...] = ("claude", "codex", "pi", "opencode", "
 HARNESSES: tuple[Harness, ...] = ("claude", "codex", "pi", "opencode")
 RUNTIMES: tuple[Harness, ...] = ("claude", "codex", "pi", "opencode")  # Harnesses that reflect, curate and merge.
 WORKSPACE = Path(".honed/workspace")
-CACHE = Path(".honed/cache")  # Rounds and the session index: local, never committed.
+CACHE = Path(".honed/cache")  # Rounds and replaced files: local, never committed.
+INDEX = Path(".honed/learning.sqlite")  # Codex's sandbox-writable session index.
 FIRST_VERSION = "1.0.0"
 
 
@@ -63,10 +65,9 @@ def evolve_skill(harness: Harness, runtime: Harness) -> Skill:
 
 
 def reflect_skill(harness: Harness) -> Skill:
-    """The reflect skill for ``harness``: ``SKILL.md`` only. Its question is the recipe's ``prompts/reflect.md``, which
-    ``honed reflect begin`` prints, so in-session and handed-off reflections ask the same thing."""
+    """The portable reflect skill: ``SKILL.md`` only, with the current harness named when its commands run."""
     folder = resources.files("honed.evolve") / "skills" / REFLECT
-    text = (folder / "SKILL.md").read_text(encoding="utf-8").replace("HARNESS", harness)
+    text = (folder / "SKILL.md").read_text(encoding="utf-8")
     frontmatter, body, _ = split_frontmatter(text)
     frontmatter = dict(frontmatter or {})
     return Skill(name=REFLECT, description=frontmatter.pop("description"), instructions=body,
@@ -154,16 +155,24 @@ class Setup:
     agent: AgentConfig  # The project's AgentConfig, on its workspace.
     harness: Harness
     runtime: Harness
+    kept: tuple[str, ...] = ()  # The skills' files someone edited, left as they are.
+    replaced: tuple[str, ...] = ()  # Those that were, or may have been, edited and are honed's again…
+    saved: str | None = None  # …and the folder that has them as they were.
 
 
 def install_evolve_skill(project: str | Path, harness: Harness, *, runtime: Harness | None = None,
-                         ignore: Sequence[str] = (), remote: str | None = None, reflect: bool = True) -> Setup:
+                         ignore: Sequence[str] = (), remote: str | None = None, reflect: bool = True,
+                         replace_edited: bool = False) -> Setup:
     """Set ``project`` up for ``/evolve`` in ``harness``: adopt its configuration for that harness into a workspace
     repository at ``.honed/workspace``, added to the project as a git submodule (once), and install the evolve skill
-    into the harness's skills folder. ``runtime`` reflects and curates (default: the harness itself). With ``remote``,
-    the workspace's ``origin`` is set to it and ``main`` is pushed there; the submodule records that URL, so a
-    teammate's clone fetches the workspace from it. Run again, it reinstalls the evolve skill, e.g. with another
-    runtime; a project evolves one harness.
+    into the harness's skills folder. ``runtime`` reflects and curates (default: the installed recipe's, else the
+    harness itself). With ``remote``, the workspace's ``origin`` is set to it and ``main`` is pushed there; the
+    submodule records that URL, so a teammate's clone fetches the workspace from it. Run again, it reinstalls the evolve
+    skill, e.g. with another runtime; a project evolves one harness.
+
+    A file of the skills that was edited since it was installed (the recipe, a prompt) is kept, with a new ``runtime``
+    set in it. ``replace_edited`` puts honed's own back and saves the edited one in ``.honed/cache/replaced``. So is
+    one installed before the install record had hashes, when it differs: nobody can tell whether it was edited.
 
     With ``reflect`` the reflect skill is installed beside it (``/reflect``: the session's own agent reflects, in the
     session). Reinstalling upgrades a project set up before the reflect skill: its configuration then ignores
@@ -172,11 +181,14 @@ def install_evolve_skill(project: str | Path, harness: Harness, *, runtime: Harn
 
     if harness not in HARNESSES:
         raise ValueError(f"cannot evolve {harness!r}; harnesses: {', '.join(HARNESSES)}")
-    runtime = runtime or harness
-    if runtime not in RUNTIMES:
-        raise ValueError(f"{runtime} cannot reflect or curate; pass a runtime ({', '.join(RUNTIMES)})")
     root = project_root(project)
     ours = harness in installed_agents(root).get(EVOLVE_AGENT, {})
+    recipe, asked = recipe_folder(root, harness) / "evolve.py", runtime
+    if runtime is None:
+        set_before = recipe_runtime(recipe) if ours else None
+        runtime = cast("Harness", set_before) if set_before in RUNTIMES else harness
+    if runtime not in RUNTIMES:
+        raise ValueError(f"{runtime} cannot reflect or curate; pass a runtime ({', '.join(RUNTIMES)})")
     skill = recipe_folder(root, harness) / "SKILL.md"
     if skill.is_file() and not ours:
         raise ValueError(f"{skill.relative_to(root)} is a skill of the project's own named {SKILL!r}; rename it "
@@ -213,12 +225,71 @@ def install_evolve_skill(project: str | Path, harness: Harness, *, runtime: Harn
         uninstall(harness, root, name=REFLECT_AGENT)
     skills = {SKILL: evolve_skill(harness, runtime), **({REFLECT: reflect_skill(harness)} if reflect else {})}
     tool = AgentConfig(name=EVOLVE_AGENT, version=honed_version(), skills=skills)
+    edited, unknown = _edited_files(root, tool, harness)
+    kept = [] if replace_edited else edited
+    replaced = sorted([*unknown, *(edited if replace_edited else [])])
+    _ignore_in_git(root, f"/{CACHE.as_posix()}/")  # Rounds and replaced files stay local.
+    _ignore_in_git(root, f"/{INDEX.as_posix()}")
+    saved = _save_replaced(root, replaced) if replaced else None
     try:
-        install(tool, harness, root)
+        install(tool, harness, root, _keep=kept)
     except InstallConflict as error:
         raise ValueError(str(error)) from None
-    _ignore_in_git(root, f"/{CACHE.as_posix()}/")  # Rounds and the session index stay local.
-    return Setup(agent, harness, runtime)
+    if recipe.relative_to(root).as_posix() in kept and asked is not None and recipe_runtime(recipe) != asked:
+        text, changed = _RUNTIME.subn(f'RUNTIME = "{asked}"', recipe.read_text(encoding="utf-8"), count=1)
+        if not changed:
+            raise ValueError(f"{recipe.relative_to(root)} was edited and has no line RUNTIME = \"…\" to set to "
+                             f"{asked}: change it there, or pass --replace-edited")
+        recipe.write_text(text, encoding="utf-8")
+    return Setup(agent, harness, runtime, tuple(kept), tuple(replaced), saved)
+
+
+_RUNTIME = re.compile(r'^RUNTIME = "([^"]*)"', re.MULTILINE)
+
+
+def recipe_runtime(recipe: Path) -> str | None:
+    """The harness the recipe at ``recipe`` says reflects and curates (its ``RUNTIME`` line)."""
+    found = _RUNTIME.search(recipe.read_text(encoding="utf-8")) if recipe.is_file() else None
+    return found[1] if found else None
+
+
+def _edited_files(root: Path, tool: AgentConfig, harness: Harness) -> tuple[list[str], list[str]]:
+    """Of the installed files that installing ``tool`` would change: those edited since they were installed, and those
+    that may have been, as their record has no hash (made before honed kept them)."""
+    from honed.resources.harness import RECORD, _planned_files, _stamped, get_harness, text_hash
+    from honed.resources.markers import label, unstamp_file
+
+    path = root / RECORD
+    record = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    entry = record.get("agents", {}).get(tool.name, {}).get("harnesses", {}).get(harness, {})
+    layout, hashes = get_harness(harness), entry.get("hashes", {})
+    planned, stamp = _planned_files(tool, layout), label(tool.name, tool.version) or ""
+    edited, unknown = [], []
+    for relative in entry.get("files", []):
+        if relative not in planned or not (root / relative).is_file():
+            continue
+        text = (root / relative).read_text(encoding="utf-8")
+        if planned[relative] == unstamp_file(relative, text, tool.name) or text == _stamped(
+                relative, planned[relative], stamp, tool.version or "", layout):
+            continue  # honed's own text already.
+        if (known := hashes.get(relative)) is None:
+            unknown.append(relative)
+        elif text_hash(text) != known:
+            edited.append(relative)
+    return edited, unknown
+
+
+def _save_replaced(root: Path, files: Sequence[str]) -> str:
+    """Copy ``files`` into a new folder of the project's cache; its path, relative to the project."""
+    stamp = datetime.now(UTC).astimezone().strftime("%Y%m%d-%H%M%S")
+    folder, number = root / CACHE / "replaced" / stamp, 1
+    while folder.exists():
+        number += 1
+        folder = folder.with_name(f"{stamp}-{number}")
+    for relative in files:
+        (folder / relative).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(root / relative, folder / relative)
+    return folder.relative_to(root).as_posix()
 
 
 def install_reflect_skill(project: str | Path, harnesses: Sequence[Harness]) -> list[Harness]:
@@ -238,7 +309,10 @@ def install_reflect_skill(project: str | Path, harnesses: Sequence[Harness]) -> 
         if harness in installed.get(EVOLVE_AGENT, {}) and (recipe_folder(root, harness).parent / REFLECT).is_dir():
             continue  # Installed with self-evolve.
         mine = recipe_folder(root, harness).parent / REFLECT / "SKILL.md"
-        if mine.is_file() and mine.relative_to(root).as_posix() not in _installed_files(root, REFLECT_AGENT, harness):
+        relative = mine.relative_to(root).as_posix()
+        shared_owner = any(relative in _installed_files(root, REFLECT_AGENT, other)
+                           for other in REFLECT_HARNESSES if other != harness)
+        if mine.is_file() and relative not in _installed_files(root, REFLECT_AGENT, harness) and not shared_owner:
             raise ValueError(f"{mine.relative_to(root)} is a skill of the project's own named {REFLECT!r}; rename it "
                              "to install the reflect skill")
         tool = AgentConfig(name=REFLECT_AGENT, version=honed_version(), skills={REFLECT: reflect_skill(harness)})
@@ -382,10 +456,11 @@ def setup_paths(root: Path) -> list[str]:
     return existing
 
 
-def commit_setup(root: Path, harness: Harness) -> tuple[str | None, list[str]]:
-    """Commit what setup wrote, and nothing else the index holds: the new commit's short hash (None when there was
-    nothing to commit), and the paths left out because .gitignore ignores them. Needs a git identity."""
-    paths = setup_paths(root)
+def commit_setup(root: Path, harness: Harness, *, leave: Collection[str] = ()) -> tuple[str | None, list[str]]:
+    """Commit what setup wrote (not the files in ``leave``), and nothing else the index holds: the new commit's short
+    hash (None when there was nothing to commit), and the paths left out because .gitignore ignores them. Needs a git
+    identity."""
+    paths = [path for path in setup_paths(root) if path not in leave]
     present = [path for path in paths if (root / path).exists()]
     try:
         ignored = _git(root, "check-ignore", "--", *present).decode().split() if present else []
@@ -421,20 +496,22 @@ class ProjectSetup:
 
 def setup_project(project: str | Path = ".", *, harness: Harness | None = None, ignore: Sequence[str] = (),
                   remote: str | None = None, github: str | None = None, reflect: bool = True,
-                  init_git: bool = True, commit: bool = True) -> ProjectSetup:
+                  init_git: bool = True, commit: bool = True, replace_edited: bool = False) -> ProjectSetup:
     """Everything ``/evolve`` needs, in one call: a git repository (``git init`` with ``init_git``), the harness
     (detected unless given), the evolve and reflect skills (``install_evolve_skill``), and with ``commit`` one commit
     of what was installed. The workspace gets ``remote``, or the GitHub repository ``github`` (``OWNER/NAME``, created
-    if missing); without either it stays on this machine. The harness reflects and curates its own sessions (its
-    runtime is itself). A project set up by thearc is moved to honed's layout first. Run again, it reinstalls the
-    skills and commits what changed."""
+    if missing); without either it stays on this machine. The harness reflects and curates its own sessions,
+    unless the installed recipe names another runtime. A project set up by thearc is moved to honed's layout first. Run
+    again, it reinstalls the skills and commits what changed; files of theirs that were edited are kept, and left for
+    the user to commit (``replace_edited``: see ``install_evolve_skill``)."""
     root, created = ensure_repository(project, init=init_git)
     migrated = migrate_thearc(root)
     harness = harness or (project_harness(root) if (root / WORKSPACE / ".git").exists() else detect_harness(root))
     if github is not None and remote is None:
         remote = create_github_remote(root, github)
-    done = install_evolve_skill(root, harness, ignore=ignore, remote=remote, reflect=reflect)
-    made, ignored = commit_setup(root, harness) if commit else (None, [])
+    done = install_evolve_skill(root, harness, ignore=ignore, remote=remote, reflect=reflect,
+                                replace_edited=replace_edited)
+    made, ignored = commit_setup(root, harness, leave=done.kept) if commit else (None, [])
     return ProjectSetup(done, root, created, made, harness_command(harness), migrated, tuple(ignored),
                         remote_of(root))
 

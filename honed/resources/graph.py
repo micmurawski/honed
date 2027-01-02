@@ -247,7 +247,7 @@ def _label(group: str) -> str:
     if not match:
         return group
     year, month, day, hour, minute, second = (int(part) for part in match.groups())
-    when = datetime(year, month, day, hour, minute, second)  # noqa: DTZ001 -- a local run stamp, shown as written
+    when = datetime(year, month, day, hour, minute, second)  # A local run stamp, shown as written.
     return when.strftime("%-d %b %H:%M")
 
 

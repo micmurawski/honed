@@ -5,6 +5,7 @@ from click.testing import CliRunner
 
 from honed.cli import main
 
+from .test_find_uses import READ, project, record, workspace  # noqa: F401 -- the fixtures
 from .test_sessions import claude_session, write_jsonl
 
 
@@ -96,3 +97,53 @@ def test_errors_are_reported_without_tracebacks(cli, claude_dir):
         result = cli(*args, ok=False)
         assert result.exit_code != 0 and message in result.output, (args, result.output)
         assert "Traceback" not in result.output
+
+
+def files_of(folder):
+    """Every file under ``folder``, git's own included, with its content."""
+    return {path: path.read_bytes() for path in folder.rglob("*") if path.is_file()}
+
+
+def test_uses_shows_each_session_and_each_target_and_writes_nothing(cli, tmp_path, project, workspace):  # noqa: F811
+    record(tmp_path, project, "2026-02-10", READ, native="between")
+    record(tmp_path, project, "2026-03-10", READ, native="after")
+    record(tmp_path, project, "2026-03-11", native="idle")
+    cli("sync", str(tmp_path / "store"), "--harness", "claude")
+    before = files_of(workspace)
+
+    sessions, targets = cli("uses", str(workspace)).output.split("\nSessions per target\n")
+    between, after, idle = (block.splitlines() for block in sessions.strip().split("\n\n"))
+    assert "2026-02-10T10:00:00  1.0.1@rev_" in between[0]
+    # 1.0.2 renamed Usage to Asking and removed Examples.
+    assert between[1:] == ["  skill:graphify  read", "  skill:graphify#Asking  read",
+                           "  skill:graphify#Examples (removed)  read"]
+    assert "2026-03-10T10:00:00  1.0.2@rev_" in after[0]
+    assert after[1:] == ["  skill:graphify  read", "  skill:graphify#Asking  read"]
+    assert "2026-03-11T10:00:00" in idle[0] and idle[1:] == ["  no uses"]
+    assert [line.split(maxsplit=1) for line in targets.splitlines()] == [
+        ["2", "skill:graphify"], ["2", "skill:graphify#Asking"], ["1", "skill:graphify#Examples (removed)"]]
+    assert files_of(workspace) == before
+
+
+def test_uses_needs_a_project_for_a_workspace_that_belongs_to_none(cli, tmp_path, project, workspace):  # noqa: F811
+    record(tmp_path, project, "2026-03-10", READ)
+    cli("sync", str(tmp_path / "store"), "--harness", "claude")
+    alone = workspace.rename(tmp_path / "alone")
+    failed = cli("uses", str(alone), ok=False)
+    assert failed.exit_code == 1 and "belongs to no project: name one with --project" in failed.output
+    assert "skill:graphify#Asking  read" in cli("uses", str(alone), "--project", str(project)).output
+
+
+def test_uses_without_sessions_to_show_says_why(cli, tmp_path, project, workspace):  # noqa: F811
+    record(tmp_path, project.parent / "other", "2026-03-10", READ, native="other")
+    cli("sync", str(tmp_path / "store"), "--harness", "claude")
+    assert "run `honed sessions sync`" in cli("uses", str(workspace)).output
+    record(tmp_path, project, "2025-12-31", READ, native="older")
+    cli("sync")
+    skipped = cli("uses", str(workspace)).output
+    assert "honed sessions sync" not in skipped and "older than the workspace" in skipped
+
+
+def test_uses_of_a_folder_that_is_no_workspace_is_an_error(cli, project):  # noqa: F811
+    failed = cli("uses", str(project), "--project", str(project), ok=False)
+    assert failed.exit_code == 1 and failed.output.startswith("Error: ")

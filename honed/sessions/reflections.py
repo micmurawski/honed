@@ -23,7 +23,7 @@ import json
 import sqlite3
 import subprocess
 from collections import defaultdict
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -444,7 +444,8 @@ class Partition:
 
 
 def partition(sessions: Sessions, histories: Sequence[Session | Thread], prompt: str | Prompt, schema: Any, *,
-              revision: str, tail_min: int = 1) -> Partition:
+              revision: str, tail_min: int = 1,
+              earlier: Mapping[str, Callable[[Reflection], Reflection | None]] | None = None) -> Partition:
     """See ``Sessions.partition``."""
     from honed.reflection import Prompt, Reflection
     from honed.reflection.prompts import schema_hash
@@ -456,22 +457,32 @@ def partition(sessions: Sessions, histories: Sequence[Session | Thread], prompt:
     same = [f"asked:{quoted(fingerprint(prompt, schema))}"]
     if isinstance(prompt, Prompt) and prompt.name and prompt.version:
         same.append(f"(prompt:{quoted(f'{prompt.name}@{prompt.version}')} schema:{quoted(schema_hash(schema))})")
-    question = f"revision:{quoted(revision)} {any_of('mode', ('in-session', 'handoff'))} ({' OR '.join(same)})"
+    earlier = {known: carry for known, carry in (earlier or {}).items() if known != revision}
+    question = (f"{any_of('revision', (revision, *earlier))} {any_of('mode', ('in-session', 'handoff'))} "
+                f"({' OR '.join(same)})")
     parts: dict[str, list[Part]] = {"covered": [], "partial": [], "unreflected": []}
     for history in histories:
         found = sessions.query(f"select:reflection session:{quoted(history.session_id)} {question}")
         rows = sorted((match.reflection for match in found if match.reflection is not None),
                       key=lambda row: (row["at"], row["id"]))
         domain = [event["id"] for event in records(history.selected_events)]
-        reached = [row for row in rows if row["to_event"] in set(domain)]
-        end = furthest(domain, (row["to_event"] for row in reached))
+        kept, ends = [], []
+        for row in rows:
+            if row["to_event"] not in domain:
+                continue
+            made: Reflection | None = Reflection.from_dict(_joined(row["data"], history.session), schema)
+            if made is not None and made.revision != revision:
+                made = earlier[made.revision](made) if made.revision in earlier else None
+            if made is not None:
+                kept.append(made)
+                ends.append(row["to_event"])
+        end = furthest(domain, ends)
         if end is None:
             parts["unreflected"].append(Part(history))
             continue
-        kept = tuple(Reflection.from_dict(_joined(row["data"], history.session), schema) for row in reached)
         tail = len(domain) - end - 1
         parts["partial" if tail >= tail_min else "covered"].append(
-            Part(history, kept, tail, domain[end + 1] if tail else None))
+            Part(history, tuple(kept), tail, domain[end + 1] if tail else None))
     return Partition(*(tuple(parts[name]) for name in ("covered", "partial", "unreflected")))
 
 

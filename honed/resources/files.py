@@ -222,6 +222,35 @@ class AgentFiles:
             raise ValueError(f"{reference} does not cover any resource")
         return targets
 
+    def follow(self, reference: str | FileReference, later: AgentFiles) -> FileReference | None:
+        """The same lines in ``later``, another revision's files; ``None`` when a section they are in is changed there
+        or gone. Blank lines do not count."""
+        if isinstance(reference, str):
+            reference = FileReference.parse(reference)
+        lines = self.files.get(reference.path, "").splitlines()
+        cited = [(self._owners[reference.path][number - 1], number)
+                 for number in range(reference.start, min(reference.end, len(lines)) + 1) if lines[number - 1].strip()]
+        targets = {owner for owner, _ in cited if owner is not None}
+        if not targets or reference.end > len(lines):
+            return None
+        if any(target not in later._by_target or self.content_hash(target) != later.content_hash(target)
+               for target in targets):
+            return None
+        moved = [dict(zip(self._written(target), later._written(target), strict=False)).get(number)
+                 for target, number in cited if target is not None]
+        found = [number for number in moved if number is not None]
+        if not found:
+            return None
+        there = FileReference(later.span(next(iter(targets))).path, min(found), max(found))
+        # Sections that were moved apart have others between them now, which were not cited.
+        return there if set(later.resolve(there)) == targets else None
+
+    def _written(self, target: ResourceTarget) -> list[int]:
+        """The numbers of the lines ``target`` owns that are not blank."""
+        path = self.span(target).path
+        return [number for number, (line, owner) in enumerate(
+            zip(self._lines(path), self._owners[path], strict=True), start=1) if owner == target and line.strip()]
+
     def owned_text(self, target: ResourceTarget) -> str:
         """The lines a target owns, without a section's own heading (its title is its address)."""
         span = self.span(target)

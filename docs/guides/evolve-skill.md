@@ -17,7 +17,12 @@ honed setup                    # or: honed setup PATH --harness claude
 It runs `git init` when the folder is not in a git repository yet (`--no-git-init` to refuse instead), detects the
 harness from the project's files (`.claude/`, `CLAUDE.md`, `.codex/`, `.pi/`, `.opencode/`) or else the only agent on
 PATH (`--harness` when it can't tell), installs the skills as below, and commits only what it installed
-(`--no-commit` to leave that to you). Run again, it reinstalls the skills.
+(`--no-commit` to leave that to you). Run it again after upgrading honed: it updates the skills.
+
+**Files you edited are kept.** Setup leaves the recipe or a prompt alone once you have changed it, says so, and leaves the
+edit for you to commit. A kept file does not get honed's changes: `--replace-edited` puts honed's own back and saves
+yours in `.honed/cache/replaced/`, to copy your changes over from. An install made before honed recorded what it wrote
+cannot tell edits apart: its changed files are updated once, with the old ones saved there too.
 
 `honed skills install self-evolve --project . --harness claude` is the same install without the git steps: the
 project must already be a git repository, and you commit. Either way, this:
@@ -34,7 +39,8 @@ project must already be a git repository, and you commit. Either way, this:
    `"ignore": ["skill:evolve"]`), so nothing evolves it.
 
 A project evolves one harness: installing for another harness is refused. `--runtime` picks the harness that runs
-reflections and curation (default: `--harness`). Run the install again to reinstall the evolve skill.
+reflections and curation (default: the installed recipe's, else `--harness`). Run the install again to update the
+skills or change the runtime, which is set in an edited recipe too.
 
 The workspace is where new versions are made; `.claude/` (or the harness's own folders) holds the installed copy the
 harness reads. Commit the installed files, `.gitignore`, `.honed/installed.json` and, with a remote, `.gitmodules`
@@ -52,10 +58,15 @@ remote (`--no-push` to hold it back).
 | `/evolve diff` | `honed evolve diff` | The proposal against the installed version, with who changed what. |
 | `/evolve amend` | `honed evolve amend -m WHY` | Commit the edits made in `.honed/workspace` to the proposal. |
 | `/evolve apply` | `honed evolve apply [--push]` | Release the proposal and install it; `--push` pushes the workspace. |
-| `/evolve discard` | `honed evolve discard` | Drop the proposal. |
+| `/evolve discard` | `honed evolve discard [-m WHY]` | Drop the proposal, and tell later curators it was refused and why. |
 | `/evolve ignore …` | `honed evolve ignore PATTERN… [--remove]` | Leave targets out of evolution. |
 | `/evolve status` | `honed evolve status` | Version, open proposal, harness, runtime, what is evolved and ignored. |
-| | `honed evolve rollback VERSION` | Install an earlier release again, as a new version. |
+| | `honed evolve rollback VERSION` | Install an earlier release again (the first version too), as a new version. |
+
+**`apply` can be run again.** When it was stopped, or its push failed, the same command does what was left. Until then a
+round, `ignore` and `rollback` refuse to start, and `status` shows the version under `unfinished`. `discard` still drops
+a proposal whose release was only half made. `honed evolve apply --push` without a proposal pushes the releases you held
+back with `--no-push`, or that a loop made.
 
 Before the recipe runs, honed checks the installed files for **drift**: edits made by hand (or by another tool)
 since the last install are committed to the workspace as your change, so a round never overwrites them.
@@ -67,9 +78,18 @@ shows what each reflector said.
 
 A session is paid for once. Once a proposal is applied, later rounds only read sessions run since. A round whose
 proposal you discard, or that changes nothing, still keeps its reflections on its candidate branch, and the next round
-reuses them instead of reflecting again. It does this when the session is unchanged (the same events), the
-configuration is the same revision, and the reflection prompt and schema are the same. Edit `prompts/reflect.md` and
-the sessions are reflected on afresh.
+reuses them instead of reflecting again. It does this when the session is unchanged (the same events), the installed
+version is the same, and the reflection prompt and schema are the same. To reflect on them afresh, edit
+`prompts/reflect.md` and raise its `version`.
+
+A hand edit does not waste the reflections made before it, `/reflect`'s included. The round leaves out only what they
+said of the sections you changed; a session is reflected on again when nothing its reflection rated is left. The round's
+log, the curator's prompt and the report say which reflections were made before an edit.
+
+What you refuse is remembered. `honed evolve discard -m "we need the third try on CI"` records the proposal's changes
+and your reason in the workspace's `rejections.jsonl`, and the next rounds' curators are shown the newest 20 refusals,
+marked as rejected. Without `-m` they are told that no reason was given. A recipe records its own refusals with
+`evolution.reject(candidate, reason, score=…)`; the [benchmark recipe](benchmarks.md) does.
 
 ## Reflecting during a session
 
@@ -186,6 +206,100 @@ doesn't find in the shared state, and no default for it, fails with its name.
 Each node writes to `evolution.log`. `evolution.track(flow, shared, logs={"name": path})` adds more log files as tabs.
 A recipe may curate several candidates in parallel (`evolution.candidate("a")`, `evolution.candidate("b")`) and
 merge them with `Merger`.
+
+### Choose what it learns from
+
+Two functions in the recipe decide it, and as shipped they return everything they are given:
+
+- `choose_sessions(evolution, sessions)`: which of the sessions found take part in the round. One left out is not
+  reflected on, and the reflections made on it already are not used.
+- `choose_reflections(evolution, reflections)`: which reflections the curator works from. The ratings of one left out
+  still count in the outline the curator sees; leave its session out to avoid that.
+
+```python
+def choose_sessions(evolution, sessions):
+    return [session for session in sessions if "deploy" in (session.metadata.title or "").lower()]
+```
+
+A recipe can also define `loop(rounds)`, which `honed evolve loop --recipe FILE` runs: see
+[Benchmarks](benchmarks.md#make-it-yours). Nothing measures the changes of this recipe, so none is confirmed: without a
+`loop` that calls `rounds.release(unconfirmed=True)`, the first proposal is left open for you.
+
+### The scales it rates on
+
+The round's report shows each of the recipe's scales with its labels and their meanings, whatever the scale is called.
+Name them in `SCALES`:
+
+```python
+SCALES = [IMPORTANCE, FAILURE_MODES]
+```
+
+Without `SCALES`, they are the scales defined or imported at the recipe's module level, then the others in its
+`SCHEMA`. A module-level scale replaces the schema's scale of the same name. When two different module-level scales
+have one name and either [decays](../concepts.md#decay), the round stops before it starts and asks you to set `SCALES`.
+
+`SCALES` does not change what the curator is given: pass it the same scales, `curate(..., scales=SCALES)`.
+
+From Python, `honed.evolve.run(project, recipe=..., scales=[...])` uses the scales you give instead of the recipe's.
+A recipe given as a function has only those.
+
+### Let ratings decay
+
+A harmful rating counts until its section is edited, however many later sessions use the section without trouble. A
+scale can declare that a rating loses weight with those uses instead: it [decays](../concepts.md#decay). Nothing decays
+until you turn it on. To do so, add this to `evolve.py`, below its imports:
+
+```python
+from honed.resources import CategoricalScale, Decay
+
+USEFULNESS = CategoricalScale(  # The packaged scale, with a rule for harmful ratings.
+    "usefulness", USEFULNESS.meanings, values=USEFULNESS.values, description=USEFULNESS.description,
+    decay={"harmful": Decay(after=3)},
+)
+```
+
+The recipe already gives `USEFULNESS` to its curator. A harmful rating is now dropped once three later sessions have
+used its section. The curator then sees it neither in its prompt nor in the files it edits, and `RATINGS.md` leaves it
+out. The journal keeps every rating, so removing the rule brings the dropped ones back.
+
+A rule takes one of three forms:
+
+| Rule | A rating's weight |
+| --- | --- |
+| `Decay(after=3)` | 1 until the third use, then 0: the rating is dropped |
+| `Decay(half_life=10)` | halved every 10 uses, never quite 0 |
+| `Decay(lambda uses: max(0, 1 - uses / 5))` | what your function returns for the number of uses: a finite number, 0 or more |
+
+A categorical scale takes a rule per label, and labels without one never decay. A numeric scale takes one rule for all
+its values: `NumericScale("quality", decay=Decay(half_life=10))`.
+
+`signals` names the [signals](../concepts.md#signal) that count as a use: `Decay(after=3, signals={"skill"})` counts
+only sessions that loaded the skill, not those that read its file. Without it, every signal counts except `context`,
+which only says that a context document was loaded.
+
+**When uses are recorded.** A round whose recipe has a decaying scale records the uses of the project's sessions before
+the recipe runs, as one commit on the workspace's `main`. The first such round records the earlier sessions too, back
+to the workspace's first commit. `--estimate` and a round without a decaying scale record nothing. A session recorded
+once is not examined again when the detectors that find uses change, for example with a new version of honed; only a
+session that went on since is. `honed sessions uses .honed/workspace` shows the uses without recording them (see
+[which sections sessions use](sessions.md#which-sections-sessions-use)).
+
+**Before you turn it on in a shared workspace:** earlier versions of honed refuse a journal with recorded uses.
+Everyone who shares the workspace needs this version first.
+
+The limits of this version:
+
+- Uses are found only in Claude Code sessions, and sessions whose version is unknown are not recorded.
+- Only the skill tool, a typed `/<skill>` and whole-file reads count as uses.
+- Mergers and the report ignore decay: they still show and count dropped ratings.
+- After a round run with `--recipe FILE`, `apply` uses the installed recipe's scales, so `RATINGS.md` may not have the
+  decayed counts.
+- `rollback` writes `RATINGS.md` without decay.
+- Recording uses commits to the workspace's `main` without a release, so `main` can be ahead of its remote and behind it
+  at once. A round then stops and says to fast-forward `main`, which git cannot do. Merge the remote's `main` instead,
+  with `git merge origin/main` in `.honed/workspace`: the journals are merged line by line.
+- A round that stopped before decay was turned on, or an `--estimate` that failed, is resumed without recording uses, so
+  its curator can still see ratings that should be dropped. Apart from that round, later rounds record uses as usual.
 
 ## Ignored
 

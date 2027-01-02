@@ -8,7 +8,7 @@ version = "0.4.3"
 description = "Agent-independent session indexing, reflection, and configuration adaptation"
 readme = "README.md"
 license = "Apache-2.0"
-license-files = ["LICENSE"]
+license-files = ["LICENSE", "honed/sessions/analysis/representations/LICENSE-precog-rm"]
 requires-python = ">=3.11"
 dependencies = [
     "click>=8.0.0",
@@ -17,6 +17,11 @@ dependencies = [
     "jsonschema>=4.23,<5",
     "mcp>=2.2,<3",  # The tools reflectors, curators and mergers hand their work in through.
     "numpy>=1.26",  # Session archetypes in `honed sessions graph aeg`.
+    # `honed sessions represent`; imported only when it runs, so other commands start as fast as without them.
+    "sentence-transformers>=3",  # The local text model.
+    "torch>=2.2",  # Trained encoders of divergent_paths.
+    "scikit-learn>=1.4",  # Grouping steps by similarity.
+    "resvg-py>=0.1.5",  # PNGs.
 ]
 
 [project.scripts]
@@ -32,9 +37,11 @@ Issues = "https://github.com/micmurawski/honed/issues"
 include = ["honed*"]
 
 [tool.setuptools.package-data]
+"honed" = ["py.typed"]
 "honed.flow" = ["viz.css", "viz.js"]
 "honed.resources" = ["report.html"]
 "honed.ui" = ["theme.css", "theme.js"]
+"honed.sessions.analysis.representations" = ["LICENSE-precog-rm"]
 "honed.evolve" = ["skills/evolve/SKILL.md", "skills/evolve/evolve.py", "skills/evolve/prompts/*.md",
                    "skills/reflect/SKILL.md", "recipes/*.py"]
 

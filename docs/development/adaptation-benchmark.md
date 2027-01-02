@@ -66,7 +66,7 @@ after every N tasks).
 
 A learning run that failed, reached a limit or left a reflection unfinished is set aside, and the same command starts
 that task again with the same version. An evolution that failed runs again from the reflections already kept. If it
-left a proposal open or a release half made, `learn.sh` stops and gives the commands that finish or drop it. A release
+left a proposal open, its release half made or not, `learn.sh` stops and gives the commands that finish or drop it. A release
 that only was not installed yet is installed.
 
 At the end `learn.sh` prints honed's own measure: how many ratings were helpful and how many harmful, by episode and by
@@ -243,10 +243,9 @@ overrides a variable that is already set. `OPENAI_BASE_URL` also works.
   grading runs with honed's own Python.
 - **Test attempts and `--again`.** A finished test cannot be repeated in the same experiment today. An attempt will be
   a new set of runs, kept beside the earlier ones.
-- **A round that is safe to repeat.** A stop inside a round's `run` or `apply` can leave a proposal open or a release
-  half made, which a person has to finish or discard. Both will go on from where they stopped, for `/evolve` too.
-- **Runs folders keyed by the setup.** The recipe and `honed benchmark test` will name their runs folders by the setup
-  record's key and the grader, so another model, image or judge makes new runs. `Benchmark.load` and a resumed
+- **An experiment that finishes its own proposals.** `honed evolve apply` goes on from where it stopped, but learning
+  still asks a person to run it, or to discard the proposal.
+- **Old runs without a setup record.** `Benchmark.load` and a resumed
   `Verifier.verify` will refuse old runs that have no setup record.
 - **`honed benchmark check`** will report a split's tasks that have a `docs_dir`, and a missing `lab_core`, as problems
   of the benchmark.

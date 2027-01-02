@@ -6,9 +6,10 @@ import functools
 import json
 import os
 import sys
+from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import click
 
@@ -16,12 +17,17 @@ from honed.harnesses import HARNESSES, Harness
 from honed.utils import AliasedGroup
 
 from .analysis.export import export_workgraphs
+from .analysis.representation import CATALOG, METHODS, GraphRepresentation, create_representation
 from .analysis.weighted_patterns import WeightedPatternView, export_weighted_pattern_view
 from .events import UnsupportedConversion
 from .export import FORMATS
 from .install import INSTALLABLE, InstalledSession
 from .session import EventSequence, Session
 from .sessions import DEFAULT_INDEX, Sessions, default_index
+from .threads import expand_threads
+
+if TYPE_CHECKING:
+    from honed.resources import AgentConfig
 
 
 def _errors(command: Callable[..., None]) -> Callable[..., None]:
@@ -151,7 +157,7 @@ def query_command(
       shell        the shell command itself (not its JSON), also inside `bash -lc` and Codex exec
       file         file tool calls (read, write, edit)
       kind, role, tool, action, status       event attributes; a call has its result's status
-      harness, source, session, title, cwd   the session; session: takes an ID prefix or native ID
+      harness, source, session, cwd          the session; session: takes an ID prefix or native ID
       thread, at:root|child                  the thread (run): main agent or a subagent
       after:, before:                        session start: 2026-10-01, 12h, 3d, 2w
       tag                                    event tags: tag:reflection (a reflection's own turns)
@@ -160,7 +166,8 @@ def query_command(
                                              a reflection: prompt:reflect, prompt:reflect@1, prompt:p_4be1
       rated, target, failure                 a rating of it: rated:harmful target:skill:deploy
     Reflection and rating filters side by side hold for the same reflection (and one rating of it).
-    Text filters ignore case unless `case:yes`; `--fields` lists them all.
+    Text filters ignore case unless `case:yes`; `--fields` lists them all. A word with an unknown field is text, so a
+    mistyped field is searched for and is not an error.
 
     \b
     Modifiers
@@ -215,7 +222,7 @@ def query_command(
       honed sessions query 'session:abc123 select:reflection'
       honed sessions query 'select:reflection mode:in-session rated:harmful target:skill:deploy'
     """
-    from .query import describe_fields, execute
+    from .query import describe_fields, execute, split_conditions, unknown_values
 
     if show_fields:
         click.echo(describe_fields())
@@ -230,7 +237,9 @@ def query_command(
             if empty:
                 click.echo(f"No sessions are indexed in {store.path}; run `honed sessions sync PATH`.", err=True)
             else:
-                click.echo("No matches.", err=True)
+                click.echo("\n".join(["No matches.", *unknown_values(store.index, text)]), err=True)
+    if matches and (note := split_conditions(text)):
+        click.echo(f"Note: {note}.", err=True)
     if as_json:
         click.echo(json.dumps({"results": [match.to_dict() for match in matches]}, ensure_ascii=False))
         return
@@ -281,6 +290,71 @@ def show_command(index: Path, event_id: str, context: int) -> None:
             raise click.ClickException(f"Unknown event: {event_id}") from exc
         for event in events:
             click.echo(event.model_dump_json())
+
+
+@sessions.command("uses", aliases=["u"])
+@click.argument("workspace", type=click.Path(exists=True, file_okay=False, path_type=Path))
+@click.option("--project", type=click.Path(exists=True, file_okay=False, path_type=Path),
+              help="The project whose sessions to examine (default: the one WORKSPACE belongs to).")
+@click.pass_obj
+@_errors
+def uses_command(index: Path, workspace: Path, project: Path | None) -> None:
+    """Show which sections of WORKSPACE's configuration the project's sessions used, and by which signals.
+
+    \b
+    Lists each session with its start, the version it ran with and the targets it used, then each target with its
+    number of sessions. Targets are shown at their current address. Nothing is written, and the index is read as it
+    is: run `honed sessions sync` first. Only Claude Code sessions are examined so far.
+    \b
+      honed sessions uses .honed/workspace
+      honed sessions uses ../agents/reviewer --project .
+    """
+    from honed.resources.git import GitError
+    from honed.resources.workspace import read_workspace
+
+    from .query import any_of, quoted
+    from .uses import USE_HARNESSES, find_uses, project_of
+
+    root = project or project_of(workspace)
+    if root is None:
+        raise click.ClickException(f"{workspace} belongs to no project: name one with --project")
+    root = root.resolve()
+    addresses = _addresses(read_workspace(workspace))
+    with Sessions(index) as store:
+        try:
+            found = find_uses(store, root, workspace)
+        except GitError as exc:
+            raise click.ClickException(str(exc)) from exc
+        if not found:
+            indexed = store.query(f"select:session cwd:{quoted(str(root))} {any_of('harness', USE_HARNESSES)}", limit=1)
+            click.echo(f"No Claude Code session run in {root} can be examined: each is older than the workspace, ran "
+                       "`honed evolve`, or used an unknown version." if indexed else
+                       f"No Claude Code session run in {root} is indexed in {store.path}; run `honed sessions sync`.",
+                       err=True)  # fmt: skip
+            return
+    counts: Counter[str] = Counter()
+    for item in found:
+        click.echo(f"{item.session[:12]}  {(item.started_at or '')[:19]:<19}  {(item.revision or '')[:24]}")
+        used = sorted((addresses.get(identifier, identifier), signals) for identifier, signals in item.uses.items())
+        for address, signals in used:
+            click.echo(f"  {address}  {', '.join(signals)}")
+        if not used:
+            click.echo("  no uses")
+        click.echo()
+        counts.update(address for address, _ in used)
+    click.echo("Sessions per target")
+    for address, count in sorted(counts.items(), key=lambda entry: (-entry[1], entry[0])):
+        click.echo(f"{count:>5}  {address}")
+
+
+def _addresses(agent: AgentConfig) -> dict[str, str]:
+    """The current address of every target ``agent`` has or had, by lineage ID; the last one of a removed target."""
+    from honed.resources.workspace import lineage_ids
+
+    lineages = agent.journal.lineages()
+    return {**{lineage.id: f"{lineage.target} (removed)" for lineage in lineages if lineage.removed},
+            **{identifier: str(target) for target, identifier in lineage_ids(agent).items()},
+            **{lineage.id: str(lineage.target) for lineage in lineages if not lineage.removed}}
 
 
 @sessions.command("render", aliases=["r"])
@@ -388,22 +462,21 @@ def _histories(store: Sessions, results: list[dict[str, Any]], *, roots: bool) -
         session = sessions.setdefault(session_id, store.get(session_id))
         if thread_id is not None:
             histories.append(session.thread(thread_id))
-        elif roots:
-            histories += session.root_threads
         else:
             histories.append(session)
-    return histories
+    return expand_threads(histories) if roots else histories
 
 
-def _piped(store: Sessions, kind: str, *, roots: bool = False) -> list[Any]:
+def _piped(store: Sessions, kind: str, *, roots: bool = False, command: str = "g",
+           verb: str = "graphing") -> list[Any]:  # fmt: skip
     """The sessions and threads piped in on stdin."""
     if sys.stdin.isatty():
         raise click.UsageError("pipe the sessions in: honed s q --json 'select:session count:50' | "
-                               f"honed s g {kind}")  # fmt: skip
+                               f"honed s {command} {kind}")  # fmt: skip
     histories = _histories(store, _results(store, sys.stdin.read()), roots=roots)
     if not histories:
         raise click.ClickException("No sessions selected: the query matched nothing")
-    click.echo(f"graphing {len(histories)} {'thread(s)' if roots else 'session(s)/thread(s)'} ({kind})…", err=True)
+    click.echo(f"{verb} {len(histories)} {'thread(s)' if roots else 'session(s)/thread(s)'} ({kind})…", err=True)
     return histories
 
 
@@ -655,7 +728,7 @@ def _wrote(summary: str, output: Path, output_format: str | None) -> None:
 def _session_graphs(histories: list[Any], method: str, output_format: str | None, export_dir: Path | None, *,
                     png: bool, index: Path | None = None) -> None:  # fmt: skip
     from .analysis import graphstore
-    from .analysis.export import session_graph
+    from .analysis.session_graphs import session_graph
 
     if png and export_dir is None:
         raise click.UsageError("--png needs --export DIR")
@@ -677,13 +750,13 @@ def _session_graphs(histories: list[Any], method: str, output_format: str | None
         click.echo(json.dumps({"graphs": [{
             "session_id": getattr(history, "session_id", None) or history.id,
             "thread_id": None if isinstance(history, Session) else history.id,
-            "title": history.metadata.title, "graph": graph.to_dict()} for history, graph in graphs]},
+            "title": graph.metadata.title, "graph": graph.to_dict()} for history, graph in graphs]},
             ensure_ascii=False, indent=2, default=str))  # fmt: skip
     elif output_format == "mermaid":
         click.echo(graphs[0][1].to_mermaid())
     else:
         for history, graph in graphs:
-            title = history.metadata.title or history.metadata.native_id or history.id
+            title = graph.metadata.title or history.metadata.native_id or history.id
             click.echo(f"# {title}\n\n{graph.to_markdown()}\n")
 
 
@@ -692,12 +765,8 @@ def _weighted(histories: list[Any], output_format: str | None, export_dir: Path 
               top: int, index: Path | None = None) -> None:  # fmt: skip
     if png and export_dir is None:
         raise click.UsageError("--png needs --export DIR")
-    if all(isinstance(history, Session) for history in histories):
-        view = WeightedPatternView.from_sessions(histories, case_scope=case_scope, pattern_lengths=pattern_lengths)
-    else:
-        threads = [t for history in histories for t in (history.threads if isinstance(history, Session) else [history])]
-        view = WeightedPatternView.from_threads(threads, pattern_lengths=pattern_lengths)
-    summary = (f"Aggregated {view.case_count} {view.case_scope} case(s) into {len(view.patterns)} pattern(s) "
+    view = WeightedPatternView.from_histories(histories, case_scope=case_scope, pattern_lengths=pattern_lengths)
+    summary = (f"Aggregated {view.case_count} {view.case_scope} case(s) into {len(view.pattern_counts)} pattern(s) "
                f"of lengths {view.pattern_lengths}.")  # fmt: skip
     if export_dir is not None:
         from .analysis import graphstore
@@ -714,10 +783,7 @@ def _weighted(histories: list[Any], output_format: str | None, export_dir: Path 
             return
     if output_format == "json":
         data = view.to_dict()
-        # Ranked as the Markdown table is: by case support, then occurrences.
-        ranked = sorted(data["patterns"], key=lambda p: (-p["cases"], -p["occurrences"], len(p["activities"]),
-                                                         p["activities"]))  # fmt: skip
-        data["patterns"] = ranked[:top]
+        data["patterns"] = view.query("patterns", top=top).rows
         click.echo(json.dumps(data, ensure_ascii=False, indent=2))
     elif output_format == "mermaid":
         click.echo(view.to_mermaid(limit=top))
@@ -785,6 +851,196 @@ def _aeg(store: Sessions, threads: list[Any], output_format: str | None, export_
         click.echo(view.to_sankey())
     else:
         click.echo(view.to_markdown())
+
+
+@sessions.command("represent", aliases=["rp"])
+@click.argument("method", type=click.Choice(METHODS))
+@click.argument("question", required=False)
+@click.argument("parameters", nargs=-1, metavar="[NAME=VALUE]...")
+@click.option("--outcomes", type=click.Path(exists=True, dir_okay=False, path_type=Path),
+              help="JSON object from session ID to true (passed) or false (failed).")
+@click.option("--tasks", type=click.Path(exists=True, dir_okay=False, path_type=Path),
+              help="JSON object from session ID to task name, so only like is compared with like.")
+@click.option("--runs", type=click.Path(exists=True, file_okay=False, path_type=Path),
+              help="Take outcomes and tasks from the graded benchmark runs below this folder instead.")
+@click.option("--text", type=click.Choice(["actions", "messages", "all", "thinking", "skills"]),
+              help="global_cot: which text to group (default actions).")
+@click.option("--llm", is_flag=True, help="global_cot: also merge groups that mean the same, asked of a model "
+              "(`claude -p`), which is sent redacted steps.")
+@click.option("--encoder", type=click.Path(exists=True, dir_okay=False, path_type=Path), multiple=True,
+              help="divergent_paths: a trained encoder; repeat to average several.")
+@click.option("--abstraction", help="AEG state labels (phase, phase+outcome, label or tail:K).")
+@click.option("--pattern-length", "pattern_lengths", multiple=True, type=click.IntRange(min=2),
+              help="weighted: count sequences of this length. Repeat for several lengths (default 2).")
+@click.option("--case-scope", type=click.Choice(["session", "trajectory", "thread"]),
+              help="weighted: count sessions (default), trajectories or threads. Thread selections use threads.")
+@click.option("--html", type=click.Path(dir_okay=False, path_type=Path), help="Write the method's picture as a page.")
+@click.option("--png", type=click.Path(dir_okay=False, path_type=Path), help="Write the method's picture as a PNG.")
+@click.option("--json", "as_json", is_flag=True, help="Print the answer as JSON.")
+@click.pass_obj
+@_errors
+def represent_command(index: Path, method: str, question: str | None, parameters: tuple[str, ...],
+                      outcomes: Path | None, tasks: Path | None, runs: Path | None, text: str | None, llm: bool,
+                      encoder: tuple[Path, ...], abstraction: str | None, pattern_lengths: tuple[int, ...],
+                      case_scope: str | None, html: Path | None, png: Path | None, as_json: bool) -> None:  # fmt: skip
+    """Ask what the piped sessions have in common, and what goes with passing and failing.
+
+    \b
+    Methods, and what each is best for:
+      aeg              execution branches, transitions, loops and recorded failure signals
+      weighted         recurring activity sequences, counted by occurrence and by case
+      workgraph        individual events, tool results and signals in each session or thread
+      decision-trace   tool actions paired with their results and supporting event IDs
+      global_cot       what is popular: steps with similar text, and the stretches many sessions share
+      divergent_paths  whether a session will fail, when it turned, and which others went like it
+      deviance         why sessions fail: exact actions that separate failures from passes
+
+    Without QUESTION or a picture, lists the method's questions. Graph methods can describe one session.
+    Comparing graded outcomes with the three step methods needs --outcomes or --runs with at least
+    4 passes and 4 failures. Sessions of different harnesses can be piped in together.
+
+    \b
+      honed s represent deviance
+      honed s q --json 'harness:codex select:session' | honed s represent aeg transitions state=TEST:fail
+      honed s q --json 'select:session' | honed s represent weighted patterns --pattern-length 3
+      honed s q --json 'select:session' | honed s represent workgraph events kind=tool_result
+      honed s q --json 'select:session' | honed s represent decision-trace actions status=failure
+      honed s q --json 'after:30d select:session count:200' | honed s represent global_cot popular_steps top=20
+      honed s q --json 'select:session count:200' | honed s represent deviance explain_failure --outcomes passed.json
+      honed s q --json 'select:session count:200' | honed s represent deviance --runs out/dev --html why.html
+    """
+    if runs is not None and (outcomes or tasks):
+        raise click.UsageError("--runs already gives the outcomes and tasks")
+    flags = {"text": text, "llm": llm, "encoder": encoder, "abstraction": abstraction,
+             "pattern-length": pattern_lengths, "case-scope": case_scope}
+    for owner, entry in CATALOG.items():
+        if owner != method and any(flags[flag] for flag in entry.flags):
+            names = " and ".join(f"--{flag}" for flag in entry.flags)
+            raise click.UsageError(f"{names} {'are' if len(entry.flags) > 1 else 'is'} for {owner}")
+    cls = CATALOG[method].load()
+    if (outcomes or tasks or runs) and issubclass(cls, GraphRepresentation):
+        raise click.UsageError(f"{method} describes recorded activity and cannot use --outcomes, --tasks or --runs")
+    options: dict[str, Any] = {}
+    if pattern_lengths:
+        options["pattern_lengths"] = pattern_lengths
+    if case_scope:
+        options["case_scope"] = case_scope
+    if abstraction is not None:
+        options["abstraction"] = abstraction
+    if text:
+        options["text"] = text
+    if encoder:
+        options["encoder"] = list(encoder)
+    if question is None and html is None and png is None:
+        for spec in sorted(cls.query_specs(**options), key=lambda q: not q.best):
+            given = " ".join(f"{name}=…" if p["required"] else f"[{name}=…]" for name, p in spec.params.items())
+            click.echo(f"{spec.name + ' ' + given:<34} {spec.question}{'  (best here)' if spec.best else ''}")
+            for name, param in spec.params.items():
+                values = param.get("enum") or param.get("examples")
+                if values:
+                    examples = "  ".join(f"{name}={value}" for value in values)
+                    click.echo(click.wrap_text(examples, initial_indent="    ", subsequent_indent="    "))
+        return
+    if llm:
+        from .analysis.aeg.labels import LLMLabeler
+        from .analysis.representations.global_cot import llm_judge
+
+        options["judge"] = llm_judge(LLMLabeler().complete)
+    with Sessions(index) as store:
+        histories = _piped(store, method, command="represent", verb="comparing")
+        try:
+            representation = create_representation(histories, method, **_labels(outcomes, tasks, runs), **options)
+            click.echo(representation.selection_summary(len(histories)), err=True)
+            if question is not None:
+                answer = representation.query(question, **_parameters(parameters))
+                click.echo(json.dumps(answer.to_dict(), ensure_ascii=False, indent=2) if as_json else str(answer))
+            if html is not None or png is not None:
+                figure = representation.plot()
+                if html is not None:
+                    figure.html(html)
+                if png is not None:
+                    figure.png(png)
+                for path in filter(None, (html, png)):
+                    click.echo(f"Wrote {path}", err=True)
+        except (TypeError, ImportError) as error:  # A parameter the question does not take; an extra not installed.
+            raise click.ClickException(str(error)) from error
+
+
+def _labels(outcomes: Path | None, tasks: Path | None, runs: Path | None) -> dict[str, Any]:
+    from .analysis.representations.labels import graded_runs, read_labels
+
+    if runs is not None:  # Often more runs than the query selected, so a label without a session is no mistake.
+        passed, evals = graded_runs(runs)
+        return {"outcomes": lambda case: passed.get(case.id), "tasks": lambda case: evals.get(case.id)}
+    return {"outcomes": read_labels(outcomes, bool) if outcomes else None,
+            "tasks": read_labels(tasks, str) if tasks else None}
+
+
+def _parameters(pairs: tuple[str, ...]) -> dict[str, Any]:
+    found: dict[str, Any] = {}
+    for pair in pairs:
+        name, sign, value = pair.partition("=")
+        if not sign:
+            raise click.UsageError(f"{pair!r}: write a parameter as NAME=VALUE")
+        found[name] = value
+    return found
+
+
+@sessions.command("check", aliases=["c"])
+@click.argument("rules", type=click.Path(exists=True, dir_okay=False, path_type=Path))
+@click.option("--show", type=click.Choice(["broken", "unknown"]), help="Also list each time a rule was broken, or "
+              "why it cannot be told.")
+@click.option("--rule", "only", multiple=True, help="Check only this rule; repeat for several.")
+@click.option("--limit", type=click.IntRange(min=1), default=20, show_default=True,
+              help="--show: at most this many per rule.")
+@click.option("--json", "as_json", is_flag=True, help="Print the results as JSON.")
+@click.pass_obj
+@_errors
+def check_command(index: Path, rules: Path, show: str | None, only: tuple[str, ...], limit: int,
+                  as_json: bool) -> None:  # fmt: skip
+    """Check the piped sessions against RULES, a file with one rule per line (JSON).
+
+    \b
+    Counts the sessions in which each rule was
+      followed   every time it applied
+      broken     at least once
+      unknown    what was recorded does not tell
+      n/a        it never applied
+    No model is asked. `honed sessions show EVENT` shows the events --show lists: read some before you trust a rule.
+
+    \b
+      {"id": "never-force-push", "when": "shell.matches:/^git push.*(--force|-f)\\b/"}
+      {"id": "test-after-edit", "when": "action:edit", "need": "action:test status:success", "order": "after"}
+
+    \b
+      honed s q --json 'after:30d select:session count:200' | honed s check rules.jsonl
+      honed s q --json 'after:30d select:session count:200' | honed s check rules.jsonl --show broken
+    """
+    from .rules import check_rules, load_rules
+
+    chosen = load_rules(rules)
+    if missing := sorted(set(only) - {rule.id for rule in chosen}):
+        raise click.UsageError(f"{rules} has no rule {missing[0]!r}; it has {', '.join(rule.id for rule in chosen)}")
+    chosen = [rule for rule in chosen if not only or rule.id in only]
+    with Sessions(index) as store:
+        results = check_rules(_piped(store, f"{len(chosen)} rule(s)", command="check", verb="checking"), chosen)
+    if as_json:
+        click.echo(json.dumps([result.to_dict() for result in results], ensure_ascii=False, indent=2))
+        return
+    width = max(len("rule"), *(len(rule.id) for rule in chosen))
+    click.echo(f"{'rule':<{width}}  followed  broken  unknown   n/a")
+    for result in results:
+        counts = result.to_dict()["sessions"]
+        click.echo(f"{result.rule.id:<{width}}  {counts['followed']:>8}  {counts['broken']:>6}  {counts['unknown']:>7}"
+                   f"  {counts['not applicable']:>4}")
+    for result in results if show else []:
+        found = [(check, moment) for check in result.checks for moment in check.moments if moment.verdict == show]
+        if found:
+            click.echo(f"\n{result.rule.id}: {show} {len(found)} time(s)"
+                       + (f", the first {limit}" if len(found) > limit else ""))
+        for check, moment in found[:limit]:
+            click.echo(f"  {check.native_id[:12]}  {moment.event_id}  {_one_line(moment.act, 90)}"
+                       + (f"\n      {moment.why}" if moment.why else ""))
 
 
 @sessions.command("install", aliases=["i"])

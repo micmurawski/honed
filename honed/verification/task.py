@@ -37,8 +37,8 @@ from .setup import SetupRecord
 WITH_SKILL, WITHOUT_SKILL, OLD_SKILL, BASELINE = "with_skill", "without_skill", "old_skill", "baseline"
 ANSWER = Path(".verifier/answer.md")
 # What a provider says when the account cannot go on for now: a usage or rate limit, no credit left, overloaded.
-LIMIT_SIGNS = ("usage limit", "rate limit", "rate_limit", "hit your limit", "credit balance",
-               "insufficient_quota", "quota exceeded", "overloaded")
+LIMIT_SIGNS = ("usage limit", "rate limit", "rate_limit", "hit your limit", "hour limit", "weekly limit",
+               "credit balance", "insufficient_quota", "quota exceeded", "overloaded")
 # The run's project folder. The agent works in it, so its name must not read like a place to put files: a task asking
 # for `output/` was answered in a folder named `outputs`, the agent taking that for the folder asked for.
 PROJECT = "project"
@@ -82,6 +82,12 @@ class Run:
         """Whether an error kept the run from showing what its configuration does: the harness, the sandbox, the
         provider or the grader failed. A run that reached its time limit has a result: it failed."""
         return self.error is not None and not self.error.startswith(TIME_LIMIT)
+
+    @property
+    def tokens(self) -> int | None:
+        """The tokens the agent used, or None when they are not known: a run stopped by its time limit or by an error
+        reports none, though it used some."""
+        return self.usage.total or None
 
     @property
     def grading(self) -> Grading:

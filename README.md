@@ -16,27 +16,34 @@ installing it. It works across Claude Code, Codex, Pi, OpenCode, and Antigravity
 ```sh
 python -m pip install honed
 cd your-project
-hnd setup
+honed setup
 ```
 
-`hnd setup` makes the folder a git repository if it is not one, detects the agent (Claude Code, Codex, Pi or
+Work in the project as usual. After three sessions or more, type in your agent:
+
+| Type | To |
+| --- | --- |
+| `/evolve` | reflect on the last week's sessions and propose a new version of the project's instructions and skills |
+| `/evolve diff` | see what it changes, and why |
+| `/evolve apply` | install it |
+
+`honed setup` makes the folder a git repository if it is not one, detects the agent (Claude Code, Codex, Pi or
 OpenCode; pass `--harness claude` when it can't tell), installs the `/evolve` and `/reflect` skills, and commits only
-what it installed. It is safe to run again.
+what it installed. Run it again after upgrading honed: it updates the skills, and keeps a recipe or prompt
+you edited.
 
 The **workspace** (`.honed/workspace`) keeps every version of the configuration and why it changed. Give it a remote:
 setup asks, and offers to create a private GitHub repository with `gh` (`--create-remote` does it without asking;
 `--remote URL` uses one you have). It is pushed there, the project holds it as a submodule so a clone fetches it, and
-`hnd evolve apply` pushes each release. Without a remote (`--local`) it stays on your machine, out of the project,
-until `hnd evolve remote URL` gives it one.
+`honed evolve apply` pushes each release. Without a remote (`--local`) it stays on your machine, out of the project,
+until `honed evolve remote URL` gives it one.
 
 Evolution is per project: each project keeps its own versioned configuration and learns from its own sessions.
 `/reflect` alone can be installed for every project, into the agent's own folder (`~/.claude/skills`, ...):
-`hnd skills install reflect --global --harness claude`.
+`honed skills install reflect --global --harness claude`.
 
-Work in the project as usual. After three sessions or more, type `/evolve` in the agent: it reflects on the last
-week's sessions, curates, and proposes a new version of the project's instructions and skills. `/evolve diff` shows
-it, the agent amends it when you ask, and `/evolve apply` installs it. A round is a short Python recipe (`evolve.py`
-in the evolve skill, with its prompts beside it) that you can edit: see [the guide](docs/guides/evolve-skill.md).
+The agent amends a proposal when you ask. A round is a short Python recipe (`evolve.py` in the evolve skill, with its
+prompts beside it) that you can edit: see [the guide](docs/guides/evolve-skill.md).
 
 No project at hand? [`examples/quickstart/run.sh`](examples/quickstart/) sets up a toy project whose `CLAUDE.md` has
 a wrong instruction, runs three Claude Code sessions in it, and runs a round that finds and fixes it. The
@@ -71,14 +78,8 @@ Build agentic context-engineering pipelines on top of `honed`: inspect sessions,
 sessions ─▶ reflection ─▶ ratings in the journal ─▶ curation ─▶ candidate ─▶ merge ─▶ new version
 ```
 
-Index sessions from any supported harness:
-
-```sh
-hnd sessions --index sessions.sqlite sync logs/codex-training
-hnd sessions --index sessions.sqlite query 'select:session'
-```
-
-Reflect, record, and curate:
+From Python, in a project where you have used Claude Code
+([step by step](https://micmurawski.github.io/honed/start/first-ace/)):
 
 ```python
 from typing import Annotated
@@ -98,22 +99,23 @@ class Lesson(BaseModel):
     key_insight: str
     ratings: list[Rated]
 
-agent = AgentConfig.from_installation("codex", "path/to/project", name="my-agent", version="1.0")
-agent = agent.init_workspace("artifacts/my-agent")       # git-tracked, with a journal
+agent = AgentConfig.from_installation("claude", ".", name="my-agent", version="1.0.0")
+agent = agent.init_workspace("artifacts/my-agent")        # git-tracked, with a journal
 
-with Sessions("sessions.sqlite") as sessions:
-    session = sessions.get()                                  # the most recent session
-reflection = Reflector("codex").handoff("Review the configuration against this session.",
-                                        session, agent, Lesson)
+with Sessions("artifacts/sessions.sqlite") as sessions:
+    sessions.add_harness_store("claude", ".")
+    session = sessions.get(sessions.list(cwd=".")[0].id)  # the newest
+reflection = Reflector("claude").handoff("Review the configuration against this session.",
+                                         session, agent, Lesson)
 agent.add_reflection(reflection)                          # ratings → journal
 
-curation = Curator("codex").curate("Address the reflections.", [reflection], agent, scales=[usefulness])
+curation = Curator("claude").curate("Address the reflections.", [reflection], agent, scales=[usefulness])
 print(agent.diff(curation.candidate()))
 ```
 
 Run pipelines in parallel worktrees (`agent.to_worktree(path)`) and combine their candidates with
-`Merger("codex").merge(prompt, [candidate_1, candidate_2])`. Install the result into any
-harness with `agent.install("claude", "path/to/project")`.
+`Merger("claude").merge(prompt, [candidate_1, candidate_2])`. Install the result into any
+harness with `agent.install("codex", "path/to/project")`.
 
 ## Further reading
 

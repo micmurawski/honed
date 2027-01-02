@@ -26,11 +26,17 @@ themselves carry only IDs.
 The prompt shows each reflection as Markdown, followed by its ratings with the IDs and current
 addresses of the sections they landed on.
 
+When a scale in `scales` decays, the curator sees no dropped rating, and no note that one was
+dropped: not in the reflections, the ratings list or the clone's files. A reflection whose ratings
+are all dropped is left out. A rating with a reduced weight is shown, and the ratings list counts
+that weight, such as `harmful: 0.5`. The journal on the candidate branch keeps every rating.
+
 ## The result
 
 The commits after the base are recorded in the journal — Added, Modified, Moved, or Removed per
 changed section, with the commit message as the reason and the IDs of every section that commit
-touched. A curation that changes nothing records **Kept** entries with the curator's reason.
+touched. A curation that changes nothing records **Kept** entries with the curator's reason, for the
+sections whose ratings it was shown.
 
 The candidate lands on branch `curation/<id>` and your branch is left as it was — unless the agent
 is a worktree (see [merging](merging.md)), which then moves forward to the candidate.

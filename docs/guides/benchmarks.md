@@ -23,7 +23,9 @@ note](../development/benchmarks.md) explains the choices, and what the harness-o
   "format": "lab",
   "split": "split.json",
   "runs": {"dev": 3, "test": 1},
-  "score": {"pooled": 1.0, "all_pass": 0.5, "tokens_per_million": 0.005, "min_delta": 0.01}
+  "setup": {"harness": "claude", "model": "claude-sonnet-5-6", "judge": "claude-sonnet-5-6",
+            "grading": "agentic", "image": "honed-legal", "timeout": 3600},
+  "score": {"pooled": 1.0, "all_pass": 0.0, "tokens_per_million": 0.005, "min_delta": 0.01}
 }
 ```
 
@@ -38,9 +40,27 @@ note](../development/benchmarks.md) explains the choices, and what the harness-o
   - `evals`: an `evals.json` in the [evaluating-skills](verification.md#evals) format, with `benchmark` in place of
     `skill_name`.
 - **`runs`:** how many times each case runs, per split. Three dev trials halve the noise of one.
+- **`setup`:** how the cases are run and graded. Rounds and `honed benchmark test` both read it, because two scores
+  compare only when everything here is the same:
+  - `harness` and `model`: what runs the cases. A weaker model leaves more to learn.
+  - `judge` and `grading`: the model that grades, and how. `agentic` (the default) is an agent that reads the
+    deliverables in the sandbox. `procedural` converts them to text there and makes one direct, cached call per
+    criterion, which is much cheaper on a long rubric. It needs `pip install 'honed[api]'` and `ant auth login` (or a
+    key).
+  - `image`: the Docker image. It needs the harness and the tools the cases' files need;
+    `examples/legal-bench/Dockerfile` adds pandoc and Python's document libraries.
+  - `timeout`: seconds a case may take.
+  - **Name both models.** A harness's default model changes over time, so without a name no run starts. Neither does one
+    in an image or with a harness version that honed cannot tell.
+  - What differs by machine is in the environment: `HONED_BENCHMARK_ENV`, the credentials file (default
+    `~/.config/honed/claude.env`), and `HONED_BENCHMARK_IMAGE`, another name for the image.
 - **`score`:**
   - A configuration scores
     `pooled × pooled pass rate + all_pass × all-pass rate − tokens_per_million × tokens per run / 1e6`.
+  - `all_pass` is 0 by default: the rate is reported, not scored. It is sparse, so one lucky run can move it by more
+    than the margin.
+  - Tokens are averaged over the runs that reported them. A run stopped by its time limit reports none, and is not
+    counted as free. If one side has no token counts at all, tokens are left out of the comparison.
   - A candidate is proposed only when its score beats the release's by `min_delta`.
   - Optionally, `significance` (e.g. `0.1`) also requires the gain to hold case by case. A one-sided sign test
     counts the cases the candidate did better and worse on, and must reach that level. On 24 cases, a gain that one
@@ -75,10 +95,15 @@ honed benchmark split benchmarks/lab --by area --test 100 --seed 1
 
 ## A round
 
-Copy the recipe into the project, and run rounds with it:
+Write a script that builds on honed's benchmark recipe, `benchmarks/evolve.py`, and run rounds with it:
+
+```python
+BASE = "benchmark"
+```
+
+That is all of it until you [change something](#make-it-yours).
 
 ```sh
-cp "$(python -c 'import honed.evolve, pathlib; print(pathlib.Path(honed.evolve.__file__).parent)')/recipes/benchmark.py" benchmarks/evolve.py
 honed evolve --recipe benchmarks/evolve.py
 honed evolve apply          # when it proposes a change
 ```
@@ -86,21 +111,27 @@ honed evolve apply          # when it proposes a change
 A round:
 
 1. Checks the benchmark against its source, and checks that the release quotes no test case.
-2. Runs the release on dev, `runs` times per case, in the sandbox. This happens once per release: later rounds reuse
-   the runs.
-3. Picks the `REFLECT_ON` cases the release did worst on. For each, a reflector gets one run's session, with every
-   criterion it failed and the grader's evidence.
+2. Runs the release on dev, `runs` times per case, in the sandbox. This happens once per release and `setup`: later
+   rounds reuse the runs, and another model, judge or image makes new ones.
+3. Picks runs to reflect on: by default the worst run of each of the `REFLECT_ON` cases the release did worst on
+   ([`choose_runs`](#make-it-yours)). For each, a reflector gets the run's session, with every criterion it failed and
+   the grader's evidence.
 4. A curator makes **one** change. Its prompt asks for a mechanism that fixes failures across cases, and forbids
    copying any case's facts into the configuration.
 5. **Guard:**
    - A change that quotes a test case is refused.
    - With `REFUSE_DEV_QUOTES`, so is one that quotes a dev case.
+   - The scan reads everything that is installed: context, skills, hooks, MCP servers, rules, workflows, commands and
+     extensions. It finds copied text, not paraphrases.
    - Wording that several cases share ("PASS if the memo identifies…") is not counted as a quote.
 6. Runs the change on dev. The round proposes it only if its score beats the release's by `min_delta` (and, with
    `significance`, case by case). The decision is in the round's `decision.json`, with the case-by-case comparison:
    - wins, losses and ties;
    - the mean per-case gain, with a bootstrap interval;
    - the sign test's p-value.
+7. Remembers a refusal. A change that did not score better, or that quotes a case, is recorded with its verdict and
+   scores in the workspace's `rejections.jsonl`, and the next rounds' curators are shown it. A round stopped by runs
+   without a result records nothing: that is no verdict on the change.
 
 With `CANDIDATES = 2` (or more), the round curates several candidates. Each one works from its share of the
 reflections (the i-th takes every N-th), so they differ. Each runs on dev, and the decision is per candidate:
@@ -117,29 +148,142 @@ promoted: a hard case missing from one side would raise its score. The next roun
 
 What is recorded:
 - **Committed:** every dev run's summary, to the configuration's `verifications.jsonl`. The report's [Lineage
-  view](report.md#lineage) then places each candidate by its dev score (the blended score, by default), including
+  view](report.md#lineage) then places each candidate by its dev score (the loop's own score, by default), including
   candidates not promoted. `honed benchmark test` records its held-out run too, which the view marks without
   scoring by it.
-- **Kept locally:** the runs, under `.honed/cache/benchmarks/<benchmark>-dev/<content hash>/`.
+- **Kept locally:** the runs, under `.honed/cache/benchmarks/<benchmark>-dev/<content>-<setup>/`, both
+  hashes. `.honed/cache/rounds.jsonl` has a line for each call: the recipe's files by hash, honed's version, what came
+  of it and what it spent.
 
-Settings at the top of the recipe:
-- `HARNESS` and `MODEL`: what runs the cases.
-- `RUNTIME`: what reflects, curates and grades.
-- `SANDBOX`: required, since the agent runs commands. The image needs the tools the cases' files need;
-  `examples/legal-bench/Dockerfile` adds pandoc and Python's document libraries.
-- `PARALLEL`, `RETRIES` and the timeouts.
+Settings of the recipe, which a script can set:
+- `RUNTIME`: the harness that reflects and curates.
+- `SANDBOX`: a `Docker(...)` of your own, instead of the `setup`'s image with the credentials file.
+- `PARALLEL`, `RETRIES` and `TIMEOUT` (of a reflection or curation).
+
+## A loop
+
+`honed evolve loop` runs such rounds one after the other, as the recipe's [`loop`](#make-it-yours) says. The one it comes
+with releases each winner before the next round starts:
+
+```sh
+honed evolve loop --recipe benchmarks/evolve.py --rounds 10 --budget 50
+```
+
+Nobody reviews a change between rounds, so the loop is stricter than a round of its own:
+
+- **A winner must also gain on cases no round has used.** Winning on dev is partly luck, and more so the more changes
+  are tried there. The winner and the release both run on cases drawn at random from outside every split, as many as dev
+  has and as often. The change is released only if it scores above the release there too. `CONFIRM` in the recipe sets
+  how many. Each decision draws new cases; when too few are left, a round says so and spends nothing. A recipe that does
+  not confirm a winner leaves it open for you, and the loop stops.
+- **It needs a cap.** `--budget` (USD) or `--budget-tokens` caps what this command spends on runs, grading, reflections
+  and curations. A step that earlier runs price above what is left does not start. Once the cap is reached no new run
+  starts, but those under way finish, so up to `PARALLEL` runs may go over. `--budget` needs a harness that reports its
+  cost, which `procedural` grading does not: use tokens there. A run that reports nothing, such as one stopped by its
+  time limit, is counted as the dearest one so far.
+- **It stops by itself** after `--rounds`, after 3 rounds in a row that release nothing (`--patience`), at the cap, or
+  at a usage limit. After the last two the round stays open, and the same command carries on with it.
+
+The loop installs each release in the project, never pushes, and never runs the test split. Report on the last release
+once with `honed benchmark test`. The report marks the runs on fresh cases as held out: they place no node, and no
+curator reads them.
+
+A round with a winner costs three times what running dev once does: the change on dev, then the change and the release
+on as many fresh cases. The first round also runs the release on dev. Try the recipe by hand first: a loop repeats
+whatever a single round does, wrong or right.
+
+## Make it yours
+
+A script with `BASE = "benchmark"` holds only what differs from honed's recipe. It runs inside that recipe: a name it
+defines replaces the recipe's, and it uses the recipe's other names (`WITH_SKILL`, `REFLECT_ON`) without importing them.
+
+The strategy is three functions. What they do as shipped is only a default:
+
+| Function | Decides | As shipped |
+| --- | --- | --- |
+| `choose_runs(evolution, runs)` | Which of the release's dev runs are reflected on | The worst run of the `REFLECT_ON` worst cases |
+| `choose_reflections(evolution, reflections)` | Which reflections the curator works from | All of them |
+| `loop(rounds)` | What `honed evolve loop` does after each round | Release what is confirmed; stop after `--patience` rounds without a release |
+
+Reflect on the cases whose runs disagree most, instead of the worst ones:
+
+```python
+BASE = "benchmark"
+
+
+def choose_runs(evolution, runs):
+    rates = {}
+    for run in runs.of(WITH_SKILL):
+        if run.error is None:
+            rates.setdefault(run.eval_id, []).append(run)
+    spread = lambda case: max(r.grading.pass_rate for r in case) - min(r.grading.pass_rate for r in case)
+    cases = sorted(rates.values(), key=spread, reverse=True)[:REFLECT_ON]
+    return [min(case, key=lambda run: run.grading.pass_rate) for case in cases]
+```
+
+Try two candidates a round once progress stalls, and stop after three releases:
+
+```python
+BASE = "benchmark"
+
+
+def loop(rounds):
+    global CANDIDATES
+    released = 0
+    for proposal in rounds:          # Each step runs a round.
+        if proposal.confirmed:
+            rounds.release()
+            released += 1
+            if released == 3:
+                return "three releases"
+        elif proposal.version is None:
+            CANDIDATES = 2           # The recipe is loaded once, so this holds for the next rounds.
+```
+
+What a script can define:
+
+- **Any setting or function of the recipe**, e.g. `REFLECT_ON = 3`, `CONFIRM`, `CURATE` or a `decide` of your own. The
+  [recipe](https://github.com/micmurawski/honed/blob/main/honed/evolve/recipes/benchmark.py) lists them.
+- **Helpers of its own**, named with an underscore first.
+- **Prompts:** `prompts/reflect.md` and `prompts/curate.md` beside the script replace honed's.
+
+A name the recipe lacks is refused, so a misspelled one cannot be ignored. So is a step (`guard`, `verify`, …): to
+change the steps themselves, copy the whole recipe. `BASE` can also be the path of another script, from this one's
+folder.
+
+A script follows honed's recipe when you upgrade honed; a copy stays as it is. Either way `rounds.jsonl` records the
+hashes of what ran.
+
+In a loop:
+
+- `rounds.release()` releases and installs the open proposal, `rounds.refuse(reason)` drops it and tells later curators
+  why, and leaving it open ends the loop. `rounds.done` lists the finished rounds.
+- **honed keeps the limits.** The cap, usage limits and `--rounds` end the loop whatever the function does, and nothing is
+  pushed. An unconfirmed change needs `rounds.release(unconfirmed=True)`.
+- **The cap counts what the recipe reports** with `evolution.spend(usage, what)`. Report the model calls you add. The
+  loop says so when a round used a model and reported nothing.
+- **The function starts anew** when the command carries on after a cap or a limit, so its own counters do too.
+
+The ratings of a reflection that `choose_reflections` leaves out still count in the outline the curator sees. Leave its
+run out in `choose_runs` to keep it away from the curator altogether.
 
 ## The test split
 
 The loop never reads test: `Suite.evals("test")` refuses. Report on it once per release:
 
 ```sh
-honed benchmark test benchmarks/lab --image honed-legal --env-file ~/.config/honed/claude.env
+honed benchmark test benchmarks/lab
 ```
+
+It runs and grades as `setup` says, like the dev runs. `--model`, `--judge`, `--harness` and `--image` change that for
+once; the score then compares with no dev score.
 
 It first checks that the release quotes no test case. It then runs the split, records the result like any
 verification, and prints the pooled and all-pass rates. A second run on the same configuration is refused unless you
 pass `--again`, and every run stays recorded. A test split that is run often turns into a dev split.
+
+Curators and mergers do not see held-out results: `verifications.jsonl` in their clone lacks those runs. The branch
+keeps them, and so does the clone's git history, which an agent that can run git could still read.
 
 ## Replaying a fix
 
@@ -148,8 +292,8 @@ reads them. Such a fix can be measured on runs already made, without running the
 only:
 
 ```text
-honed benchmark replay benchmarks/lab .honed/cache/benchmarks/lab-dev/<content> \
-    --fix 'mkdir -p output && mv -n *.docx output/ 2>/dev/null; true' --image honed-legal
+honed benchmark replay benchmarks/lab .honed/cache/benchmarks/lab-dev/<content>-<setup> \
+    --fix 'mkdir -p output && mv -n *.docx output/ 2>/dev/null; true'
 ```
 
 Each run's project is copied, and the fix runs in the copy (writable, in Docker). The copy is graded again, and

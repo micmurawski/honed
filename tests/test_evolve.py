@@ -4,6 +4,7 @@ scripted runtimes, amend the proposal, apply it, and pick up a hand edit on the 
 import json
 import os
 import re
+import shutil
 import subprocess
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -12,10 +13,16 @@ import pytest
 
 from honed import evolve
 from honed.curation import Curator
+from honed.evolve.round import recipe_scales, record_uses
+from honed.evolve.strategy import load_recipe
 from honed.reflection import Reflector
-from honed.resources import AgentConfig, install
+from honed.resources import AgentConfig, CategoricalScale, ResourceTarget, install
+from honed.resources.journal import Journal
+from honed.resources.ratings import Decay
+from honed.sessions import Sessions, find_uses
 from honed.sessions.events import records
 
+from .sessions.test_reflections_index import reflection as indexed_reflection
 from .test_curation import ScriptedCurator, edit
 from .test_reflection import GOOD, SCHEMA, Scripted, answer
 
@@ -161,6 +168,69 @@ def test_discard_drops_the_proposal_and_its_edits(project):
     assert evolve.discard(project) == "1.0.1"
     assert git(workspace, "rev-parse", "--abbrev-ref", "HEAD") == "main"
     assert "max 3" in (workspace / "skills/retry/SKILL.md").read_text()
+
+
+def rejections(project):
+    from honed.resources.rejections import read_rejections
+
+    return read_rejections(project / WORKSPACE)
+
+
+def curating(prompts):
+    """A recipe whose curator keeps the configuration and notes the prompt it was given."""
+    from honed.curation import Curator
+
+    from .test_curation import ScriptedCurator
+
+    def propose(evolution):
+        runtime = ScriptedCurator(lambda root, tool: tool("finish", summary="Nothing."))
+        Curator(runtime=runtime).curate("Fix it.", [], evolution.candidate())
+        prompts.extend(runtime.sent)
+
+    return propose
+
+
+def test_a_discarded_proposal_and_its_reason_are_told_to_the_next_curator(project):
+    evolve.install_evolve_skill(project, "claude")
+    revision = AgentConfig.from_workspace(project / WORKSPACE).revision
+    evolve.run(project, recipe=scripted_recipe([("max 3", "max 2", "Two tries are enough")], {}))
+    evolve.discard(project, "We need the third try on CI")
+    (kept,) = rejections(project)
+    assert kept["reason"] == "discarded by the user: We need the third try on CI" and kept["base"] == "1.0.0"
+    assert kept["changes"] == [{"target": "skill:retry#Retry > Limits", "kind": "modified",
+                                "reason": "Two tries are enough"}]
+    assert git(project / WORKSPACE, "status", "--porcelain") == ""
+    assert AgentConfig.from_workspace(project / WORKSPACE).revision == revision  # Not part of the configuration.
+    prompts = []
+    evolve.run(project, recipe=curating(prompts))
+    (prompt,) = prompts
+    assert "## Changes rejected before" in prompt and "**REJECTED**" in prompt
+    assert "We need the third try on CI" in prompt and "Two tries are enough" in prompt
+
+    evolve.run(project, recipe=scripted_recipe([("ex1", "ex2", "Another example")], {}))
+    evolve.discard(project)
+    assert rejections(project)[1]["reason"] == "discarded by the user, who gave no reason"
+
+
+def test_what_a_round_refused_survives_its_proposal_whatever_becomes_of_it(project):
+    evolve.install_evolve_skill(project, "claude")
+
+    def propose(evolution):
+        from .pipelines import pipeline
+
+        worse, better = evolution.candidate("worse"), evolution.candidate("better")
+        pipeline(worse, ("max 3", "max 9", "More tries"))
+        evolution.reject(worse, "not better on lab-dev", score=(0.7, 0.8))
+        pipeline(better, ("ex1", "ex2", evolution.round))
+        return better.reload()
+
+    assert evolve.run(project, recipe=propose).version == "1.0.1"
+    assert rejections(project)[0]["score"] == {"candidate": 0.7, "release": 0.8}  # On the proposal…
+    evolve.discard(project, "No")
+    assert [r["reason"] for r in rejections(project)] == ["not better on lab-dev", "discarded by the user: No"]
+    assert evolve.run(project, recipe=propose).version == "1.0.1"
+    evolve.apply(project)  # …and main still moves forward to it.
+    assert len(rejections(project)) == 3
 
 
 def test_ignoring_leaves_the_installed_skill_alone(project):
@@ -422,7 +492,7 @@ def test_a_later_round_reuses_the_reflections_of_one_that_was_discarded(project,
     assert Path(again.progress).parent.name == f"{stamp}-3"
 
     recipe = project / ".claude/skills/evolve/prompts/reflect.md"  # A new question: reflect again.
-    recipe.write_text(recipe.read_text().replace("version: 1", "version: 2") + "\nAlso note anything slow.\n")
+    recipe.write_text(recipe.read_text().replace("version: 2", "version: 3") + "\nAlso note anything slow.\n")
     evolve.discard(project)
     evolve.run(project)
     assert len(reflected) == 6
@@ -540,6 +610,18 @@ def test_the_recipe_hands_reflectors_the_failure_findings_and_can_select_by_them
     recipe.write_text(recipe.read_text().replace('SELECT = "all"', 'SELECT = "findings"'))
     evolve.run(project)
     assert set(focused) == {"s5"}  # Only the session with findings is reflected on.
+    evolve.discard(project)
+
+    focused.clear()  # What the recipe's own function chooses, asked anew.
+    recipe.write_text(recipe.read_text().replace('SELECT = "findings"', 'SELECT = "all"').replace(
+        "    return sessions\n", "    return [s for s in sessions if s.metadata.native_id == 's2']\n"))
+    prompt = recipe.parent / "prompts" / "reflect.md"
+    prompt.write_text(re.sub(r"(?m)^version: .*$", "version: 99", prompt.read_text()) + "\nAsk anew.\n")
+    evolve.run(project)
+    assert set(focused) == {"s2"}
+    evolve.discard(project)
+    recipe.write_text(recipe.read_text().replace("    return reflections\n", "    return []\n"))
+    assert evolve.run(project).reason == "no reflection was chosen to curate from"
 
 
 def test_a_round_sources_existing_reflections_and_reflects_only_on_the_rest(project, monkeypatch):
@@ -620,6 +702,611 @@ def test_a_round_sources_existing_reflections_and_reflects_only_on_the_rest(proj
     evolve.run(project)
     assert handed == []  # Every session is covered now, by the first round's reflections too.
     evolve.discard(project)
-    prompt_file.write_text(prompt_file.read_text().replace("version: 1", "version: 2"))  # A new question.
+    prompt_file.write_text(prompt_file.read_text().replace("version: 2", "version: 3"))  # A new question.
     evolve.run(project)
     assert sorted(native for native, _, _ in handed) == ["s1", "s2", "s3"]
+
+
+def test_a_round_takes_reflections_made_before_a_hand_edit(project, monkeypatch):
+    """The edit moves a rated section down and rewrites another: ratings of the first count, at its new lines."""
+    import dataclasses
+
+    import honed.curation
+    import honed.reflection
+    from honed.reflection import Prompt
+
+    def lesson(*refs):
+        return {"reasoning": "r", "error_identification": "e", "root_cause_analysis": "c", "correct_approach": "a",
+                "key_insight": "k", "ratings": [{"ref": ref, "usefulness": "harmful"} for ref in refs]}
+
+    limits, examples = "skills/retry/SKILL.md#L17", "skills/retry/SKILL.md#L13"
+    handed: list = []
+    prompts: list = []
+
+    class ScriptedReflector:
+        def __init__(self, harness, **options):
+            pass
+
+        def handoff(self, prompt, history, agent, schema, **options):
+            handed.append(history.metadata.native_id)
+            made = Reflector(runtime=Scripted([lesson("skills/retry/SKILL.md#L19")])).reflect(prompt, agent, schema)
+            return dataclasses.replace(made, mode="handoff", evidence={
+                **made.evidence, "session": history.id, "to_event": history.events[-1].id})
+
+    def curator(harness, **options):
+        def script(root, tool):
+            edit(root, "max 3", "max 2")
+            assert not tool("commit_change", message="Two tries are enough")["error"]
+            tool("finish", summary="Lowered the limit.")
+
+        class Recording(Curator):
+            def curate(self, prompt, reflections, candidate, **kwargs):
+                prompts.extend(reflections)
+                return super().curate(prompt, reflections, candidate, **kwargs)
+
+        return Recording(runtime=ScriptedCurator(script))
+
+    monkeypatch.setattr(honed.reflection, "Reflector", ScriptedReflector)
+    monkeypatch.setattr(honed.curation, "Curator", curator)
+    evolve.install_evolve_skill(project, "claude")
+    release = AgentConfig.from_workspace(project / WORKSPACE)
+    lines = release.files().files["skills/retry/SKILL.md"].splitlines()
+    assert (lines[16], lines[12]) == ("max 3", "ex1")
+    prompt = Prompt.load(project / ".claude/skills/evolve/prompts/reflect.md")
+    store = next((Path(os.environ["CLAUDE_CONFIG_DIR"]) / "projects").iterdir())
+    with Sessions() as index:
+        index.add(store, harness="claude")
+        for native, refs in (("s1", (limits,)), ("s2", (examples, limits)), ("s3", (examples,))):
+            session = index.get(native)
+            made = Reflector(runtime=Scripted([lesson(*refs)])).reflect(prompt, release, evolve.SCHEMA)
+            index.add_reflection(dataclasses.replace(made, mode="in-session", evidence={
+                **made.evidence, "native_session": native, "to_event": session.events[-1].id}))
+
+    installed = project / ".claude/skills/retry/SKILL.md"
+    installed.write_text(installed.read_text().replace("ex1", "ex1\n\nex2"))
+    proposal = evolve.run(project)
+    assert proposal.drift and proposal.version == "1.0.1"
+    assert handed == ["s3"]  # All it rated was rewritten.
+    carried = {len(r.evidence["carried"]["dropped"]): r for r in prompts if "carried" in r.evidence}
+    assert set(carried) == {0, 1} and carried[1].evidence["carried"]["dropped"] == [examples]
+    for reflection in carried.values():
+        assert [str(item.ref) for item in reflection] == ["skills/retry/SKILL.md#L19"]
+        assert reflection.evidence["carried"]["from"] == release.revision
+    log = Path(proposal.progress).with_name("round.log").read_text()
+    assert "2 covered, 0 partly covered, 1 not reflected on" in log and f"(left out: {examples})" in log
+    report = Path(proposal.report).read_text()
+    assert f"Made on {release.revision}, before the configuration was edited by hand" in report
+    evolve.discard(project)
+
+    handed.clear()  # A second edit, elsewhere: what was carried is carried again, and the round's own is too.
+    prompts.clear()
+    installed.write_text(installed.read_text().replace("Use retries.", "Use retries, sparingly."))
+    evolve.run(project)
+    assert handed == [] and len(prompts) == 3 and all(r.evidence["carried"] for r in prompts)
+
+
+RECIPE = """
+from honed.evolve import FAILURE_MODES, SCHEMA, USEFULNESS
+from honed.resources import CategoricalScale
+from honed.resources.ratings import Decay
+
+IMPORTANCE = CategoricalScale("importance", {"low": "hardly matters", "high": "decides the outcome"})
+
+
+def usefulness(**options):
+    return CategoricalScale("usefulness", ["harmful", "helpful"], **options)
+
+
+def propose(evolution):
+    return None
+"""
+DECAY = 'usefulness(decay={"harmful": Decay(after=3)})'
+
+
+def recipe_with(folder, text):
+    path = folder / "evolve.py"
+    path.write_text(f"{RECIPE}\n{text}\n")
+    return path
+
+
+def test_a_recipe_can_name_the_scales_it_rates_on(tmp_path):
+    module = load_recipe(recipe_with(tmp_path, "SCALES = (IMPORTANCE,)"))
+    assert recipe_scales(module) == [module.IMPORTANCE]  # Exactly those: not its other scales, nor the schema's.
+
+
+def test_a_recipe_without_scales_rates_on_its_own_then_its_schemas(tmp_path):
+    module = load_recipe(recipe_with(tmp_path, f"del USEFULNESS, FAILURE_MODES\nDECAYING = {DECAY}"))
+    assert recipe_scales(module) == [module.IMPORTANCE, module.DECAYING, evolve.FAILURE_MODES]
+
+
+def test_two_scales_of_a_recipe_with_one_name_are_refused_when_either_decays(tmp_path):
+    for text in (f"DECAYING = {DECAY}", f"del USEFULNESS\nDECAYING = {DECAY}\nPLAIN = usefulness()"):
+        path = recipe_with(tmp_path, text)
+        with pytest.raises(ValueError, match="two different scales .*'usefulness'.* set SCALES"):
+            recipe_scales(load_recipe(path))
+        recipe_with(tmp_path, f"{text}\nSCALES = [DECAYING]")
+        module = load_recipe(path)
+        assert recipe_scales(module) == [module.DECAYING]
+    module = load_recipe(recipe_with(tmp_path, f"del USEFULNESS\nDECAYING = {DECAY}\nALIAS = DECAYING"))
+    assert module.DECAYING in recipe_scales(module)  # One scale under two names is no conflict.
+
+
+def test_two_scales_of_a_recipe_with_one_name_are_accepted_when_neither_decays(tmp_path):
+    module = load_recipe(recipe_with(tmp_path, "del USEFULNESS\nOLD = usefulness()\n"
+                                               "from honed.evolve import USEFULNESS"))
+    assert recipe_scales(module) == [evolve.FAILURE_MODES, module.IMPORTANCE, evolve.USEFULNESS]  # As the report did.
+
+
+def reported_scales(proposal):
+    page = Path(proposal.report).read_text()
+    data = json.loads(re.search(r'id="honed-data">(.*?)</script>', page, re.DOTALL)[1])
+    return {scale["name"]: (scale["labels"], scale["meanings"]) for scale in data["scales"]}
+
+
+def test_a_rounds_report_has_the_scales_of_its_recipe_whatever_they_are_called(project, tmp_path):
+    from honed.resources import CategoricalScale
+
+    evolve.install_evolve_skill(project, "claude")
+    path = recipe_with(tmp_path, "from tests.test_evolve import scripted_recipe\n"
+                                 "propose = scripted_recipe([('max 3', 'max 2', 'Two tries')], {})")
+    importance = (["low", "high"], {"low": "hardly matters", "high": "decides the outcome"})
+    reported = reported_scales(evolve.run(project, recipe=path))
+    assert reported["importance"] == importance and "failure_mode" in reported
+    evolve.discard(project)
+
+    given = CategoricalScale("speed", {"slow": "took long", "fast": "took no time"})
+    speed = (["slow", "fast"], {"slow": "took long", "fast": "took no time"})
+    reported = reported_scales(evolve.run(project, recipe=path, scales=[given]))
+    assert reported["speed"] == speed and "importance" not in reported  # Those given win over the recipe's.
+    evolve.discard(project)
+
+    function = scripted_recipe([("max 3", "max 2", "Two tries")], {})
+    assert set(reported_scales(evolve.run(project, recipe=function, scales=[given]))) == {"speed", "usefulness"}
+
+
+def test_a_recipe_whose_scales_conflict_stops_the_round_before_anything_is_recorded(project, tmp_path):
+    evolve.install_evolve_skill(project, "claude")
+    head = git(project / WORKSPACE, "rev-parse", "HEAD")
+    installed = project / ".claude/skills/retry/SKILL.md"
+    installed.write_text(installed.read_text().replace("ex1", "ex1, by hand"))
+    with pytest.raises(ValueError, match="set SCALES"):
+        evolve.run(project, recipe=recipe_with(tmp_path, f"DECAYING = {DECAY}"))
+    assert git(project / WORKSPACE, "rev-parse", "HEAD") == head  # Not even the hand edit.
+    assert not (project / ".honed/cache/round.json").exists() and not (project / ".honed/cache/rounds").exists()
+
+
+DECAYING = CategoricalScale("usefulness", ["harmful", "helpful"], decay={"harmful": Decay(after=3)})
+READ_RETRY = ("Read", {"file_path": ".claude/skills/retry/SKILL.md"})
+
+
+def recorded_uses(workspace):
+    """The use lines of the journal in ``workspace``, in the order the sessions ended."""
+    return Journal.load(workspace / "journal.jsonl").uses
+
+
+def round_log(proposal):
+    return (Path(proposal.progress).parent / "round.log").read_text()
+
+
+def write_session(tmp_path, project, native, timestamp, *calls):
+    """A Claude session of ``project``: a prompt, then ``calls`` (a tool's name and arguments) with their results."""
+    common = {"sessionId": native, "cwd": str(project.resolve())}
+    if timestamp:
+        common["timestamp"] = timestamp
+    lines = [{**common, "type": "user", "message": {"role": "user", "content": "Go on"}}]
+    for number, (name, arguments) in enumerate(calls):
+        call = {"type": "tool_use", "id": f"{native}-{number}", "name": name, "input": arguments}
+        result = {"type": "tool_result", "tool_use_id": f"{native}-{number}", "content": "done"}
+        lines.append({**common, "type": "assistant", "message": {"role": "assistant", "content": [call]}})
+        lines.append({**common, "type": "user", "message": {"role": "user", "content": [result]}})
+    (store,) = (tmp_path / "claude-home/projects").iterdir()
+    (store / f"{native}.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines))
+
+
+def test_a_round_with_a_decaying_scale_records_the_uses_of_earlier_sessions_on_main(project, tmp_path):
+    evolve.install_evolve_skill(project, "claude")
+    workspace = project / WORKSPACE
+    write_session(tmp_path, project, "reader", "2099-01-01T11:00:00Z", READ_RETRY)
+    write_session(tmp_path, project, "older", "2020-01-01T10:00:00Z", READ_RETRY)  # Than the workspace: no version.
+    evolve.run(project, recipe=scripted_recipe([], {}))  # Before the recipe has a decaying scale.
+    assert recorded_uses(workspace) == []
+
+    installed = project / ".claude/skills/retry/SKILL.md"
+    installed.write_text(installed.read_text().replace("ex1", "ex1, by hand"))
+    seen = {}
+    propose = scripted_recipe([("max 3", "max 2", "Two tries")], {})
+
+    def recipe(evolution):
+        seen["release"] = evolution.release.journal.uses
+        candidate = propose(evolution)
+        seen["candidate"] = recorded_uses(candidate.workspace)
+        return candidate
+
+    proposal = evolve.run(project, recipe=recipe, scales=[DECAYING])
+    assert proposal.version == "1.0.1" and proposal.drift == ("modified skill:retry#Retry > Examples",)
+    assert git(workspace, "diff", "--name-only", "main~1", "main") == "journal.jsonl"  # After the drift's commit.
+    assert "recorded the uses of 4 session(s)" in round_log(proposal)
+    evolve.discard(project)
+    lines = recorded_uses(workspace)  # Still on main.
+    assert len({line.session for line in lines}) == len(lines) == 4  # Not the /evolve run, nor the older one.
+    assert seen["release"] == seen["candidate"] == lines
+    reader = lines[-1]
+    assert reader.ended_at.isoformat() == "2099-01-01T11:00:00+00:00"
+    assert ResourceTarget(kind="skill", name="retry").id in reader.uses
+    assert all(signals == ["read"] for signals in reader.uses.values())
+    assert all(line.uses == {} for line in lines[:3])
+    assert all(line.revision.startswith("1.0.0@rev_") for line in lines)
+
+    write_session(tmp_path, project, "next", "2099-01-01T12:00:00Z")
+    nothing = evolve.run(project, recipe=scripted_recipe([], {}), scales=[DECAYING])
+    assert nothing.version is None and "recorded the uses of 1 session(s)" in round_log(nothing)
+    assert git(workspace, "rev-parse", "--abbrev-ref", "HEAD") == "main" and len(recorded_uses(workspace)) == 5
+    head = git(workspace, "rev-parse", "main")
+    again = evolve.run(project, recipe=scripted_recipe([], {}), scales=[DECAYING])
+    assert "recorded the uses of 0 session(s)" in round_log(again)
+    assert git(workspace, "rev-parse", "main") == head  # Nothing new, so no commit.
+
+
+def test_apply_writes_the_ratings_as_the_installed_recipes_scales_decay(project, tmp_path):
+    evolve.install_evolve_skill(project, "claude")
+    write_session(tmp_path, project, "reader", "2099-01-01T11:00:00Z", READ_RETRY)
+    recipe_with(project / ".claude/skills/evolve",
+                "from tests.test_evolve import scripted_recipe\n"
+                "propose = scripted_recipe([('ex1', 'ex2', 'A better example')], {})\n"  # Not the rated section.
+                "SCALES = [usefulness(decay={'harmful': Decay(half_life=1)})]")
+    assert evolve.run(project).version == "1.0.1"
+    assert evolve.apply(project).version == "1.0.1"
+    assert "] (harmful: 0.5, helpful: 0)\n" in (project / WORKSPACE / "RATINGS.md").read_text()
+
+
+@pytest.mark.parametrize("broken", [None, "raise RuntimeError('broken')", "propose = None", "not python",
+                                    f"DECAYING = {DECAY}"])
+def test_apply_without_a_recipe_that_loads_writes_every_rating(project, broken):
+    evolve.install_evolve_skill(project, "claude")
+    evolve.run(project, recipe=scripted_recipe([("ex1", "ex2", "A better example")], {}), scales=[DECAYING])
+    folder = project / ".claude/skills/evolve"
+    if broken is None:
+        (folder / "evolve.py").unlink()
+    else:
+        recipe_with(folder, broken)
+    assert evolve.apply(project).version == "1.0.1"
+    assert "] (harmful: 1)\n" in (project / WORKSPACE / "RATINGS.md").read_text()
+
+
+def test_the_packaged_recipe_and_an_estimate_record_no_uses(project):
+    evolve.install_evolve_skill(project, "claude")
+    workspace = project / WORKSPACE
+    head = git(workspace, "rev-parse", "main")
+    recipe = project / ".claude/skills/evolve/evolve.py"
+    recipe.write_text(recipe.read_text().replace("MIN_SESSIONS = 3", "MIN_SESSIONS = 9"))  # It stops there.
+    assert "9 needed" in evolve.run(project).reason
+    assert git(workspace, "rev-parse", "main") == head and recorded_uses(workspace) == []
+    estimated = evolve.run(project, scales=[DECAYING], estimate_only=True)
+    assert "recorded" not in round_log(estimated)
+    assert git(workspace, "rev-parse", "main") == head and recorded_uses(workspace) == []
+
+
+def test_a_stopped_round_with_a_decaying_scale_is_resumed_and_records_nothing_more(project, tmp_path):
+    evolve.install_evolve_skill(project, "claude")
+    workspace = project / WORKSPACE
+    seen = []
+
+    def recipe(evolution):
+        candidate = evolution.candidate()
+        if not seen:
+            candidate.add_reflection(Reflector(runtime=Scripted(answer(GOOD))).reflect("Review.", candidate, SCHEMA))
+        seen.append((evolution.round, candidate.workspace, len(candidate.reload().journal.reflections)))
+        if len(seen) == 1:
+            raise RuntimeError("stopped")
+        return evolution.nothing("nothing to change")
+
+    with pytest.raises(RuntimeError, match="stopped"):
+        evolve.run(project, recipe=recipe, scales=[DECAYING])
+    head, lines = git(workspace, "rev-parse", "main"), recorded_uses(workspace)
+    assert len(lines) == 3
+    write_session(tmp_path, project, "since", "2099-01-01T12:00:00Z")
+    evolve.run(project, recipe=recipe, scales=[DECAYING])
+    assert seen[1] == seen[0] and seen[0][2] == 1  # The same candidate, with what was recorded in it.
+    assert git(workspace, "rev-parse", "main") == head and recorded_uses(workspace) == lines
+    evolve.run(project, recipe=recipe, scales=[DECAYING])  # The next round records the session since.
+    assert seen[2][0] != seen[0][0] and len(recorded_uses(workspace)) == 4
+
+
+def test_a_session_without_a_recorded_end_is_not_recorded(project, tmp_path):
+    evolve.install_evolve_skill(project, "claude")
+    workspace = project / WORKSPACE
+    write_session(tmp_path, project, "undated", None, READ_RETRY)
+    with Sessions(tmp_path / "index.sqlite") as sessions:
+        sessions.add_harness_store("claude", project)
+        undated = sessions.get("undated").id
+        sessions.add_reflection(indexed_reflection("r1", session=undated, mode="handoff",  # So its version is known.
+                                                   revision=AgentConfig.from_workspace(workspace).revision))
+        assert undated in {item.session for item in find_uses(sessions, project, workspace)}
+        assert record_uses(sessions, project, workspace, "claude") == 3
+        assert undated not in {line.session for line in recorded_uses(workspace)}
+        assert git(workspace, "status", "--porcelain") == ""
+
+
+def test_a_harness_without_use_detection_records_nothing_and_the_log_says_so(agent, tmp_path, monkeypatch):
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex-home"))
+    root = tmp_path / "app"
+    root.mkdir()
+    git(root, "init", "-q", "-b", "main")
+    install(agent, "codex", root)
+    evolve.install_evolve_skill(root, "codex")
+    head = git(root / WORKSPACE, "rev-parse", "main")
+    result = evolve.run(root, recipe=lambda evolution: evolution.nothing("nothing to change"), scales=[DECAYING])
+    assert "no uses recorded: they are not detected in codex sessions yet" in round_log(result)
+    assert git(root / WORKSPACE, "rev-parse", "main") == head and recorded_uses(root / WORKSPACE) == []
+
+
+GUIDE = Path(__file__).resolve().parents[1] / "docs/guides/evolve-skill.md"
+
+
+def turn_decay_on_as_the_guide_says(project):
+    """Add the guide's code to the project's installed recipe, below its imports; returns the recipe's path."""
+    (code,) = [block for block in re.findall(r"```python\n(.*?)```", GUIDE.read_text(), re.DOTALL)
+               if "USEFULNESS = CategoricalScale(" in block]
+    recipe = project / ".claude/skills/evolve/evolve.py"
+    text = recipe.read_text()
+    assert text.count("\nPROMPTS = ") == 1  # The first line after the imports.
+    recipe.write_text(text.replace("\nPROMPTS = ", f"\n{code}\nPROMPTS = "))
+    return recipe
+
+
+def test_the_guides_recipe_has_a_scale_that_decays(project):
+    evolve.install_evolve_skill(project, "claude")
+    scales = {scale.name: scale for scale in recipe_scales(load_recipe(turn_decay_on_as_the_guide_says(project)))}
+    assert set(scales) == {"usefulness", "failure_mode"} and not scales["failure_mode"].decays
+    usefulness = scales["usefulness"]
+    assert [usefulness.decay_of("harmful").weight(uses) for uses in (0, 2, 3)] == [1, 1, 0]
+    assert usefulness.decay_of("neutral") is None and usefulness.decay_of("helpful") is None
+    assert usefulness.json_schema() == evolve.USEFULNESS.json_schema()  # Otherwise the packaged scale.
+
+
+@pytest.mark.parametrize("later, dropped", [(3, True), (2, False)])
+def test_with_the_guides_recipe_three_later_uses_drop_a_harmful_rating(project, monkeypatch, tmp_path, later, dropped):
+    import dataclasses
+
+    from click.testing import CliRunner
+
+    import honed.curation
+    import honed.reflection
+    from honed.cli import main
+
+    from .test_curation import files
+
+    harmful = {"ref": "skills/retry/SKILL.md#L17", "usefulness": "harmful"}  # Retry > Limits
+    helpful = {"ref": "skills/retry/SKILL.md#L13", "usefulness": "helpful"}  # Retry > Examples
+    curators, clone = [], {}
+
+    class ScriptedReflector:  # Finds the limit harmful in one session only.
+        def __init__(self, harness, **options):
+            pass
+
+        def handoff(self, prompt, session, agent, schema, *, provenance=None, focus=None, judged_from=None):
+            lesson = {"reasoning": "r", "error_identification": "e", "root_cause_analysis": "c",
+                      "correct_approach": "a", "key_insight": "k",
+                      "ratings": [harmful if session.metadata.native_id == "judged" else helpful]}
+            reflection = Reflector(runtime=Scripted([lesson])).reflect(prompt, agent, schema)
+            return dataclasses.replace(reflection, evidence={"session": session.id})
+
+    def curator(harness, **options):
+        def script(root, tool):
+            clone.update(files(root))
+            edit(root, "Use retries.", "Use few retries.")  # Neither of the rated sections.
+            assert not tool("commit_change", message="Say how many")["error"]
+            tool("finish", summary="Done.")
+
+        curators.append(ScriptedCurator(script))
+        return Curator(runtime=curators[-1])
+
+    def command(*arguments):
+        result = CliRunner().invoke(main, ["evolve", "--project", str(project), *arguments])
+        assert result.exit_code == 0, result.output
+        return json.loads(result.stdout)
+
+    monkeypatch.setattr(honed.reflection, "Reflector", ScriptedReflector)
+    monkeypatch.setattr(honed.curation, "Curator", curator)
+    evolve.install_evolve_skill(project, "claude")
+    turn_decay_on_as_the_guide_says(project)
+    write_session(tmp_path, project, "judged", "2099-01-01T11:00:00Z", READ_RETRY)  # Its own use does not count.
+    for number in range(later):
+        write_session(tmp_path, project, f"later{number}", f"2099-01-01T1{number + 2}:00:00Z", READ_RETRY)
+
+    assert command("--json")["version"] == "1.0.1"
+    (message,) = curators[0].sent
+    seen = "\n".join(clone.values())
+    assert "**helpful**" in message and '"helpful"' in seen
+    assert ("**harmful**" in message, "harmful: 1" in message, '"harmful"' in seen) == (not dropped,) * 3
+
+    assert command("apply", "--json")["version"] == "1.0.1"
+    workspace = project / WORKSPACE
+    released = Journal.load(workspace / "journal.jsonl")
+    (rating,) = [rating for rating in released.ratings() if rating.value == "harmful"]
+    assert str(rating.target) == "skill:retry#Retry > Limits"
+    assert len(released.uses) == 4 + later  # The fixture's three sessions, the judged one and the later ones.
+    ratings = (workspace / "RATINGS.md").read_text()
+    assert f"helpful: {3 + later})" in ratings and ("harmful: 1" in ratings) == (not dropped)
+
+
+def test_a_release_that_was_not_installed_is_finished_by_apply_and_never_undone(project, monkeypatch):
+    evolve.install_evolve_skill(project, "claude")
+    recipe = scripted_recipe([("max 3", "max 2", "Two tries")], {})
+    evolve.run(project, recipe=recipe)
+
+    def stop(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patched, pytest.raises(KeyboardInterrupt):
+        patched.setattr(AgentConfig, "install", stop)
+        evolve.apply(project)
+    for command in (lambda: evolve.run(project, recipe=recipe), lambda: evolve.rollback(project, "1.0.1")):
+        with pytest.raises(ValueError, match="1.0.1 was released but not installed: run `honed evolve apply`"):
+            command()
+    assert evolve.apply(project).version == "1.0.1"
+    assert "max 2" in (project / ".claude/skills/retry/SKILL.md").read_text()
+    with pytest.raises(ValueError, match="no proposal is open"):
+        evolve.apply(project)
+
+
+def test_a_proposal_whose_main_moved_leaves_no_release_that_blocks_the_next(project):
+    evolve.install_evolve_skill(project, "claude")
+    workspace, recipe = project / WORKSPACE, scripted_recipe([("max 3", "max 2", "Two tries")], {})
+    evolve.run(project, recipe=recipe)
+    moved = git(workspace, "-c", "user.name=t", "-c", "user.email=t@t", "commit-tree", "main^{tree}", "-p", "main",
+                "-m", "moved")
+    git(workspace, "branch", "-f", "main", moved)
+    with pytest.raises(ValueError, match="main moved"):
+        evolve.apply(project)
+    evolve.discard(project)
+    evolve.run(project, recipe=recipe)
+    assert evolve.apply(project).version == "1.0.1"
+
+
+@pytest.fixture
+def proposed(project, tmp_path, monkeypatch):
+    """A project with a remote and an open proposal: its recipe, and a function that puts all of it back as it was."""
+    for key, value in (("COUNT", "1"), ("KEY_0", "protocol.file.allow"), ("VALUE_0", "always")):
+        monkeypatch.setenv(f"GIT_CONFIG_{key}", value)
+    shared, saved = tmp_path / "workspace.git", tmp_path / "saved"
+    git(tmp_path, "init", "-q", "--bare", str(shared))
+    evolve.install_evolve_skill(project, "claude", remote=str(shared))
+    recipe = scripted_recipe([("max 3", "max 2", "Two tries")], {})
+    evolve.run(project, recipe=recipe)
+    for name, folder in (("project", project), ("shared", shared)):
+        shutil.copytree(folder, saved / name, symlinks=True)
+
+    def restore():
+        for name, folder in (("project", project), ("shared", shared)):
+            shutil.rmtree(folder)
+            shutil.copytree(saved / name, folder, symlinks=True)
+
+    return recipe, shared, restore
+
+
+def stopping_at(monkeypatch, step):
+    """Stop at the git command, or the install, number ``step`` of those that change something; None: count them."""
+    import honed.evolve.round as round_module
+    import honed.resources.git as git_module
+
+    made, real_git, real_install = [], git_module._git, AgentConfig.install
+
+    def count(what):
+        if len(made) == step:
+            raise KeyboardInterrupt
+        made.append(what)
+
+    def stopped_git(repo, *args, **kwargs):
+        verb = next(arg for arg in args if not arg.startswith("-") and "=" not in arg)
+        if verb in {"add", "commit", "branch", "checkout", "reset", "push"}:
+            count(verb)
+        return real_git(repo, *args, **kwargs)
+
+    def stopped_install(*args, **kwargs):
+        count("install")
+        return real_install(*args, **kwargs)
+
+    monkeypatch.setattr(git_module, "_git", stopped_git)
+    monkeypatch.setattr(round_module, "_git", stopped_git)
+    monkeypatch.setattr(AgentConfig, "install", stopped_install)
+    return made
+
+
+def released(project, shared, version="1.0.1"):
+    """The project is on ``version``, whole: installed, pushed, and nothing of the release left over."""
+    workspace = project / WORKSPACE
+    status = evolve.status(project)
+    assert (status["installed"], status["proposal"], status["unfinished"]) == (version, None, None)
+    assert "max 2" in (project / ".claude/skills/retry/SKILL.md").read_text()
+    assert git(workspace, "status", "--porcelain") == "" and git(workspace, "branch", "--show-current") == "main"
+    assert git(workspace, "branch", "--list", "proposal/*") == ""
+    assert git(shared, "rev-parse", "main") == git(workspace, "rev-parse", "main")
+    assert git(shared, "rev-parse", f"release/{version}") == git(workspace, "rev-parse", f"release/{version}")
+    assert not (project / ".honed/cache/apply.json").exists()
+
+
+@pytest.mark.parametrize("way", ["apply", "discard"])
+def test_apply_can_be_repeated_or_discarded_wherever_it_stopped(project, proposed, monkeypatch, way):
+    recipe, shared, restore = proposed
+    with monkeypatch.context() as patched:
+        steps = stopping_at(patched, None)
+        evolve.apply(project)
+    released(project, shared)
+    assert {"commit", "branch", "checkout", "install", "push"} <= set(steps)
+    commits = git(shared, "rev-list", "--count", "main")
+    for step, name in enumerate(steps):
+        restore()
+        with monkeypatch.context() as patched, pytest.raises(KeyboardInterrupt):
+            stopping_at(patched, step)
+            evolve.apply(project)
+        if way == "discard":
+            try:
+                evolve.discard(project)
+            except ValueError as error:  # Too late: main has it.
+                assert re.search("released already|no proposal is open", str(error)), (step, name)
+            else:
+                assert git(project / WORKSPACE, "branch", "--list", "release/*", "proposal/*") == "", (step, name)
+                evolve.run(project, recipe=recipe)
+        assert evolve.apply(project).version == "1.0.1", (step, name)
+        released(project, shared)
+        if way == "apply":
+            assert git(shared, "rev-list", "--count", "main") == commits, (step, name)  # Nothing made twice.
+
+
+def test_a_failed_push_is_tried_again_and_one_held_back_is_not_made_unasked(project, proposed):
+    _, shared, restore = proposed
+    away = shared.with_name("away.git")
+    shared.rename(away)
+    with pytest.raises(ValueError, match="released and installed, but not pushed"):
+        evolve.apply(project)
+    away.rename(shared)
+    assert evolve.apply(project).pushed == str(shared)
+    released(project, shared)
+
+    restore()
+    assert evolve.apply(project, push=False).pushed is None
+    with pytest.raises(ValueError, match="no proposal is open.*apply --push"):
+        evolve.apply(project)
+    assert evolve.apply(project, push=True).pushed == str(shared)
+    released(project, shared)
+    with pytest.raises(ValueError, match="no proposal is open; run `honed evolve` first$"):
+        evolve.apply(project, push=True)
+
+
+def test_a_half_made_release_that_was_amended_is_released_with_the_amendment(project, proposed, monkeypatch):
+    _, shared, _ = proposed
+    with monkeypatch.context() as patched, pytest.raises(KeyboardInterrupt):
+        made = stopping_at(patched, 4)
+        evolve.apply(project)
+    assert "commit" in made
+    workspace = project / WORKSPACE
+    edit(workspace, "max 2", "max 2, then report")
+    evolve.amend(project, "Say what follows")
+    evolve.apply(project)
+    released(project, shared)
+    assert "then report" in (project / ".claude/skills/retry/SKILL.md").read_text()
+
+
+def test_someones_edits_are_never_taken_for_a_half_made_release(project, proposed):
+    workspace = project / WORKSPACE
+    manifest = json.loads((workspace / "agent.json").read_text())
+    (workspace / "agent.json").write_text(json.dumps({**manifest, "version": "1.0.1", "ignore": ["skill:mine"]}))
+    with pytest.raises(ValueError, match="amend or undo"):
+        evolve.apply(project)
+    assert "skill:mine" in (workspace / "agent.json").read_text()
+
+
+def test_rollback_to_the_first_version_and_one_that_stopped(project, proposed, monkeypatch):
+    evolve.apply(project)
+    with pytest.raises(ValueError, match="no release 9.9.9; there are 1.0.0, 1.0.1"):
+        evolve.rollback(project, "9.9.9")
+    with monkeypatch.context() as patched, pytest.raises(KeyboardInterrupt):
+        patched.setattr(AgentConfig, "install", lambda *args, **kwargs: (_ for _ in ()).throw(KeyboardInterrupt))
+        evolve.rollback(project, "1.0.0")
+    assert evolve.status(project)["unfinished"] == "1.0.2"
+    done = evolve.apply(project)
+    assert done.version == "1.0.2" and done.pushed is None  # As the rollback, which pushes nothing.
+    assert "max 3" in (project / ".claude/skills/retry/SKILL.md").read_text()
+    assert evolve.rollback(project, "1.0.1").version == "1.0.3"
+    assert "max 2" in (project / ".claude/skills/retry/SKILL.md").read_text()

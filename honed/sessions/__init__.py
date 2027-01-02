@@ -32,22 +32,31 @@ from .models import (
     SourceReference,
     SyncReport,
 )
+from .rules import Rule, RuleError, RuleResult, check_rules, load_rules
 from .session import EventSequence, Results, SearchHit, Session, SessionView, Trajectory, TrajectorySplit
 from .sessions import Sessions, default_index, detect_harness
 from .threads import AgentThread, Thread, ThreadFamily, ThreadMatch
 from .trajectories import split_trajectories
+from .uses import Activity, Call, Detector, ReadDetector, SessionUses, SkillDetector, Use, UseFinder, find_uses
 
 __all__ = [
     "FORMATS",
     "INSTALLABLE",
+    "Activity",
     "AgentThread",
+    "Call",
     "DecisionTrace",
+    "Detector",
     "Event",
     "EventSequence",
     "Export",
     "IndexHit",
     "InstalledSession",
+    "ReadDetector",
     "Results",
+    "Rule",
+    "RuleError",
+    "RuleResult",
     "Run",
     "RunTrace",
     "SearchFilters",
@@ -58,8 +67,10 @@ __all__ = [
     "SessionAlreadyInstalled",
     "SessionIndex",
     "SessionMetadata",
+    "SessionUses",
     "SessionView",
     "Sessions",
+    "SkillDetector",
     "SourceConfig",
     "SourceReference",
     "SyncReport",
@@ -69,16 +80,21 @@ __all__ = [
     "Trajectory",
     "TrajectorySplit",
     "UnsupportedConversion",
+    "Use",
+    "UseFinder",
     "WeightedActivity",
     "WeightedPattern",
     "WeightedPatternView",
     "WeightedTransition",
     "WorkGraph",
+    "check_rules",
     "default_index",
     "detect_harness",
     "evidence_to_markdown",
     "export_events",
+    "find_uses",
     "install_export",
+    "load_rules",
     "scanner",
     "split_trajectories",
 ]

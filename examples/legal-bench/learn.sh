@@ -3,7 +3,7 @@
 # version of its configuration from its own reflections. No score is involved.
 #
 #   bash examples/legal-bench/learn.sh FOLDER --model MODEL [--tasks N] [--evolve-every N] [--seed N]
-#                                      [--seed-config lab-parity|bare] [--timeout SECONDS] [--arm NAME]
+#                                      [--seed-config lab-parity|bare] [--timeout SECONDS] [--arm NAME] [--recipe FILE]
 #
 # FOLDER is the experiment's, outside this repository. The same command continues an experiment that stopped, and shows
 # the result of a finished one. Exit status 0 means that learning is finished.

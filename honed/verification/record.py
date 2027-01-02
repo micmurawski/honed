@@ -16,12 +16,11 @@ from typing import Any
 
 from honed.resources.agent import AgentConfig
 from honed.resources.git import _git, commit
-from honed.resources.workspace import GITATTRIBUTES
+from honed.resources.workspace import append_record
 
 from .verifier import Benchmark
 
 VERIFICATIONS_FILE = "verifications.jsonl"
-UNION_MERGE = f"{VERIFICATIONS_FILE} merge=union"
 
 
 def verification_record(benchmark: Benchmark, candidate: AgentConfig, baseline: AgentConfig | None, *,
@@ -61,17 +60,10 @@ def record_verification(agent: AgentConfig, record: dict[str, Any], *, commit_it
     root = agent.workspace
     if root is None:
         raise ValueError("recording a verification needs an agent read from a workspace")
-    path = Path(root) / VERIFICATIONS_FILE
-    with path.open("a", encoding="utf-8", newline="") as stream:
-        stream.write(json.dumps(record, ensure_ascii=False, sort_keys=True) + "\n")
-    attributes = Path(root) / GITATTRIBUTES
-    text = attributes.read_text(encoding="utf-8") if attributes.is_file() else ""
-    if UNION_MERGE not in (line.strip() for line in text.splitlines()):
-        attributes.write_text(text + ("" if not text or text.endswith("\n") else "\n") + UNION_MERGE + "\n",
-                              encoding="utf-8")
+    written = append_record(Path(root), VERIFICATIONS_FILE, record)
     if not commit_it:
         return None
-    _git(root, "add", "--", VERIFICATIONS_FILE, GITATTRIBUTES)
+    _git(root, "add", "--", *written)
     pass_rate = record["run_summary"][WITH]["pass_rate"]["mean"]
     missing = sum(record.get("no_result", {}).values())
     return commit(root, f"Verify {record['skill']}: pass rate {pass_rate:.0%} over {record['runs']} run(s)"
@@ -94,6 +86,21 @@ def all_verifications(agent: AgentConfig) -> list[dict[str, Any]]:
 def same_content(revision: str | None, other: str | None) -> bool:
     """Whether two revisions (``version@rev_<hash>``) are the same configuration, whatever their versions say."""
     return bool(revision and other) and str(revision).rsplit("@", 1)[-1] == str(other).rsplit("@", 1)[-1]
+
+
+def without_held_out(text: str) -> str:
+    """A ``verifications.jsonl`` text without its held-out runs, for an agent that changes the configuration: a test
+    score it can read is a score it can fit. Every other line is kept as it is."""
+    return "\n".join(line for line in text.split("\n") if not _held_out(line))
+
+
+def _held_out(line: str) -> bool:
+    try:
+        record = json.loads(line)
+    except ValueError:
+        return False
+    benchmark = record.get("benchmark") if isinstance(record, dict) else None
+    return isinstance(benchmark, dict) and bool(benchmark.get("held_out"))
 
 
 def load_verifications(text: str) -> list[dict[str, Any]]:

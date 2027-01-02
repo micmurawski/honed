@@ -152,15 +152,15 @@ def test_the_lineage_scores_benchmark_runs_as_the_loop_does_and_marks_held_out_o
 
     merged = Merger(runtime=ScriptedCurator(merger)).merge("Merge.", [candidates.one, candidates.two]).agent
 
-    def bench(agent, passes, split):  # Two trials of one case: the first `passes` of them pass.
+    def bench(agent, passes, split, **weights):  # Two trials of one case: the first `passes` of them pass.
         runs = [Run(1, WITH_SKILL, i, tmp_path, Grading([AssertionResult("works", i <= passes, "seen")]))
                 for i in (1, 2)]
-        labels = {"name": "lab", "split": split, "held_out": split == "test", "weights": Weights().model_dump()}
+        labels = {"name": "lab", "split": split, "held_out": split == "test", "weights": Weights(**weights).model_dump()}
         record_verification(agent, verification_record(
             Benchmark(f"lab-{split}", runs, (WITH_SKILL, "baseline")), agent, None, harness="claude", model="m",
             sandbox="docker:honed-legal", isolated=True, runs=2, suite=labels))
 
-    bench(candidates.one, 1, "dev")
+    bench(candidates.one, 1, "dev", all_pass=0.5)
     bench(merged, 2, "dev")
     bench(merged, 0, "test")  # A held-out run never places the node: the merge stays best on dev.
     dataset = evolution(candidates.workspace.workspace)
@@ -172,6 +172,7 @@ def test_the_lineage_scores_benchmark_runs_as_the_loop_does_and_marks_held_out_o
 
     html = result["html"]
     assert result["scorePressed"] and "benchmark score (dev)" in html  # The loop's own score by default.
-    assert "· 1.500" in html and "· 0.750" in html  # Pooled + ½ all-pass: 1 + .5 and .5 + .25.
+    # The all-pass rate has no weight. The first run recorded an older one; the latest weights score every run.
+    assert "· 1.000" in html and "· 0.500" in html and "· 0.750" not in html
     assert html.count('class="ln-test"') == 1 and "held-out test run" in html
     assert "test · held out" in html and "lab <span" in html  # The selected merge lists both runs.

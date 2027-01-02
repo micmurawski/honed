@@ -5,7 +5,7 @@
     diff     the proposal against the installed release, with who changed what
     amend    commit the edits made in the workspace to the proposal, as the user's
     apply    release the proposal, move the workspace's ``main`` to it, install it, and push it (``--push``)
-    discard  drop the proposal
+    discard  drop the proposal, and record that it was refused and why, for later curators
     ignore   leave targets out of the configuration (or stop) — see ``AgentConfig.ignore_targets``
     rollback install an earlier release again, as a new version
 
@@ -18,38 +18,64 @@ from __future__ import annotations
 
 import asyncio
 import fcntl
-import importlib.util
 import json
 import logging
-import re
 import shutil
-import sys
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from types import ModuleType
 from typing import Any
 
 from honed.curation.curator import CurationTools
 from honed.harnesses import Harness
-from honed.reflection import Prompt, Reflection
+from honed.reflection import Prompt, Reflection, Usage
+from honed.reflection.carry import carry
 from honed.resources import AgentConfig, bump_version
-from honed.resources.git import GitError, _git, agent_at, branch_name, commit, commit_journal, record_commits
-from honed.resources.journal import Journal, load_journal
+from honed.resources.agent import RATINGS_FILE
+from honed.resources.git import (
+    GitError,
+    _git,
+    agent_at,
+    branch_name,
+    commit,
+    commit_journal,
+    record_commits,
+    release_at,  # noqa: F401 -- callers import it from here
+    release_refs,
+    workspace_releases,
+)
+from honed.resources.journal import Journal, Used, load_journal
+from honed.resources.ratings import RatingScale
 from honed.resources.reflection import ReflectionSchema
-from honed.resources.workspace import JOURNAL_FILE
+from honed.resources.rejections import read_rejections, record_rejections, rejection
+from honed.resources.workspace import JOURNAL_FILE, MANIFEST
 from honed.sessions import Session, Sessions, Thread, default_index
 from honed.sessions.query import quoted
 from honed.sessions.reflections import Partition
+from honed.sessions.uses import EVOLVE_COMMAND, USE_HARNESSES, UseFinder, find_uses
 
 from .defaults import SCHEMA
 from .estimate import Estimate, estimate
-from .setup import CACHE, WORKSPACE, project_harness, project_root, recipe_folder, remote_of
+from .setup import (
+    CACHE,
+    WORKSPACE,
+    honed_version,
+    project_harness,
+    project_root,
+    recipe_folder,
+    recipe_runtime,
+    remote_of,
+)
+from .spending import BudgetSpent, Spending
+from .strategy import load_recipe, sources
 
 SESSION_LIMIT = 20
-EVOLVE_COMMAND = "honed evolve"
+APPLYING = "apply.json"  # There too, while ``apply`` runs: the version, and whether to push it.
+ROUNDS = "rounds.jsonl"  # In the project's cache: a line per call of ``run``.
 
 
 class Batch(list[Session]):
@@ -61,13 +87,19 @@ class Evolution:
     with the reflections on them, and candidates of the release, a stopped round's if it made them. Made by ``run``."""
 
     def __init__(self, project: Path, release: AgentConfig, round_id: str, folder: Path, sessions: Sessions,
-                 harness: str, since: datetime | None, *, progress: Path | None = None, estimate_only: bool = False):
+                 harness: str, since: datetime | None, *, progress: Path | None = None, estimate_only: bool = False,
+                 spending: Spending | None = None, unattended: bool = False):
         self.project, self.release, self.round, self.folder = project, release, round_id, folder
         self._sessions, self.harness, self._since = sessions, harness, since
         self.estimate_only = estimate_only  # ``honed evolve --estimate``: the recipe stops after ``estimate``.
         self.estimated: Estimate | None = None
+        self.spending = spending if spending is not None else Spending()  # What was used, and the cap on it.
+        self.unattended = unattended  # In a loop: nobody reviews the proposal, so it needs ``confirm``.
+        self.confirmed = False
         self._reflections_registered = False
         self.reason: str | None = None
+        self.rejections: list[dict[str, Any]] = []  # By ``reject``; ``run`` records them when the round ends.
+        self.reflected = 0  # Reflections made (``record``): each one used a model.
         self.found = 0  # How many sessions the last ``sessions`` call found.
         self.progress = progress or folder / "progress.html"  # The live page ``track`` writes.
         self.log_file = folder / "round.log"
@@ -145,17 +177,41 @@ class Evolution:
     def record(self, candidate: AgentConfig, reflection: Reflection) -> None:
         """Record a new reflection in ``candidate``, and keep it in the session index beside the session it judged,
         so later rounds (a resumed or discarded one's next included) and queries find it."""
+        self.reflected += 1
         self._sessions.add_reflection(reflection)
         candidate.add_reflection(reflection)
 
     def partition(self, histories: Sequence[Session | Thread], prompt: str | Prompt,
                   schema: ReflectionSchema | Any = SCHEMA, *, tail_min: int = 1) -> Partition:
         """``histories`` by what the reflections of the release's revision cover of them (``Sessions.partition``):
-        in-session ones, and those earlier rounds handed off, a stopped or discarded one's included. Reflections of
-        other revisions are never taken: their citations are of other lines."""
+        in-session ones, and those earlier rounds handed off, a stopped or discarded one's included. Reflections made
+        since the release but before a hand edit are taken for the sections it left as they were (``carry``); those of
+        other releases never are."""
         self._register_reflections()
-        return self._sessions.partition(histories, prompt, schema, revision=self.release.revision or "",
-                                        tail_min=tail_min)
+        parts = self._sessions.partition(
+            histories, prompt, schema, revision=self.release.revision or "", tail_min=tail_min,
+            earlier={agent.revision: partial(carry, judged=agent.files(), agent=self.release, schema=schema)
+                     for agent in self._before_hand_edits()})
+        for reflection in parts.sourced:
+            if carried := reflection.evidence.get("carried"):
+                dropped = ", ".join(carried["dropped"])
+                self.log.info(f"{reflection.id}: made before a hand edit; kept for the sections it left as they were"
+                              + (f" (left out: {dropped})" if dropped else ""))
+        return parts
+
+    def _before_hand_edits(self) -> list[AgentConfig]:
+        """The configurations the release had before the hand edits made to it since, newest first."""
+        workspace = self.release.workspace
+        assert workspace is not None
+        found: dict[str, AgentConfig] = {}
+        for sha in _git(workspace, "rev-list", "--first-parent", _main(workspace), "--", ".",
+                        f":(exclude){JOURNAL_FILE}").decode().split():
+            agent = agent_at(workspace, sha)
+            if agent is None or agent.version != self.release.version:
+                break  # Before the release: a curator's changes, or the release before it.
+            if agent.revision != self.release.revision:
+                found.setdefault(agent.revision, agent)
+        return list(found.values())
 
     def estimate(self, sessions: Sequence[Session | Thread], runtime: str, *, curations: int = 1,
                  reused: int = 0) -> Estimate:
@@ -181,6 +237,31 @@ class Evolution:
         """Whether a stopped round already curated ``candidate``: its journal records a curation the release's does
         not."""
         return bool(candidate.reload().journal.curations - self.release.journal.curations)
+
+    def reject(self, candidate: AgentConfig, reason: str, *, score: tuple[float, float] | None = None) -> None:
+        """Say that ``candidate`` was refused, and why, with its ``score`` and the release's if one decided. When the
+        round ends it is recorded in the workspace (``rejections.jsonl``), and later curators are shown it. Only for a
+        verdict on the change itself: not when its runs failed. ``reason`` must not quote a held-out case."""
+        root, workspace = candidate.workspace, self.release.workspace
+        assert root is not None and workspace is not None
+        commit_journal(root)
+        head = _git(root, "rev-parse", "HEAD").decode().strip()
+        base = _git(root, "merge-base", _git(workspace, "rev-parse", "HEAD").decode().strip(), head).decode().strip()
+        self.rejections.append(rejection(candidate.reload().revision, self.release.version, reason,
+                                         [vars(change) for change in _changes(root, base, head)],
+                                         round_id=self.round, score=score))
+
+    def spend(self, usage: Usage | dict[str, Any] | None, what: str, *, unknown: bool = False) -> None:
+        """Count what ``what`` used, a ``Usage`` or its dict, against the round's budget; raises ``BudgetSpent`` when
+        it is spent. Call it after the work is kept, so a round that stops here does not pay for it again.
+        ``unknown``: it reported nothing, though it used some."""
+        used = usage if isinstance(usage, Usage) else Usage.from_dict(usage)
+        self.spending.add(used, what, unknown=unknown)
+
+    def confirm(self, why: str) -> None:
+        """Say that the proposal also gained on cases no round has used. A loop releases no other."""
+        self.confirmed = True
+        self.log.info(f"confirmed: {why}")
 
     def nothing(self, reason: str) -> None:
         """Say why the round proposes nothing (``propose`` then returns None)."""
@@ -211,12 +292,15 @@ class Proposal:
     sessions: int = 0
     progress: str | None = None  # The round's flow, as it ran.
     estimate: Estimate | None = None  # What the recipe expected the round to cost, if it asked.
+    confirmed: bool = False  # It also gained on cases no round has used (``Evolution.confirm``).
+    uncounted: bool = False  # The round used a model and reported nothing spent (``Evolution.spend``): no cap holds.
 
     def to_dict(self) -> dict[str, Any]:
         return {"version": self.version, "base": self.base, "reason": self.reason,
                 "changes": [change.__dict__ for change in self.changes], "diff": self.diff, "report": self.report,
                 "drift": list(self.drift), "conflicts": list(self.conflicts), "sessions": self.sessions,
-                "progress": self.progress, "estimate": self.estimate.to_dict() if self.estimate else None}
+                "progress": self.progress, "estimate": self.estimate.to_dict() if self.estimate else None,
+                "confirmed": self.confirmed, "uncounted": self.uncounted}
 
 
 @dataclass(frozen=True)
@@ -283,9 +367,20 @@ def _locked(cache: Path) -> Iterator[None]:
             fcntl.flock(lock, fcntl.LOCK_UN)
 
 
-def _no_proposal(workspace: Path) -> None:
-    if (version := _proposal_version(workspace)) is not None:
+def _no_proposal(place: Place) -> None:
+    if (version := _proposal_version(place.workspace)) is not None:
         raise ValueError(f"proposal {version} is open: apply or discard it first")
+    if (version := _not_installed(place)) is not None:  # Its old files would be taken for hand edits, undoing it.
+        raise ValueError(f"{version} was released but not installed: run `honed evolve apply` to finish it")
+
+
+def _not_installed(place: Place) -> str | None:
+    """The version of the workspace's release when the project has another one: ``apply`` stopped before installing."""
+    from honed.resources.harness import installed_agents
+
+    release = AgentConfig.from_workspace(place.workspace, journal=False)
+    installed = installed_agents(place.root).get(release.name, {}).get(place.harness)
+    return release.version if installed != release.version else None
 
 
 def _behind_remote(workspace: Path) -> bool:
@@ -313,49 +408,59 @@ def _installed_at(workspace: Path, release: AgentConfig) -> datetime | None:
 
 def releases(project: str | Path = ".") -> list[tuple[datetime, str]]:
     """Every release of the project's evolved configuration with when it was released, oldest first."""
-    workspace = _place(project).workspace
-    prefix = branch_name(workspace, "release", "")
-    lines = _git(workspace, "for-each-ref", "--format=%(refname:short)%00%(committerdate:iso-strict)",
-                 f"refs/heads/{prefix}").decode().split("\n")  # fmt: skip
-    found = []
-    for line in filter(None, lines):
-        name, at = line.split("\x00", 1)
-        found.append((datetime.fromisoformat(at), name.rsplit("/", 1)[-1]))
-    return sorted(found)
+    return workspace_releases(_place(project).workspace)
 
 
-def release_at(timeline: Sequence[tuple[datetime, str]], started_at: str | None) -> str | None:
-    """The release installed when a session started (``initial`` before the first release), from ``releases``."""
-    if not started_at:
-        return None
+def recipe_scales(module: ModuleType) -> list[RatingScale]:
+    """The scales a recipe rates on: its ``SCALES``, or else those at its module level, then its ``SCHEMA``'s others."""
+    if (declared := getattr(module, "SCALES", None)) is not None:
+        return list(declared)
+    scales: dict[str, RatingScale] = {}
+    for attribute, scale in vars(module).items():
+        if not isinstance(scale, RatingScale) or (other := scales.setdefault(scale.name, scale)) is scale:
+            continue
+        if scale.decays or other.decays:
+            raise ValueError(f"the recipe has two different scales named {scale.name!r}, and one decays: set SCALES "
+                             "to the scales it rates on")
+        if attribute in ("USEFULNESS", "FAILURE_MODES"):  # The names reports took their scales from before SCALES.
+            scales[scale.name] = scale
+    if (schema := getattr(module, "SCHEMA", None)) is not None:
+        for name, scale in ReflectionSchema.of(schema).scales.items():
+            scales.setdefault(name, scale)
+    return list(scales.values())
+
+
+def _installed_scales(place: Place) -> list[RatingScale]:
+    """The scales of the project's installed recipe; none when it is missing or does not load."""
     try:
-        at = datetime.fromisoformat(started_at)
-    except ValueError:
-        return None
-    at = at if at.tzinfo else at.replace(tzinfo=UTC)
-    current = "initial"
-    for released, version in timeline:
-        if (released if released.tzinfo else released.replace(tzinfo=UTC)) <= at:
-            current = version
-    return current
+        return recipe_scales(load_recipe(recipe_folder(place.root, place.harness) / "evolve.py"))
+    except Exception:  # noqa: BLE001 -- a recipe is the user's code: importing it can raise anything
+        return []
 
 
-def load_recipe(path: Path) -> ModuleType:
-    """The recipe at ``path`` (``evolve.py``), imported; it reads its prompts from next to itself."""
-    name = f"honed_recipe_{abs(hash(str(path.resolve())))}"
-    spec = importlib.util.spec_from_file_location(name, path)
-    if spec is None or spec.loader is None or not path.is_file():
-        raise ValueError(f"no recipe at {path}; reinstall the evolve skill")
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[name] = module
-    writes, sys.dont_write_bytecode = sys.dont_write_bytecode, True  # No __pycache__ in the installed skill.
-    try:
-        spec.loader.exec_module(module)
-    finally:
-        sys.dont_write_bytecode = writes
-    if not callable(getattr(module, "propose", None)):
-        raise TypeError(f"the recipe {path} must define propose(evolution)")
-    return module
+def record_uses(sessions: Sessions, project: Path, workspace: Path, harness: str, *,
+                finder: UseFinder | None = None) -> int:
+    """Record in ``workspace``'s journal what the project's sessions of ``harness`` used (``find_uses``), and commit it
+    on the current branch; returns how many sessions were recorded, without a commit when none was. A session recorded
+    before with the same end adds nothing, and one without a recorded end is left out. The index is read as it is."""
+    found = find_uses(sessions, project, workspace, harnesses=[harness], finder=finder)
+    lines = [Used(session=item.session, revision=item.revision, ended_at=datetime.fromisoformat(item.ended_at),
+                  uses=item.uses) for item in found if item.ended_at is not None]
+    new = Journal.load(workspace / JOURNAL_FILE).record_uses(*lines)
+    if new:
+        Journal.append(workspace / JOURNAL_FILE, new)
+        commit_journal(workspace, f"Record the uses of {len(new)} session(s)")
+    return len(new)
+
+
+def _record_project_uses(place: Place) -> str:
+    """Index the project's sessions and record their uses in its workspace; returns what the round's log says."""
+    if place.harness not in USE_HARNESSES:
+        return f"no uses recorded: they are not detected in {place.harness} sessions yet"
+    with Sessions(default_index()) as sessions:
+        sessions.add_harness_store(place.harness, place.root)
+        sessions.add_reflections(place.root, workspace=place.workspace)  # They say which version a session used.
+        return f"recorded the uses of {record_uses(sessions, place.root, place.workspace, place.harness)} session(s)"
 
 
 def _changes(workspace: Path, base: str, head: str) -> tuple[Change, ...]:
@@ -392,20 +497,34 @@ def write_waiting_page(path: Path, message: str) -> None:
         f'</div><script id="honed-theme">{THEME_JS}</script></body></html>\n', encoding="utf-8")
 
 
-def run(project: str | Path = ".", *, recipe: str | Path | Recipe | None = None,
-        scales: Sequence[Any] = (), estimate_only: bool = False) -> Proposal:
+def run(project: str | Path = ".", *, recipe: str | Path | Recipe | ModuleType | None = None,
+        scales: Sequence[Any] = (), estimate_only: bool = False, spending: Spending | None = None,
+        unattended: bool = False) -> Proposal:
     """Run a round (see the module): returns the proposal, or why there is none. ``recipe`` replaces the installed
-    evolve skill's ``evolve.py``: another script, or a ``propose`` function. With ``estimate_only`` the recipe stops
-    once it has estimated the round's cost (``Evolution.estimate``), before any model call."""
+    evolve skill's ``evolve.py``: another script (or one loaded already), or a ``propose`` function. ``scales`` replace
+    the recipe's (``recipe_scales``); a function has only these. With ``estimate_only`` the recipe stops once it has
+    estimated the round's cost (``Evolution.estimate``), before any model call. ``spending`` counts what the round
+    uses and may cap it, and ``unattended`` says that nobody will review the proposal: a loop (``honed.evolve.loop``)
+    gives both."""
     place = _place(project)
     root, workspace, cache = place.root, place.workspace, place.cache
     with _locked(cache):
         write_waiting_page(progress_page(root), "Preparing the round…")
-        _no_proposal(workspace)
+        _settle(place.workspace)
+        _no_proposal(place)
         if _pending(workspace):
             raise ValueError(f"the workspace has uncommitted edits: {_pending(workspace)}")
         if _behind_remote(workspace):
             raise ValueError(f"{_main(workspace)} is behind origin; fetch and fast-forward it first")
+        if isinstance(recipe, ModuleType):
+            module = recipe
+        elif callable(recipe):
+            module = ModuleType("honed_recipe")
+            module.propose = recipe  # type: ignore[attr-defined]
+        else:
+            module = load_recipe(Path(recipe) if recipe is not None
+                                 else recipe_folder(root, place.harness) / "evolve.py")
+        rated_on: list[RatingScale] = list(scales) or recipe_scales(module)  # Before anything is recorded.
         drift = AgentConfig.from_workspace(workspace).sync_installation(root, [place.harness])
         release = drift.agent
         base = _git(workspace, "rev-parse", "HEAD").decode().strip()
@@ -413,8 +532,14 @@ def run(project: str | Path = ".", *, recipe: str | Path | Recipe | None = None,
         state_file = cache / "round.json"
         state = json.loads(state_file.read_text()) if state_file.is_file() else {}
         stamp = datetime.now(UTC).astimezone().strftime("%Y%m%d-%H%M%S")
-        round_id = state["round"] if state.get("base") == base else stamp
-        if round_id == stamp:  # A new round: never one an earlier round in the same second named.
+        resumed = state.get("base") == base
+        recorded = None  # What was recorded; a resumed round's candidates branched from what it recorded before.
+        if not resumed and not estimate_only and any(scale.decays for scale in rated_on):
+            recorded = _record_project_uses(place)
+            release = release.reload()
+            base = _git(workspace, "rev-parse", "HEAD").decode().strip()
+        round_id = state["round"] if resumed else stamp
+        if not resumed:  # A new round: never one an earlier round in the same second named.
             taken = _git(workspace, "branch", "--list", branch_name(workspace, "candidate", f"{stamp}*")).decode()
             suffix = 1
             while (cache / "rounds" / round_id).exists() or f"{round_id}/" in taken:
@@ -424,52 +549,76 @@ def run(project: str | Path = ".", *, recipe: str | Path | Recipe | None = None,
         folder.mkdir(parents=True, exist_ok=True)
         state_file.write_text(json.dumps({"round": round_id, "base": base}))
 
-        if callable(recipe):
-            module = ModuleType("honed_recipe")
-            module.propose = recipe  # type: ignore[attr-defined]
-        else:
-            module = load_recipe(Path(recipe) if recipe is not None
-                                 else recipe_folder(root, place.harness) / "evolve.py")
         with Sessions(default_index()) as sessions:  # Where sessions and their reflections are kept.
             evolution = Evolution(root, release, round_id, folder, sessions, place.harness,
                                   _installed_at(workspace, release), progress=progress_page(root),
-                                  estimate_only=estimate_only)
+                                  estimate_only=estimate_only, spending=spending, unattended=unattended)
             evolution.log.info(f"round {round_id} on {release.name} {release.version} ({place.harness})")
             for entry in drift.entries:
                 evolution.log.info(f"hand edit committed first: {entry.kind} {entry.target}")
+            if recorded:
+                evolution.log.info(recorded)
+            before = (evolution.spending.tokens, evolution.spending.cost)
+            stopped: str | None = "interrupted"
             try:
                 result = module.propose(evolution)
-            except Exception:
+                stopped = None
+            except BudgetSpent as stop:
+                stopped = str(stop)
+                evolution.log.warning(f"stopped: {stop}")
+                raise
+            except Exception as error:
+                stopped = f"{type(error).__name__}: {error}"
                 evolution.log.exception("the round failed")
                 raise
             finally:
                 evolution.close()
+                spent = (evolution.spending.tokens - before[0], evolution.spending.cost - before[1])
+                made = {"at": datetime.now(UTC).isoformat(timespec="seconds"), "round": round_id,
+                        "release": release.version, "recipe": sources(module), "honed": honed_version(),
+                        "loop": unattended, "spent": {"tokens": spent[0], "cost": round(spent[1], 6)}}
+                if stopped is not None and not estimate_only:
+                    _keep_round(cache, {**made, "stopped": stopped})
                 if evolution.progress.is_file():
                     shutil.copy(evolution.progress, folder / "progress.html")
             found, estimated = evolution.found, evolution.estimated
         drifted = tuple(f"{entry.kind} {entry.target}" for entry in drift.entries)
+        uncounted = spent == (0, 0.0) and bool(evolution.reflected)
         if result is None or result.revision == release.revision:
+            if not estimate_only:
+                _keep_round(cache, {**made, "proposed": None, "reason": evolution.reason})
             _finish_round(workspace, folder, state_file)
+            record_rejections(workspace, evolution.rejections)
             return Proposal(None, release.version, evolution.reason or "the recipe proposed no change",
                             drift=drifted, conflicts=drift.conflicts, sessions=found,
-                            progress=str(folder / "progress.html"), estimate=estimated)
+                            progress=str(folder / "progress.html"), estimate=estimated, uncounted=uncounted)
 
         root_of_result = result.workspace
         assert root_of_result is not None
         commit_journal(root_of_result)
+        # With the proposal, not on main: apply only moves main forward. A discarded proposal's are carried over.
+        record_rejections(root_of_result, evolution.rejections)
         head = _git(root_of_result, "rev-parse", "HEAD").decode().strip()
         version = bump_version(release.version, "patch")
+        _keep_round(cache, {**made, "proposed": version, "confirmed": evolution.confirmed})
         _git(workspace, "branch", "-f", branch_name(workspace, "proposal", version), head)
         _finish_round(workspace, folder, state_file)
         _git(workspace, "checkout", "-q", branch_name(workspace, "proposal", version))
         report = folder / "report.html"
-        _write_report(workspace, report, list(scales) or [getattr(module, name, None)
-                                                          for name in ("USEFULNESS", "FAILURE_MODES")])
+        _write_report(workspace, report, rated_on)
         proposed = AgentConfig.from_workspace(workspace)
         diff = release.diff(proposed)
         (folder / "diff.patch").write_text(diff, encoding="utf-8")
         return Proposal(version, release.version, None, _changes(workspace, base, head), diff, str(report),
-                        drifted, drift.conflicts, found, str(folder / "progress.html"), estimated)
+                        drifted, drift.conflicts, found, str(folder / "progress.html"), estimated, evolution.confirmed,
+                        uncounted)
+
+
+def _keep_round(cache: Path, record: dict[str, Any]) -> None:
+    """Add a line to ``rounds.jsonl``: which recipe a call of ``run`` ran (its files' hashes) with which honed, what
+    came of it and what that call spent. A round that stopped and was carried on has a line for each call."""
+    with (cache / ROUNDS).open("a", encoding="utf-8") as stream:
+        stream.write(json.dumps(record, ensure_ascii=False) + "\n")
 
 
 def _finish_round(workspace: Path, folder: Path, state_file: Path) -> None:
@@ -483,10 +632,10 @@ def _finish_round(workspace: Path, folder: Path, state_file: Path) -> None:
     state_file.unlink(missing_ok=True)
 
 
-def _write_report(workspace: Path, path: Path, scales: list[Any]) -> None:
+def _write_report(workspace: Path, path: Path, scales: list[RatingScale]) -> None:
     from honed.resources.report import write_report
 
-    write_report(workspace, path, scales=[scale for scale in scales if scale is not None])
+    write_report(workspace, path, scales=scales)
 
 
 def diff(project: str | Path = ".") -> Proposal:
@@ -524,51 +673,186 @@ def amend(project: str | Path = ".", message: str = "", *, author: str = "user")
         return tools.commits[-1].changed
 
 
+def _half_release(workspace: Path) -> list[str]:
+    """The files a release wrote and did not commit, because it stopped: ``agent.json`` with another version and nothing
+    else changed, and ``RATINGS.md``, a view. Empty when anything else is uncommitted: those are someone's edits."""
+    pending = {line[3:] for line in _pending(workspace)}
+    if MANIFEST not in pending or pending - {MANIFEST, RATINGS_FILE}:
+        return []
+    try:
+        now = json.loads((workspace / MANIFEST).read_text(encoding="utf-8"))
+    except ValueError:
+        return []
+    before = json.loads(_git(workspace, "show", f"HEAD:{MANIFEST}"))
+    return sorted(pending) if {**now, "version": None} == {**before, "version": None} else []
+
+
+def _merged(workspace: Path, ref: str) -> bool:
+    """Whether ``main`` has ``ref``."""
+    try:
+        _git(workspace, "merge-base", "--is-ancestor", ref, _main(workspace))
+    except GitError:
+        return False
+    return True
+
+
+def _is_release(workspace: Path, version: str) -> bool:
+    """Whether the workspace's last commit is the one that released ``version``."""
+    head = agent_at(workspace, "HEAD")
+    if head is None or head.version != version:
+        return False
+    try:
+        before = agent_at(workspace, "HEAD~1")
+    except GitError:  # The first commit.
+        return False
+    return before is None or before.version != version
+
+
+def _has(workspace: Path, ref: str) -> bool:
+    try:
+        _git(workspace, "rev-parse", "--verify", "--quiet", ref)
+    except GitError:
+        return False
+    return True
+
+
+def _settle(workspace: Path) -> None:
+    """Bring what a stopped release left to one of two states: the proposal is open, or it is released and its branch
+    is gone. Only what the release itself wrote is undone."""
+    if half := _half_release(workspace):
+        _git(workspace, "reset", "-q", "--", *half)
+        kept = [name for name in half if _has(workspace, f"HEAD:{name}")]
+        _git(workspace, "checkout", "-q", "--", *kept)
+        for name in set(half) - set(kept):
+            (workspace / name).unlink(missing_ok=True)
+    main = _main(workspace)
+    if _proposal_version(workspace) is not None and _merged(workspace, "HEAD"):
+        _git(workspace, "checkout", "-q", main)
+    if _current_branch(workspace) != main:
+        return
+    prefix = branch_name(workspace, "proposal", "")
+    for ref in _git(workspace, "for-each-ref", "--format=%(refname)", f"refs/heads/{prefix}").decode().split():
+        branch = ref.removeprefix("refs/heads/")
+        if _merged(workspace, ref):
+            _git(workspace, "branch", "-q", "-D", branch)
+        elif not _pending(workspace) and (made := agent_at(workspace, ref)) is not None and (
+                made.version == branch.removeprefix(prefix)):  # Released, and main not moved to it yet.
+            _git(workspace, "checkout", "-q", branch)
+            return
+
+
+def _drop_unfinished_release(workspace: Path, version: str) -> None:
+    """Remove the branch of a release of ``version`` that never got to ``main``: it would block the next one, which gets
+    the same number. One the remote has is not this workspace's to remove."""
+    branch = branch_name(workspace, "release", version)
+    if (_has(workspace, f"refs/heads/{branch}") and not _merged(workspace, f"refs/heads/{branch}")
+            and not _has(workspace, f"refs/remotes/origin/{branch}")):
+        _git(workspace, "branch", "-q", "-D", branch)
+
+
+def _unpushed(workspace: Path) -> bool:
+    """Whether the remote lacks something of ``main``, as far as the last push or fetch tells."""
+    remote = f"refs/remotes/origin/{_main(workspace)}"
+    return not _has(workspace, remote) or bool(
+        _git(workspace, "rev-list", "-1", f"{remote}..{_main(workspace)}").strip())
+
+
+def _push(workspace: Path, version: str) -> None:
+    """Push ``main`` and the releases on it, those held back earlier included."""
+    main, releases = _main(workspace), f"refs/heads/{branch_name(workspace, 'release', '')}"
+    branches = _git(workspace, "for-each-ref", "--format=%(refname)", f"--merged={main}", releases).decode().split()
+    try:
+        _git(workspace, "push", "-q", "origin", main, *branches)
+    except GitError as error:
+        raise ValueError(f"{version} is released and installed, but not pushed: {error}. `honed evolve apply` tries "
+                         "again") from error
+
+
 def apply(project: str | Path = ".", *, push: bool | None = None) -> Applied:
     """Release the open proposal, move the workspace's ``main`` to it, and install it. With ``push`` (by default,
-    when the workspace has a remote), ``main`` and the release branch are pushed to the workspace's ``origin``. The
-    project then shows the submodule moved, next to the installed files: commit them together."""
+    when the workspace has a remote), ``main`` and the releases on it are pushed to the workspace's ``origin``. The
+    project then shows the submodule moved, next to the installed files: commit them together.
+
+    Called again after it stopped, or after its push failed, it does what was left, pushing if that call was to. Without
+    a proposal, ``push=True`` pushes what was held back."""
     place = _place(project)
-    workspace = place.workspace
+    workspace, marker = place.workspace, place.cache / APPLYING
     with _locked(place.cache):
-        version = _proposal_version(workspace)
+        _settle(workspace)
+        main, version, remote = _main(workspace), _proposal_version(workspace), remote_of(place.root)
+        going_on = version is None
         if version is None:
-            raise ValueError("no proposal is open; run `honed evolve` first")
-        if pending := _pending(workspace):
+            version = AgentConfig.from_workspace(workspace, journal=False).version or ""
+        started = json.loads(marker.read_text(encoding="utf-8")) if marker.is_file() else {}
+        if started.get("version") != version or not (going_on or _is_release(workspace, version)):
+            started = {}  # Of another release.
+        if going_on and _not_installed(place) is None and not started.get("push") and not (
+                push and remote is not None and _unpushed(workspace)):
+            held = remote is not None and _unpushed(workspace)
+            raise ValueError("no proposal is open; run `honed evolve` first"
+                             + (", or push what the remote lacks with `honed evolve apply --push`" if held else ""))
+        if not going_on and (pending := _pending(workspace)):
             raise ValueError(f"amend or undo the workspace's edits first: {pending}")
-        remote = remote_of(place.root)
         if push is None:
-            push = remote is not None
+            push = remote is not None and started.get("push", True)
         if push and remote is None:
             raise ValueError("the workspace has no remote to push to: run `honed evolve remote URL` first")
-        proposal_branch = _current_branch(workspace)
-        AgentConfig.from_workspace(workspace).release(version, include_scales=True)
-        main = _main(workspace)
-        _git(workspace, "checkout", "-q", main)
-        try:
-            _git(workspace, "merge", "-q", "--ff-only", proposal_branch)
-        except GitError:
-            _git(workspace, "checkout", "-q", proposal_branch)
-            raise ValueError(f"{main} moved since the proposal was made; discard it and run again") from None
-        _git(workspace, "branch", "-D", proposal_branch)
+        release_branch = branch_name(workspace, "release", version)
+        if not going_on:
+            proposal_branch = _current_branch(workspace)
+            try:  # Before the release is made.
+                _git(workspace, "merge-base", "--is-ancestor", main, "HEAD")
+            except GitError:
+                raise ValueError(f"{main} moved since the proposal was made; discard it and run again") from None
+        marker.write_text(json.dumps({"version": version, "push": push}), encoding="utf-8")
+        if not going_on:
+            if not _is_release(workspace, version):
+                _drop_unfinished_release(workspace, version)
+                AgentConfig.from_workspace(workspace).release(version, include_scales=True,
+                                                              scales=_installed_scales(place))
+            elif not _has(workspace, f"refs/heads/{release_branch}"):
+                _git(workspace, "branch", release_branch)
+            _git(workspace, "branch", "-f", main, "HEAD")  # Forward only: main is an ancestor.
+            _git(workspace, "checkout", "-q", main)
+            _git(workspace, "branch", "-q", "-D", proposal_branch)
+        elif _is_release(workspace, version) and not _has(workspace, f"refs/heads/{release_branch}"):
+            _git(workspace, "branch", release_branch)  # A rollback stopped before it.
         released = AgentConfig.from_workspace(workspace)
         installed = released.install(place.harness, place.root, force=True).files
         if push:
-            _git(workspace, "push", "-q", "origin", main, branch_name(workspace, "release", version))
-        return Applied(released.version or version, (place.harness,), tuple(installed), remote if push else None)
+            _push(workspace, version)
+        marker.unlink()
+        return Applied(version, (place.harness,), tuple(installed), remote if push else None)
 
 
-def discard(project: str | Path = ".") -> str:
-    """Drop the open proposal and its edits; the workspace goes back to the installed release."""
+def discard(project: str | Path = ".", reason: str | None = None) -> str:
+    """Drop the open proposal and its edits; the workspace goes back to the installed release. That it was refused, and
+    ``reason``, is recorded there (``rejections.jsonl``), so later curators do not propose it again."""
     place = _place(project)
     workspace = place.workspace
     with _locked(place.cache):
+        _settle(workspace)
         version = _proposal_version(workspace)
         if version is None:
+            if (made := _not_installed(place)) is not None:
+                raise ValueError(f"{made} is released already, but not installed: `honed evolve apply` finishes it, "
+                                 "and `honed evolve rollback VERSION` then goes back")
             raise ValueError("no proposal is open")
-        proposal_branch = _current_branch(workspace)
-        _git(workspace, "checkout", "-q", "--force", _main(workspace))
+        proposal_branch, main = _current_branch(workspace), _main(workspace)
+        head = _git(workspace, "rev-parse", "HEAD").decode().strip()
+        base = _git(workspace, "merge-base", main, head).decode().strip()
+        proposed, release = agent_at(workspace, head), agent_at(workspace, main)
+        why = (reason or "").strip()
+        _git(workspace, "checkout", "-q", "--force", proposal_branch)  # Its edits go, its own records are read.
+        refused = [*read_rejections(workspace), rejection(
+            proposed.revision if proposed else None, release.version if release else None,
+            f"discarded by the user: {why}" if why else "discarded by the user, who gave no reason",
+            [vars(change) for change in _changes(workspace, base, head)])]
+        _git(workspace, "checkout", "-q", "--force", main)
         _git(workspace, "clean", "-q", "-fd", "--", ".")
+        _drop_unfinished_release(workspace, version)
+        (place.cache / APPLYING).unlink(missing_ok=True)
+        record_rejections(workspace, refused)
         _git(workspace, "branch", "-D", proposal_branch)
         return version
 
@@ -577,7 +861,8 @@ def ignore(project: str | Path, patterns: Sequence[str], *, remove: bool = False
     """Ignore ``patterns`` (or stop) in the installed release, and install it so their files are left alone."""
     place = _place(project)
     with _locked(place.cache):
-        _no_proposal(place.workspace)
+        _settle(place.workspace)
+        _no_proposal(place)
         agent = AgentConfig.from_workspace(place.workspace).ignore_targets(patterns, remove=remove)
         if remove:
             agent = agent.sync_installation(place.root, [place.harness],
@@ -586,15 +871,28 @@ def ignore(project: str | Path, patterns: Sequence[str], *, remove: bool = False
         return agent
 
 
+def _released(workspace: Path, version: str) -> AgentConfig:
+    """The configuration of release ``version``. The first version was adopted, not released: it has no branch."""
+    refs = {name: ref for name, (_, ref) in release_refs(workspace).items()}
+    found = agent_at(workspace, refs[version]) if version in refs else None
+    if found is None:
+        for commit_id in _git(workspace, "rev-list", "--reverse", _main(workspace)).decode().split():
+            if (first := agent_at(workspace, commit_id)) is not None:
+                refs, found = {first.version or "": "", **refs}, first if first.version == version else None
+                break
+    if found is None:
+        raise ValueError(f"no release {version}; there are {', '.join(refs)}")
+    return found
+
+
 def rollback(project: str | Path, version: str) -> Applied:
     """Install release ``version`` again, as a new version on top of the installed one (history is kept)."""
     place = _place(project)
     workspace = place.workspace
     with _locked(place.cache):
-        _no_proposal(workspace)
-        old = agent_at(workspace, branch_name(workspace, "release", version))
-        if old is None:
-            raise ValueError(f"no release {version}")
+        _settle(place.workspace)
+        _no_proposal(place)
+        old = _released(workspace, version)
         current = AgentConfig.from_workspace(workspace)
         restored = current.model_copy(update={key: getattr(old, key) for key in (
             "skills", "context", "resources", "extensions", "hooks", "mcps", "owns_hooks")})
@@ -602,8 +900,13 @@ def rollback(project: str | Path, version: str) -> Applied:
         from honed.resources.git import commit_configuration
 
         commit_configuration(restored, f"Roll back to {version}", author="user")
-        released = AgentConfig.from_workspace(workspace).release(include_scales=True)
+        following = bump_version(current.version, "patch")
+        _drop_unfinished_release(workspace, following)
+        marker = place.cache / APPLYING  # If this stops, ``apply`` finishes it, and does not push it either.
+        marker.write_text(json.dumps({"version": following, "push": False}), encoding="utf-8")
+        released = AgentConfig.from_workspace(workspace).release(following, include_scales=True)
         released.install(place.harness, place.root, force=True)
+        marker.unlink()
         return Applied(released.version or "", (place.harness,))
 
 
@@ -613,11 +916,10 @@ def status(project: str | Path = ".") -> dict[str, Any]:
     agent = AgentConfig.from_workspace(place.workspace)
     main = agent_at(place.workspace, _main(place.workspace))
     recipe = recipe_folder(place.root, place.harness) / "evolve.py"
-    runtime = re.search(r'^RUNTIME = "([^"]*)"', recipe.read_text(encoding="utf-8"), re.MULTILINE) if (
-        recipe.is_file()) else None
     return {"project": str(place.root), "harness": place.harness, "agent": agent.name,
             "installed": main.version if main else None, "proposal": _proposal_version(place.workspace),
-            "runtime": runtime[1] if runtime else None, "recipe": str(recipe), "remote": remote_of(place.root),
+            "unfinished": _not_installed(place),  # Released, and not installed: ``apply`` finishes it.
+            "runtime": recipe_runtime(recipe), "recipe": str(recipe), "remote": remote_of(place.root),
             "ignored": agent.ignore,
             "skills": sorted(agent.skills), "context": sorted(agent.context), "hooks": sorted(agent.hooks),
             **_reflection_status(place, main)}

@@ -155,6 +155,8 @@ class ModelEdits:
         listed, ratings = reviews(context.reflections, context.items, context.outline)
         prompt = (f"## Task\n\n{context.prompt}\n\n## Reflections\n\n{listed}{ratings}\n\n## The configuration's "
                   f"files (line-numbered for citing; edit without the numbers)\n\n{listing}")
+        if context.rejected:
+            prompt += f"\n\n{context.rejected}"
         if context.frozen:
             prompt += "\n\nFrozen (do not edit): " + ", ".join(context.frozen)
         system = EDITS.format(instructions=INSTRUCTIONS)
@@ -231,12 +233,15 @@ class ProceduralMerger(BaseMerger):
 
     def work(self, context: MergeContext) -> tuple[str | None, dict[str, Any]]:
         from honed.resources.workspace import JOURNAL_FILE, MANIFEST
+        from honed.verification.record import VERIFICATIONS_FILE
 
         clone, base = context.clone, context.base
+        # Records, not configuration; verifications stay on the candidates' branches, and may hold test scores.
+        records = (JOURNAL_FILE, MANIFEST, ".gitattributes", VERIFICATIONS_FILE)
         changed: dict[str, list[str]] = {}  # Path → the candidates that changed it, in order.
         for name, _, head in context.candidates:
             for path in _git(clone, "diff", "--name-only", "--no-renames", base, head).decode().splitlines():
-                if path not in (JOURNAL_FILE, MANIFEST, ".gitattributes"):
+                if path not in records:
                     changed.setdefault(path, []).append(name)
         heads = {name: head for name, _, head in context.candidates}
         notes: list[str] = []

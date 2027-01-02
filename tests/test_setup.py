@@ -34,6 +34,8 @@ def test_setup_initializes_git_detects_the_harness_and_commits_only_what_it_inst
     committed = set(git(root, "show", "--name-only", "--format=", "HEAD").splitlines())
     assert {".honed/installed.json", ".gitignore",
             ".claude/skills/evolve/SKILL.md", ".claude/skills/reflect/SKILL.md"} <= committed
+    assert "/.honed/learning.sqlite" in (root / ".gitignore").read_text()
+    assert git(root, "check-ignore", ".honed/learning.sqlite") == ".honed/learning.sqlite"
     assert ".honed/workspace" not in committed and done.remote is None  # Local: out of the project.
     assert "notes.txt" not in committed and git(root, "status", "--porcelain", "notes.txt") == "?? notes.txt"
 
@@ -55,6 +57,16 @@ def test_setup_needs_a_harness_it_can_tell(tmp_path, monkeypatch):
     assert setup.detect_harness(tmp_path) == "pi"  # Nothing in the folder: the one on PATH.
 
 
+def test_codex_setup_uses_a_workspace_local_session_index(tmp_path):
+    root = tmp_path / "app"
+    setup.setup_project(root, harness="codex")
+    skill = (root / ".agents/skills/evolve/SKILL.md").read_text()
+    reflect = (root / ".agents/skills/reflect/SKILL.md").read_text()
+    assert "HONED_INDEX=.honed/learning.sqlite" in skill
+    assert "context/AGENTS.md#L12" in reflect and "skills/<name>/SKILL.md#L3" in reflect
+    assert "/.honed/learning.sqlite" in (root / ".gitignore").read_text()
+
+
 def test_setup_never_inits_the_home_folder_and_honors_no_git_init(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     with pytest.raises(ValueError, match="not a project folder"):
@@ -72,7 +84,7 @@ def test_the_cli_sets_up_and_installs_reflect_globally(tmp_path):
     result = runner.invoke(main, ["skills", "install", "reflect", "--global", "--harness", "claude"])
     assert result.exit_code == 0, result.output
     skill = tmp_path / "claude-home/skills/reflect/SKILL.md"
-    assert "--harness claude" in skill.read_text()
+    assert "--harness HARNESS" in skill.read_text() and "replace `HARNESS` with the agent running this session" in skill.read_text()
     assert runner.invoke(main, ["skills", "install", "reflect", "--global", "--harness", "claude"]).exit_code == 0
     result = runner.invoke(main, ["skills", "uninstall", "reflect", "--global"])
     assert "Removed /reflect for claude." in result.output and not skill.exists()
@@ -96,7 +108,7 @@ def test_setup_moves_a_thearc_project_to_honed(tmp_path):
     assert done.migrated and done.commit and not (root / ".thearc").exists()
     assert (root / ".honed/cache/note").read_text() == "local\n"
     assert "honed-evolve" in json.loads((root / ".honed/installed.json").read_text())["agents"]
-    assert (root / ".gitignore").read_text() == "/.honed/cache/\n/.honed/workspace/\n"
+    assert (root / ".gitignore").read_text() == "/.honed/cache/\n/.honed/workspace/\n/.honed/learning.sqlite\n"
     assert not git(root, "ls-files", ".thearc") and git(root, "status", "--porcelain") == ""
 
 
@@ -188,3 +200,91 @@ SCHEMA = MyLesson  # No ReflectionSchema(...) around it.
 ''')
     begun = live.begin(root, harness="claude")
     assert "summary" in begun.schema["properties"] and "root_cause_analysis" not in json.dumps(begun.schema)
+
+
+@pytest.fixture
+def app(tmp_path):
+    """A project that is set up, and its evolve skill's folder."""
+    root = tmp_path / "app"
+    setup.setup_project(root, harness="claude")
+    return root, root / ".claude/skills/evolve"
+
+
+def newer(monkeypatch):
+    """Make honed ship another recipe and curate prompt, as an upgrade would."""
+    shipped = setup.evolve_skill
+
+    def skill(harness, runtime):
+        made = shipped(harness, runtime)
+        files = {name: text + "\n# From the newer honed.\n" if name != "prompts/reflect.md" else text
+                 for name, text in made.files.items()}
+        return made.model_copy(update={"files": files})
+
+    monkeypatch.setattr(setup, "evolve_skill", skill)
+    monkeypatch.setattr(setup, "honed_version", lambda: "99.0.0")
+
+
+def test_setup_again_updates_the_skills_and_keeps_what_was_edited(app, monkeypatch):
+    root, skill = app
+    mine = (skill / "evolve.py").read_text() + "\n# My edit.\n"
+    (skill / "evolve.py").write_text(mine)
+    newer(monkeypatch)
+    for _ in range(2):  # Kept again: a file that was kept does not count as honed's the next time.
+        done = setup.setup_project(root)
+        assert done.setup.kept == (".claude/skills/evolve/evolve.py",) and done.setup.replaced == ()
+        assert (skill / "evolve.py").read_text() == mine
+    assert "From the newer honed" in (skill / "prompts/curate.md").read_text()  # Not edited: updated.
+    assert git(root, "status", "--porcelain") == "M .claude/skills/evolve/evolve.py"  # Theirs to commit.
+
+
+def test_replace_edited_puts_honeds_files_back_and_saves_the_edited_ones(app):
+    root, skill = app
+    shipped = (skill / "evolve.py").read_text()
+    (skill / "evolve.py").write_text(shipped + "\n# My edit.\n")
+    again = CliRunner().invoke(main, ["setup", str(root), "--local"])
+    assert "Kept your edits, so not updated and not committed: .claude/skills/evolve/evolve.py" in again.output
+    replaced = CliRunner().invoke(main, ["setup", str(root), "--local", "--replace-edited", "--json"])
+    saved = json.loads(replaced.output)
+    assert saved["kept"] == [] and saved["replaced"] == [".claude/skills/evolve/evolve.py"]
+    assert (skill / "evolve.py").read_text() == shipped
+    assert (root / saved["saved"] / ".claude/skills/evolve/evolve.py").read_text().endswith("# My edit.\n")
+    assert git(root, "status", "--porcelain") == ""  # Saved in the cache, which git ignores.
+    assert setup.setup_project(root).setup.kept == ()
+
+
+def test_files_installed_before_hashes_are_updated_and_saved(app, monkeypatch):
+    root, skill = app
+    record = root / ".honed/installed.json"
+    data = json.loads(record.read_text())
+    del data["agents"]["honed-evolve"]["harnesses"]["claude"]["hashes"]
+    record.write_text(json.dumps(data))
+    assert setup.setup_project(root).setup.replaced == ()  # The same as honed's: nothing to save.
+    record.write_text(json.dumps(data))
+    before = (skill / "evolve.py").read_text()
+    newer(monkeypatch)
+    done = setup.setup_project(root).setup
+    assert ".claude/skills/evolve/evolve.py" in done.replaced and done.kept == ()
+    assert ".claude/skills/evolve/prompts/reflect.md" not in done.replaced  # honed's did not change.
+    assert (root / done.saved / ".claude/skills/evolve/evolve.py").read_text() == before
+    assert "From the newer honed" in (skill / "evolve.py").read_text()
+
+
+def test_line_endings_and_honeds_own_text_are_not_edits(app):
+    root, skill = app
+    recipe = skill / "evolve.py"
+    recipe.write_bytes(recipe.read_bytes().replace(b"\n", b"\r\n"))
+    assert setup.setup_project(root).setup.kept == ()
+
+
+def test_setup_again_keeps_the_runtime_and_a_new_one_is_set_in_an_edited_recipe(app):
+    root, skill = app
+    setup.install_evolve_skill(root, "claude", runtime="codex")
+    assert setup.setup_project(root).setup.runtime == "codex"
+    (skill / "evolve.py").write_text((skill / "evolve.py").read_text() + "\n# My edit.\n")
+    done = setup.install_evolve_skill(root, "claude", runtime="pi")
+    text = (skill / "evolve.py").read_text()
+    assert done.runtime == "pi" and 'RUNTIME = "pi"' in text and text.endswith("# My edit.\n")
+    (skill / "evolve.py").write_text("def propose(evolution): ...\n")
+    with pytest.raises(ValueError, match="has no line RUNTIME"):
+        setup.install_evolve_skill(root, "claude", runtime="codex")
+    assert (skill / "evolve.py").read_text() == "def propose(evolution): ...\n"

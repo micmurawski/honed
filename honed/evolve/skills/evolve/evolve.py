@@ -20,7 +20,7 @@ from honed.curation import Curator
 from honed.evolve import FAILURE_MODES, SCHEMA, USEFULNESS, Evolution, Partition
 from honed.flow import Flow
 from honed.flow.decorators import node
-from honed.reflection import Prompt, ReflectionError, Reflector
+from honed.reflection import Prompt, Reflection, ReflectionError, Reflector
 from honed.resources import AgentConfig
 from honed.sessions import Session, Thread
 from honed.sessions.analysis.aeg import focus, session_failures
@@ -66,6 +66,21 @@ EVALS: Path | None = None
 RUNS = 1
 
 
+def choose_sessions(evolution: Evolution, sessions: list[Session]) -> list[Session]:
+    """Which of the sessions found this round learns from. Yours to change: those of one kind of work, the longest, a
+    sample, …; here, all of them. One left out has no part in the round: it is not reflected on, and reflections made
+    on it already are not used. ``session.metadata`` has its ``title``, ``started_at`` and ``harness``."""
+    return sessions
+
+
+def choose_reflections(evolution: Evolution, reflections: list[Reflection]) -> list[Reflection]:
+    """Which reflections the curator works from. Yours to change; here, all of them. Each has its ratings
+    (``for item in reflection``: ``item.rating``, ``item.scale``), its ``mode`` and its session
+    (``reflection.evidence["session"]``). The ratings of one left out still count in the outline the curator sees:
+    leave its session out to avoid that."""
+    return reflections
+
+
 def evals_files(evolution: Evolution) -> list[Path]:
     """The evals.json files under EVALS (none when it is None). Raises ValueError when EVALS is set but is not a
     folder, or holds no <skill>/evals/evals.json: a mistyped path would otherwise skip verification unnoticed."""
@@ -106,7 +121,13 @@ def find_sessions(evolution: Evolution):
     if len(sessions) < MIN_SESSIONS:
         evolution.nothing(f"{len(sessions)} session(s) in the last {WINDOW.days} days; {MIN_SESSIONS} needed")
         return None, "too few"
-    return {"sessions": sessions}, "enough"
+    chosen = choose_sessions(evolution, list(sessions))
+    if not chosen:
+        evolution.nothing(f"none of the {len(sessions)} session(s) was chosen")
+        return None, "too few"
+    if len(chosen) != len(sessions):
+        evolution.log.info(f"chosen: {', '.join(session.id for session in chosen)}")
+    return {"sessions": chosen}, "enough"
 
 
 @node(validate=False)
@@ -191,15 +212,17 @@ def reflect(handed: Session | Thread, evolution: Evolution, candidate: AgentConf
     rated = Counter(item.rating for item in reflection)
     evolution.log.info(f"{sid}: {len(reflection)} rating(s) "
                        f"({', '.join(f'{value} {label}' for label, value in rated.items()) or 'none'})")
+    evolution.spend(reflection.reflector.get("usage"), "the reflection")  # A loop's cap counts it.
 
 
 @node(validate=False, metadata={"runtime": RUNTIME, "prompt": "prompts/curate.md"})
 def curate(evolution: Evolution, candidate: AgentConfig):
     """The configuration changed where the reflections show it hurt, and kept where they show it helped."""
     if not evolution.curated(candidate):
-        reflections = candidate.reflections(SCHEMA)
+        made = candidate.reflections(SCHEMA)
+        reflections = choose_reflections(evolution, made)
         if not reflections:
-            evolution.nothing("no reflection succeeded")
+            evolution.nothing("no reflection was chosen to curate from" if made else "no reflection succeeded")
             return None
         modes = Counter(reflection.mode for reflection in reflections)
         evolution.log.info(f"curating with {RUNTIME} from {len(reflections)} reflection(s) "
@@ -209,6 +232,7 @@ def curate(evolution: Evolution, candidate: AgentConfig):
         for commit in curation.commits:
             evolution.log.info(f"  {commit.sha[:10]} {commit.message.splitlines()[0]}")
         evolution.log.info(f"curator: {curation.summary}")
+        evolution.spend(curation.curator.get("usage"), "the curation")
     return {"proposal": candidate.reload()}
 
 

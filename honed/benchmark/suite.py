@@ -13,12 +13,15 @@
      "format": "lab",
      "split": "split.json",
      "runs": {"dev": 3, "test": 1},
-     "score": {"pooled": 1.0, "all_pass": 0.5, "tokens_per_million": 0.005, "min_delta": 0.01}}
+     "setup": {"model": "claude-sonnet-5-6", "judge": "claude-sonnet-5-6", "image": "honed-legal"},
+     "score": {"pooled": 1.0, "all_pass": 0.0, "tokens_per_million": 0.005, "min_delta": 0.01}}
 """
 
 from __future__ import annotations
 
 import json
+import random
+from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -31,10 +34,12 @@ from honed.verification.evals import Evals, Provenance, sha256
 from . import formats
 from .guard import Leak, held_out_runs, leaks
 from .score import Weights
+from .setup import RunSetup
 from .source import Source, fetch
 from .split import Split
 
 MANIFEST = "benchmark.json"
+FRESH = "fresh"  # What cases drawn outside every split are recorded as.
 
 
 class HeldOutError(RuntimeError):
@@ -49,6 +54,7 @@ class Manifest(BaseModel):
     format: str
     split: str = "split.json"
     runs: dict[str, int] = Field(default_factory=lambda: {"dev": 3, "test": 1})
+    setup: RunSetup = Field(default_factory=RunSetup)  # How the cases are run and graded, in every split.
     score: Weights = Field(default_factory=Weights)
 
 
@@ -140,6 +146,37 @@ class Suite:
             raise HeldOutError(f"{agent.version} was run on {split!r} already ({done[-1]['at']}); pass again=True "
                                "to run it once more")
         return self._select(split)
+
+    def unused(self, agent: AgentConfig) -> list[str]:
+        """The ids of the cases outside every split that no round of ``agent``'s workspace has drawn (``fresh``)."""
+        from honed.verification.record import all_verifications
+
+        taken = {case_id for ids in (self.split.splits.values() if self.split is not None else ()) for case_id in ids}
+        for record in all_verifications(agent):
+            labels = record.get("benchmark") or {}
+            if labels.get("name") == self.name:
+                taken.update(labels.get("cases") or ())
+        return [str(case.id) for case in self.all().evals if case.unsupported is None and str(case.id) not in taken]
+
+    def fresh(self, count: int, *, agent: AgentConfig, seed: str, ids: Sequence[str] | None = None) -> Evals:
+        """``count`` cases outside every split, each used once: a change that won on dev must also gain on cases that
+        neither it nor an earlier decision was fitted to. Drawn at random by ``seed`` from the ``unused`` ones;
+        ``ids`` takes an earlier draw again, to carry on a verification that stopped. Record the verification with
+        ``fresh_labels``, or a later draw may take the same cases."""
+        if ids is None:
+            pool = sorted(self.unused(agent))
+            if len(pool) < count:
+                raise ValueError(f"{self.name} has {len(pool)} case(s) left that no split or round has used; {count} "
+                                 "needed")
+            ids = random.Random(seed).sample(pool, count)
+        chosen = self.all().select(list(ids), benchmark=self.subject(FRESH))
+        return chosen.with_provenance(replace(chosen.provenance, split=sha256("\n".join(ids))))
+
+    def fresh_labels(self, evals: Evals) -> dict[str, Any]:
+        """``labels`` for a verification on ``fresh`` cases: which they were, and held out, so no curator reads the
+        result and the report places no node by it."""
+        return {"name": self.name, "split": FRESH, "held_out": True, "weights": self.manifest.score.model_dump(),
+                "cases": [str(case.id) for case in evals.evals]}
 
     def leaks(self, agent: AgentConfig, split: str = "test", *, words: int = 8) -> list[Leak]:
         """Text of ``split``'s cases that ``agent``'s files contain (see ``guard.leaks``)."""

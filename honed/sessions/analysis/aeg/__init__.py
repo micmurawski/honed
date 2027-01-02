@@ -15,7 +15,8 @@ The pipeline follows ``AEG.md``:
 8. ``failures`` — named failure modes (MAST, AgentRx) by rules, each failed case's critical step, a gold set to score
                   them; ``judge`` — an optional LLM judge of the windows around critical steps.
 
-Start from ``ExecutionGraphView.build(threads)``.
+Use ``create_representation(histories, "aeg")`` for sessions or individual threads.
+``ExecutionGraphView.build(threads)`` returns the same representation from preselected threads.
 """
 
 from .failures import TAXONOMY, CriticalStep, Finding, focus

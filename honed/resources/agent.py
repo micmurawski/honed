@@ -17,7 +17,7 @@ if TYPE_CHECKING:
     from honed.resources.drift import Drift
     from honed.resources.files import AgentFiles
     from honed.resources.harness import HarnessLayout, Installation
-    from honed.resources.ratings import RatingPolicy
+    from honed.resources.ratings import RatingPolicy, RatingScale
 
 SKILL_FILE = "SKILL.md"
 RATINGS_FILE = "RATINGS.md"  # Written by release(include_scales=True); a view, not configuration.
@@ -369,12 +369,13 @@ class AgentConfig(BaseModel):
                 refused[reflection.id] = str(error)
         return refused
 
-    def reflections(self, schema: Any) -> list[Reflection]:
-        """The reflections on sessions the journal keeps for this agent's revision, read with ``schema``."""
+    def reflections(self, schema: Any, *, revision: str | None = None) -> list[Reflection]:
+        """The reflections on sessions the journal keeps for this agent's revision, or for ``revision`` (the one a
+        candidate was curated from), read with ``schema``."""
         from honed.reflection import Reflection
 
         return [Reflection.from_dict(kept.model_dump(mode="json"), schema) for kept in self.journal.reflections
-                if kept.revision == self.revision and kept.session is not None]
+                if kept.revision == (revision or self.revision) and kept.session is not None]
 
     def release(
         self,
@@ -384,6 +385,7 @@ class AgentConfig(BaseModel):
         branch: str | None = None,
         message: str | None = None,
         include_scales: bool = False,
+        scales: Sequence[RatingScale] = (),
         policy: RatingPolicy | None = None,
         push: str | None = None,
     ) -> AgentConfig:
@@ -394,9 +396,11 @@ class AgentConfig(BaseModel):
         Only ``agent.json`` changes, so the configuration's content and journal stay as they are; the
         revision changes with the version. With ``include_scales``, ``RATINGS.md`` is written next to
         the configuration: every section with its lineage ID and its ratings on every scale the
-        journal uses (``agent_outline``); it is not configuration, so it changes no revision. Pending
-        journal lines are committed first. The current branch moves forward with the release commit.
-        With ``push``, the release branch is pushed to that remote. Returns the agent at the new version.
+        journal uses (``agent_outline``); it is not configuration, so it changes no revision. One of
+        ``scales`` that decays is used as given, so the ratings it drops are left out; every other scale
+        is inferred from the ratings. Pending journal lines are committed first. The current branch moves
+        forward with the release commit. With ``push``, the release branch is pushed to that remote.
+        Returns the agent at the new version.
         """
         import json
 
@@ -414,17 +418,24 @@ class AgentConfig(BaseModel):
             pass
         else:
             raise ValueError(f"branch {branch} already exists")
+        outline = None  # Made before anything is written: a given scale may refuse a rating.
+        if include_scales and (inferred := scales_from_ratings(self.journal.ratings())):
+            decaying = {scale.name: scale for scale in scales if scale.decays}
+            released = self.model_copy(update={"version": version})
+            outline = agent_outline(released, [decaying.get(scale.name, scale) for scale in inferred], ids=True,
+                                    policy=policy or since_last_modification)
         commit_journal(root)
         manifest = json.loads((root / MANIFEST).read_text(encoding="utf-8"))
         manifest["version"] = version
         (root / MANIFEST).write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
         _git(root, "add", MANIFEST)
-        if include_scales and (scales := scales_from_ratings(self.journal.ratings())):
-            released = self.model_copy(update={"version": version})
-            outline = agent_outline(released, scales, ids=True, policy=policy or since_last_modification)
+        if outline is not None:
             (root / RATINGS_FILE).write_text(outline, encoding="utf-8")
             _git(root, "add", RATINGS_FILE)
-        sha = commit(root, message or f"Release {self.name} {version}")
+        # Nothing is staged when an earlier release of this version stopped, and was amended since.
+        staged = _git(root, "diff", "--cached", "--name-only").strip()
+        sha = (commit(root, message or f"Release {self.name} {version}") if staged
+               else _git(root, "rev-parse", "HEAD").decode().strip())
         _git(root, "branch", branch, sha)
         if push is not None:
             _git(root, "push", "--quiet", push, f"refs/heads/{branch}:refs/heads/{branch}")

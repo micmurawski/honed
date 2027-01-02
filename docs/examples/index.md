@@ -34,7 +34,8 @@ reflected on every session, curated one candidate per harness, and merged them i
 usage recording, so the **Token usage** tab is empty.
 
 Runnable scripts in `cookbook/`, each a complete pipeline on the Graphify configuration in
-`tests/fastapi` and the training sessions under `logs/`. They make real model calls.
+`tests/fastapi` and the training sessions under `logs/`, which are not in the repository: use them as
+patterns, with your own configuration and sessions. They make real model calls.
 
 | Script | What it does |
 | --- | --- |

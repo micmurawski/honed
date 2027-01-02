@@ -4,6 +4,7 @@ real ``submit_grading`` tool."""
 import json
 import subprocess
 import urllib.request
+import zipfile
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -183,6 +184,46 @@ def test_a_run_that_reaches_its_time_limit_fails_every_assertion(agent, tmp_path
     assert benchmark.no_result == {WITH_SKILL: 0, OLD_SKILL: 0}
     with pytest.raises(ValueError, match="new folder"):
         Verifier(runtime=Agent(), grader=Grader(), unsafe_host=True).verify(agent, evals, into=tmp_path / "out")
+
+
+def test_no_run_starts_once_progress_raises(agent, tmp_path):
+    """Also while an earlier run is still under way: that is how a spent budget stops the others."""
+    import threading
+
+    evals = Evals.load(write_evals(tmp_path / "skill", CASES))
+    stopped, started = threading.Event(), []
+
+    class Slow(Agent):
+        def task(self, *args, **kwargs):
+            started.append(1)
+            if len(started) == 1:
+                assert stopped.wait(20)
+            return super().task(*args, **kwargs)
+
+    def progress(run):
+        stopped.set()
+        raise RuntimeError("enough")
+
+    with pytest.raises(RuntimeError, match="enough"):
+        Verifier(runtime=Slow(), grader=Grader(), unsafe_host=True).verify(
+            agent, evals, baseline=agent, into=tmp_path / "out", runs=4, parallel=2, progress=progress)
+    assert len(started) == 2
+
+
+def test_unknown_tokens_are_not_zero(tmp_path):
+    from honed.verification import Run
+
+    def run(index, usage, error=None):
+        return Run(1, WITH_SKILL, index, tmp_path, Grading([AssertionResult("works", error is None, "e")]), usage,
+                   error=error)
+
+    done = [run(1, Usage(input=1_000_000)), run(2, Usage(input=1_000_000))]
+    late = run(3, Usage(), "timeout: did not finish")
+    known = Benchmark("b", done).summary(WITH_SKILL)
+    assert known["tokens"] == {"mean": 1_000_000.0, "stddev": 0.0}
+    partly = Benchmark("b", [*done, late]).summary(WITH_SKILL)
+    assert partly["tokens"] == {"mean": 1_000_000.0, "stddev": 0.0, "unknown": 1}
+    assert partly["pass_rate"]["mean"] == 0.6667  # The run itself still counts, as a failure.
 
 
 CRASHES = [ReflectionError("runtime_failed", "claude failed: 502"), ReflectionError("sandbox", "no docker"),
@@ -593,3 +634,32 @@ def test_the_agentic_grader_is_given_documents_as_text(tmp_path, monkeypatch):
     prompt = grading._task(case, tmp_path, tmp_path / ".verifier" / "answer.md", case.assertions, texts)
     assert "- `output/memo.docx` (as text: `.verifier/text/output/memo.docx.txt`)" in prompt
     assert "- `output/notes.md`\n" in prompt
+
+
+def word_file(path, body, comments=None):
+    """A Word file with only the parts that hold text."""
+    space = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+    with zipfile.ZipFile(path, "w") as package:
+        package.writestr("word/document.xml", f"<w:document {space}><w:body>{body}</w:body></w:document>")
+        if comments is not None:
+            package.writestr("word/comments.xml", f"<w:comments {space}>{comments}</w:comments>")
+
+
+def test_a_word_files_comments_follow_its_text(tmp_path, monkeypatch):
+    from honed.verification import grading
+
+    monkeypatch.setitem(grading.CONVERTERS, "docx", ["echo", "the text"])
+    body = ('<w:p><w:commentRangeStart w:id="1"/><w:r><w:t>each party pays </w:t></w:r>'
+            '<w:del w:id="9"><w:r><w:t>nothing</w:t></w:r></w:del><w:r><w:t>its fees</w:t></w:r>'
+            '<w:commentRangeEnd w:id="1"/><w:r><w:commentReference w:id="1"/></w:r></w:p>')
+    comment = '<w:comment w:id="{}" w:author="{}"><w:p><w:r><w:t>{}</w:t></w:r></w:p></w:comment>'
+    word_file(tmp_path / "memo.docx", body,
+              comment.format(1, "Counsel", "Unfair § 13") + comment.format(2, "", "unused"))
+    assert grading.document_text("memo.docx", tmp_path, Host()) == (
+        'the text\n\n\n## Margin comments\n\n- [Counsel] on "each party pays its fees": Unfair § 13\n')
+
+    word_file(tmp_path / "plain.docx", body)
+    assert grading.document_text("plain.docx", tmp_path, Host()) == "the text\n"
+    word_file(tmp_path / "broken.docx", body, "<w:comment>")
+    broken = grading.document_text("broken.docx", tmp_path, Host())
+    assert broken.startswith("the text\n") and "could not read the margin comments of broken.docx" in broken

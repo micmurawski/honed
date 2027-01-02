@@ -339,9 +339,15 @@ def _usage(reflections: dict[str, Any], changes: list[dict[str, Any]],
 
 
 def _journal_reflections(kept: Iterable[Reflected]) -> dict[str, Any]:
+    from honed.reflection.carry import carried_note
     from honed.reflection.markdown import to_markdown
 
-    return {r.id: {"markdown": to_markdown(r.output, level=3) if r.output is not None else "",
+    def text(reflection: Reflected) -> str:
+        note = carried_note(reflection.evidence)
+        said = to_markdown(reflection.output, level=3) if reflection.output is not None else ""
+        return f"{note}\n\n{said}" if note else said
+
+    return {r.id: {"markdown": text(r),
                    "revision": r.revision, "at": r.at.isoformat(), "reflector": r.reflector, "evidence": r.evidence}
             for r in kept}
 
