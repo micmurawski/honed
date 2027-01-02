@@ -35,7 +35,8 @@ REFLECT_HARNESSES: tuple[Harness, ...] = ("claude", "codex", "pi", "opencode", "
 HARNESSES: tuple[Harness, ...] = ("claude", "codex", "pi", "opencode")
 RUNTIMES: tuple[Harness, ...] = ("claude", "codex", "pi", "opencode")  # Harnesses that reflect, curate and merge.
 WORKSPACE = Path(".honed/workspace")
-CACHE = Path(".honed/cache")  # Rounds and the session index: local, never committed.
+CACHE = Path(".honed/cache")  # Rounds and replaced files: local, never committed.
+INDEX = Path(".honed/learning.sqlite")  # Codex's sandbox-writable session index.
 FIRST_VERSION = "1.0.0"
 
 
@@ -64,10 +65,9 @@ def evolve_skill(harness: Harness, runtime: Harness) -> Skill:
 
 
 def reflect_skill(harness: Harness) -> Skill:
-    """The reflect skill for ``harness``: ``SKILL.md`` only. Its question is the recipe's ``prompts/reflect.md``, which
-    ``honed reflect begin`` prints, so in-session and handed-off reflections ask the same thing."""
+    """The portable reflect skill: ``SKILL.md`` only, with the current harness named when its commands run."""
     folder = resources.files("honed.evolve") / "skills" / REFLECT
-    text = (folder / "SKILL.md").read_text(encoding="utf-8").replace("HARNESS", harness)
+    text = (folder / "SKILL.md").read_text(encoding="utf-8")
     frontmatter, body, _ = split_frontmatter(text)
     frontmatter = dict(frontmatter or {})
     return Skill(name=REFLECT, description=frontmatter.pop("description"), instructions=body,
@@ -228,7 +228,8 @@ def install_evolve_skill(project: str | Path, harness: Harness, *, runtime: Harn
     edited, unknown = _edited_files(root, tool, harness)
     kept = [] if replace_edited else edited
     replaced = sorted([*unknown, *(edited if replace_edited else [])])
-    _ignore_in_git(root, f"/{CACHE.as_posix()}/")  # Rounds, the session index and replaced files stay local.
+    _ignore_in_git(root, f"/{CACHE.as_posix()}/")  # Rounds and replaced files stay local.
+    _ignore_in_git(root, f"/{INDEX.as_posix()}")
     saved = _save_replaced(root, replaced) if replaced else None
     try:
         install(tool, harness, root, _keep=kept)
@@ -308,7 +309,10 @@ def install_reflect_skill(project: str | Path, harnesses: Sequence[Harness]) -> 
         if harness in installed.get(EVOLVE_AGENT, {}) and (recipe_folder(root, harness).parent / REFLECT).is_dir():
             continue  # Installed with self-evolve.
         mine = recipe_folder(root, harness).parent / REFLECT / "SKILL.md"
-        if mine.is_file() and mine.relative_to(root).as_posix() not in _installed_files(root, REFLECT_AGENT, harness):
+        relative = mine.relative_to(root).as_posix()
+        shared_owner = any(relative in _installed_files(root, REFLECT_AGENT, other)
+                           for other in REFLECT_HARNESSES if other != harness)
+        if mine.is_file() and relative not in _installed_files(root, REFLECT_AGENT, harness) and not shared_owner:
             raise ValueError(f"{mine.relative_to(root)} is a skill of the project's own named {REFLECT!r}; rename it "
                              "to install the reflect skill")
         tool = AgentConfig(name=REFLECT_AGENT, version=honed_version(), skills={REFLECT: reflect_skill(harness)})

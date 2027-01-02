@@ -582,7 +582,16 @@ def install(
     if conflicts and not force:
         raise InstallConflict(f"would overwrite files or entries not installed by honed: {sorted(conflicts)}")
 
+    shared_files = {
+        relative
+        for other_name, other in agents.items()
+        for other_harness, entry in other.get("harnesses", {}).items()
+        if other_name != agent.name or other_harness != harness.name
+        for relative in entry.get("files", [])
+    }
     for relative in sorted(owned_files - files.keys()):
+        if relative in shared_files:
+            continue
         if (stale := _destination(root, relative)).is_file():
             stale.unlink()
             _prune(stale.parent, root)

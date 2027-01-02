@@ -26,6 +26,10 @@ All the work is done by the `honed evolve` command; your part is to run it and p
 Run them in the project's root folder. If `honed` is missing, or `honed --version` differs from the `honed` version
 in this skill's frontmatter, say so before running anything.
 
+In Codex, prefix every `honed` command with `HONED_INDEX=.honed/learning.sqlite`. Codex's writable workspace
+contains the SQLite session index there; `honed setup` adds it to `.gitignore`. In other harnesses, run the
+commands as written.
+
 ## A round
 
 `honed evolve` takes minutes: reflections and curation run in their own agent sessions. Run it in the

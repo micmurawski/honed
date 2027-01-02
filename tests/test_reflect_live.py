@@ -30,7 +30,7 @@ def installed_line(project, relative, text):
 def test_self_evolve_installs_the_reflect_skill(project):
     evolve.install_evolve_skill(project, "claude")
     skill = (project / ".claude/skills/reflect/SKILL.md").read_text()
-    assert "honed reflect begin" in skill and "claude instructions" in skill  # HARNESS filled in.
+    assert "honed reflect begin" in skill and "agent instructions" in skill
     record = json.loads((project / ".honed/installed.json").read_text())["agents"]["honed-evolve"]["harnesses"]
     assert ".claude/skills/reflect/SKILL.md" in record["claude"]["files"]
     assert not (project / ".honed/reflections").exists()  # Reflections live in the session index.
@@ -52,7 +52,7 @@ def test_the_reflect_skill_lets_the_agent_decide_when():
         assert len(skill.description) <= 1024  # The Agent Skills limit: a longer one may not load.
         # The description is all an agent sees before it opens the skill, so every trigger is in it.
         for trigger in ("do not wait to be asked", "mistake", "learn or notice", "work is finished", "compacted",
-                        "non-interactive run", "before your final answer", "/reflect"):
+                        "non-interactive run", "before your final answer", "/reflect", "$reflect"):
             assert trigger in skill.description, trigger
         assert "leave that line out of your final answer" in " ".join(skill.instructions.split())
 
@@ -198,7 +198,7 @@ def test_reflect_installs_on_its_own_for_every_harness_and_judges_what_is_instal
     for harness in harnesses:
         layout = get_harness(harness)
         skill = (tmp_path / layout.location("skills") / "reflect/SKILL.md").read_text()
-        assert f"honed reflect begin --harness {harness}" in skill
+        assert "honed reflect begin --harness HARNESS" in skill
     assert set(installed_agents(tmp_path)["honed-reflect"]) == set(harnesses)
 
     # No evolution workspace: the reflection judges the configuration installed for its harness, honed's skills
@@ -207,9 +207,9 @@ def test_reflect_installs_on_its_own_for_every_harness_and_judges_what_is_instal
     copies = tmp_path / begun.files
     assert (copies / "skills/retry/SKILL.md").is_file() and not (copies / "skills/reflect").exists()
     assert begun.question == live.default_prompt().text
-    limit = installed_line(tmp_path, ".codex/skills/retry/SKILL.md", "max 3")
+    limit = installed_line(tmp_path, ".agents/skills/retry/SKILL.md", "max 3")
     accepted = live.submit(tmp_path, begun.marker, {**LESSON, "ratings": [
-        {"ref": f".codex/skills/retry/SKILL.md#L{limit}", "usefulness": "helpful"}]})
+        {"ref": f".agents/skills/retry/SKILL.md#L{limit}", "usefulness": "helpful"}]})
     assert accepted.reflection.evidence["harness"] == "codex" and accepted.reflection.prompt["name"] == "reflect"
     with pytest.raises(ValueError, match="--harness"):  # Several installed: which one?
         live.begin(tmp_path)
@@ -218,7 +218,9 @@ def test_reflect_installs_on_its_own_for_every_harness_and_judges_what_is_instal
     assert AgentConfig.from_installation("claude", tmp_path).name == agent.name
 
     assert uninstall_reflect_skill(tmp_path, ["pi"]) == ["pi"]
-    assert not (tmp_path / ".pi/skills/reflect").exists() and (tmp_path / ".codex/skills/reflect").exists()
+    assert uninstall_reflect_skill(tmp_path, ["codex"]) == ["codex"]
+    assert not (tmp_path / ".pi/agent/skills/reflect").exists()
+    assert (tmp_path / ".agents/skills/reflect/SKILL.md").is_file()  # Antigravity still owns the shared file.
     uninstall_reflect_skill(tmp_path)
     assert "honed-reflect" not in installed_agents(tmp_path)
 

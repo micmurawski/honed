@@ -5,7 +5,7 @@
 
 The reflection is a turn of the live session, so the session's history is read from the harness's prompt cache. Its
 marker, printed into the transcript by ``begin``, is how the session index later finds the session it judged
-(``honed.sessions.reflections``). The agent cites the files it has in context by their installed paths
+(``honed.sessions.reflections``). The agent cites the release copies named by begin
 (``CLAUDE.md#L12``, ``.claude/skills/x/SKILL.md#L3``): ``submit`` maps them to the release's files by their text.
 """
 
@@ -65,9 +65,10 @@ class Begun:
             "",
             json.dumps(self.schema, separators=(",", ":")),
             "",
-            ("Cite lines as `path#Lx` or `path#Lx-Ly` (1-based, inclusive): the installed files you have in context "
-             "(`CLAUDE.md#L12`, `.claude/skills/<name>/SKILL.md#L3`), or the copies of the release's files in "
-             f"`{self.files}` (paths relative to it). Leave a rating empty when the session does not show its effect."),
+            ("Cite lines as `path#Lx` or `path#Lx-Ly` (1-based, inclusive) in the release's file copies in "
+             f"`{self.files}` (paths relative to it, e.g. `context/AGENTS.md`, `skills/<name>/SKILL.md`). "
+             "Honed's installed `/evolve` and `/reflect` skills are not part of the judged release. "
+             "Leave a rating empty when the session does not show its effect."),
             "",
             (f"Write the JSON to a file and run `honed reflect submit {self.marker} --file <path>`. If it reports "
              "problems, fix them and submit again. Do not edit the configuration while reflecting."),
