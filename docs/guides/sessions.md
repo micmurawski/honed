@@ -225,6 +225,50 @@ A step is `:ok` or `:fail` only when its record shows it. `pytest | tail` ends a
 is `TEST:unknown`, unless the test runner's own summary ("2 failed, 10 passed in 1.2s") is in the output. `; echo done`,
 `|| true` and commands left running in the background hide a result the same way.
 
+## Check instructions against sessions
+
+`honed sessions check` (Python: `check_rules`) tells in which sessions an instruction was kept, without asking a model.
+You write the instruction as a rule, one JSON object per line:
+
+```json
+{"id": "no-force-push", "line": "Never force-push.", "when": "shell.matches:/^git push.*(--force|-f)\\b/"}
+{"id": "test-after-edit", "line": "Run the tests after your last edit.", "when": "action:edit file.matches:/\\.py$/", "need": "action:test", "order": "after"}
+{"id": "lint-before-commit", "when": "shell.startswith:'git commit'", "need": "shell.startswith:'ruff check' status:success", "order": "before", "clear": "action:edit"}
+```
+
+```bash
+honed sessions query --json 'after:30d select:session count:200' | honed sessions check rules.jsonl --show broken
+```
+
+| Key | Meaning |
+| --- | --- |
+| `when` | What the rule is about. Alone: this must never happen. |
+| `need`, `order` | Another act that must come `before` or `after` it. |
+| `forbid`, `order` | An act that must not come `before` or `after` it. |
+| `clear` | What makes an earlier act count no more: a lint is stale after the next edit. |
+| `same` | `"file"`: both acts must be on the same file. |
+| `since` | The day the instruction was written; sessions started before are not judged. |
+| `line` | The instruction, word for word. |
+
+Conditions use the query language's `action`, `file`, `shell`, `tool`, `call`, `result`, `status`, `kind`, `user`,
+`assistant` and `message`. Unlike a query, they look at one command at a time: `ruff check . && git commit` is a check,
+then a commit, and `shell.startswith:` or `^` is the start of either one, also as `uv run ruff` or `git -C app commit`.
+Besides the index's actions there are `edit`, `read`, `test`, `build`, `install`, `git`, `search`, `run` and `skill`,
+which cover shell commands too: `sed -i` and `echo … > file` are edits, `cat` is a read. Files are full paths where the
+record allows; quote a folder (`file.startswith:"/tmp/"`), as bare slashes mark a pattern.
+
+A session **followed** a rule each time it applied, was **broken** at least once, or is **unknown**: the record does not
+tell. `pytest | tail` hides how the tests ended, a Python script that writes files does not say which, and a subagent
+may have done what was needed. Calls that were refused did not happen.
+
+Before you trust a rule, read what `--show broken` lists (`honed sessions show EVENT`). Two mistakes are common:
+
+- The rule asks for more than the line. "Run the tests" needs `action:test`; adding `status:success` also counts
+  sessions that ran them and saw them fail.
+- The line is about meaning. Whether the user asked for a push is not decided by the word "push" in a message.
+
+A rule says whether an instruction was kept, not whether keeping it helped.
+
 ## Export and install
 
 `session.export("codex")` converts a session to another harness's transcript format;

@@ -7,6 +7,9 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `honed sessions check RULES` (Python: `check_rules`) tells in which sessions written instructions were followed or
+  broken, and where the record cannot tell. A rule is one line of JSON in the query language, such as "every edit needs
+  a test run after it"; no model is asked.
 - `honed sessions represent` (Python: `create_representation(sessions, method).query(...)`) finds what a batch of
   sessions has in common and what goes with passing and failing, by three methods: `global_cot` (popular steps and
   paths), `divergent_paths` (will it fail, and when did it turn) and `deviance` (which actions separate failures from

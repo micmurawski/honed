@@ -972,6 +972,63 @@ def _parameters(pairs: tuple[str, ...]) -> dict[str, Any]:
     return found
 
 
+@sessions.command("check", aliases=["c"])
+@click.argument("rules", type=click.Path(exists=True, dir_okay=False, path_type=Path))
+@click.option("--show", type=click.Choice(["broken", "unknown"]), help="Also list each time a rule was broken, or "
+              "why it cannot be told.")
+@click.option("--rule", "only", multiple=True, help="Check only this rule; repeat for several.")
+@click.option("--limit", type=click.IntRange(min=1), default=20, show_default=True,
+              help="--show: at most this many per rule.")
+@click.option("--json", "as_json", is_flag=True, help="Print the results as JSON.")
+@click.pass_obj
+@_errors
+def check_command(index: Path, rules: Path, show: str | None, only: tuple[str, ...], limit: int,
+                  as_json: bool) -> None:  # fmt: skip
+    """Check the piped sessions against RULES, a file with one rule per line (JSON).
+
+    \b
+    Counts the sessions in which each rule was
+      followed   every time it applied
+      broken     at least once
+      unknown    what was recorded does not tell
+      n/a        it never applied
+    No model is asked. `honed sessions show EVENT` shows the events --show lists: read some before you trust a rule.
+
+    \b
+      {"id": "never-force-push", "when": "shell.matches:/^git push.*(--force|-f)\\b/"}
+      {"id": "test-after-edit", "when": "action:edit", "need": "action:test status:success", "order": "after"}
+
+    \b
+      honed s q --json 'after:30d select:session count:200' | honed s check rules.jsonl
+      honed s q --json 'after:30d select:session count:200' | honed s check rules.jsonl --show broken
+    """
+    from .rules import check_rules, load_rules
+
+    chosen = load_rules(rules)
+    if missing := sorted(set(only) - {rule.id for rule in chosen}):
+        raise click.UsageError(f"{rules} has no rule {missing[0]!r}; it has {', '.join(rule.id for rule in chosen)}")
+    chosen = [rule for rule in chosen if not only or rule.id in only]
+    with Sessions(index) as store:
+        results = check_rules(_piped(store, f"{len(chosen)} rule(s)", command="check", verb="checking"), chosen)
+    if as_json:
+        click.echo(json.dumps([result.to_dict() for result in results], ensure_ascii=False, indent=2))
+        return
+    width = max(len("rule"), *(len(rule.id) for rule in chosen))
+    click.echo(f"{'rule':<{width}}  followed  broken  unknown   n/a")
+    for result in results:
+        counts = result.to_dict()["sessions"]
+        click.echo(f"{result.rule.id:<{width}}  {counts['followed']:>8}  {counts['broken']:>6}  {counts['unknown']:>7}"
+                   f"  {counts['not applicable']:>4}")
+    for result in results if show else []:
+        found = [(check, moment) for check in result.checks for moment in check.moments if moment.verdict == show]
+        if found:
+            click.echo(f"\n{result.rule.id}: {show} {len(found)} time(s)"
+                       + (f", the first {limit}" if len(found) > limit else ""))
+        for check, moment in found[:limit]:
+            click.echo(f"  {check.native_id[:12]}  {moment.event_id}  {_one_line(moment.act, 90)}"
+                       + (f"\n      {moment.why}" if moment.why else ""))
+
+
 @sessions.command("install", aliases=["i"])
 @click.argument("references", nargs=-1)
 @click.option("--to", "target", required=True, type=click.Choice(INSTALLABLE),
