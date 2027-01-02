@@ -114,7 +114,8 @@ not converted into thread links by the current adapters. Treat other lineage as 
 adapter can extract it reliably.
 
 ```python
-from honed.sessions import DecisionTrace, Sessions, WeightedPatternView, WorkGraph
+from honed.sessions import Sessions
+from honed.sessions.analysis import create_representation
 from honed.sessions.scanner import ShellCommand
 
 with Sessions("sessions.sqlite") as sessions:
@@ -130,9 +131,11 @@ with Sessions("sessions.sqlite") as sessions:
 
     family = sessions.family("<session-id-or-run-id>")
     matches = family.match(ShellCommand(contains="pytest"))
-    patterns = WeightedPatternView(family.threads, case_scope="thread", pattern_lengths=(2, 3))
-    graph = WorkGraph(thread)
-    trace = DecisionTrace(thread)
+    patterns = create_representation(family.threads, "weighted", pattern_lengths=(2, 3))
+    print(patterns.query("patterns", length=3))
+    graph = create_representation([thread], "workgraph")
+    trace = create_representation([thread], "decision-trace")
+    paths = create_representation(family.threads, "aeg")
 ```
 
 `Sessions.threads()` lists all indexed threads, including threads whose parent is in another session;
@@ -142,9 +145,10 @@ family and includes its derived root by default; `exclude_root=True` omits that 
 line, `honed sessions query 'family:<reference> select:thread'` lists a family (add `at:child` to leave its
 root out). Analyses receive a selected thread or an explicit thread collection; they do not merge parent and
 child event streams into a single timeline.
-`Session`, `Thread`, and `Trajectory` implement `EventSequence`, so graph constructors accept any of
-them. A graph from a multi-stream Session keeps components and signal detection within each stream;
-it omits the global conversation overview because those streams have no single total order.
+`create_representation` accepts sessions and threads. The individual `WorkGraph` and `DecisionTrace`
+constructors also accept a `Trajectory`. A WorkGraph from a multi-stream session keeps components and
+signal detection within each stream. It omits the global conversation overview because those streams
+have no single total order.
 
 ## Graphs of what a query selected
 
@@ -182,8 +186,14 @@ Use example event IDs with `honed sessions show` to inspect source records.
 The AEG adds `--abstraction`, `--compare`, `--llm`,
 `--judge N` (model: `HONED_JUDGE_MODEL`), `--revisions PROJECT` (drift by release) and `--gold FILE`.
 
-To ask what is popular or why sessions fail, instead of drawing one graph, see
-[Find patterns across sessions](session-patterns.md).
+The same four graph methods also answer questions through [`honed s represent`](session-patterns.md).
+For example, pipe a selection to `honed s rp decision-trace actions status=failure` for failed actions and
+their evidence IDs. This works directly from the index. Use `graph query` below to search saved exports.
+
+Codex sometimes returns a process ID and collects the exit later through `write_stdin`. Inspect the intermediate
+records with `honed s rp workgraph events kind=tool_progress` on a piped selection. The final result belongs to
+the originating command. After upgrading, run `honed s sync` with the source logs available, then export the
+graphs again so queries use the updated links.
 
 ## Querying graph artifacts
 

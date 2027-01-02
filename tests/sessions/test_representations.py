@@ -1,4 +1,4 @@
-"""Session representations: one vocabulary of steps for every harness, and three ways to compare sessions with them."""
+"""One representation interface over complete execution graphs and three ways of comparing step sequences."""
 
 import json
 
@@ -9,7 +9,10 @@ from click.testing import CliRunner
 from honed.cli import main
 from honed.sessions import Session, Sessions
 from honed.sessions.analysis.representations import (
+    METHODS,
+    Analysis,
     NotEnoughData,
+    Representation,
     Step,
     StepCase,
     UnsupportedQuery,
@@ -20,7 +23,7 @@ from honed.sessions.analysis.representations import (
 )
 from honed.sessions.analysis.representations.deviance import programs
 from honed.sessions.analysis.representations.labels import graded_runs, read_labels
-from honed.sessions.analysis.representations.stats import auc
+from honed.sessions.analysis.representations.stats import auc, folds
 from honed.sessions.analysis.representations.steps import step_text, steps_from_events
 
 from .conftest import event
@@ -104,6 +107,26 @@ def recorded(harness, tmp_path):
     return index.get()
 
 
+def test_every_method_uses_the_same_recordings_and_agent_interface(tmp_path):
+    histories = [recorded(harness, tmp_path) for harness in NATIVE]
+    methods = {name: create_representation(histories, name, **OPTIONS.get(name, {})) for name in METHODS}
+    assert set(methods) == {*OPTIONS, "aeg", "weighted", "workgraph", "decision-trace"}
+    assert all(isinstance(method, Representation) and isinstance(method, Analysis) for method in methods.values())
+    assert {tool["name"].split("__")[0] for tool in tools(methods.values())} == set(METHODS)
+    graph, paths = methods["aeg"], methods["global_cot"]
+    assert graph.summary()["sessions"] == methods["weighted"].case_count == len(NATIVE)
+    work = methods["workgraph"]
+    assert len(work.query("overview").rows) == len(NATIVE)
+    sid = histories[0].id
+    assert work.query("overview", session=f"claude:{sid}").rows[0]["harness"] == "claude"
+    events = {eid for seq in graph.sequences for action in seq.actions for eid in action.event_ids}
+    calls = [step.event_id for case in paths.sessions for step in case.steps if step.kind == "tool"]
+    assert len(calls) == 3 * len(NATIVE) and all(event_id in events for event_id in calls)
+    for method, name in [(graph, "variants"), (paths, "popular_paths")]:
+        choice = json.dumps({"tool": f"{method.method}__{name}"})
+        assert ask([graph, paths], "Paths?", lambda _, choice=choice: choice) == method.query(name)
+
+
 @pytest.mark.parametrize("harness", NATIVE)
 def test_the_same_session_reads_the_same_in_every_harness(harness, tmp_path):
     (case,) = step_cases([recorded(harness, tmp_path)])
@@ -181,6 +204,45 @@ def test_labels_are_the_callers_and_a_mistyped_one_is_an_error():
     assert step_cases([session], outcomes={"s": True})[0].outcome is True
     with pytest.raises(LookupError, match="1 outcome label.*nativ-1"):
         step_cases([session], outcomes={"nativ-1": True})
+
+
+def test_root_aliases_resolve_once_in_either_order():
+    session = Session.from_events([ev(0, role="user", text="Go"), ev(1, text="Done")])
+    root = session.root_thread
+    for selected in ([session, root], [root, session]):
+        (case,) = step_cases(selected, outcomes={root.id: False}, tasks={session.id: "task"})
+        assert (case.id, case.outcome, case.task) == ("native-1", False, "task")
+        with pytest.raises(ValueError, match="conflicting outcome"):
+            step_cases(selected, outcomes={session.id: True, root.id: False})
+
+
+def test_overlapping_selections_cannot_supply_extra_grades():
+    sessions = [
+        Session.from_events([ev(0, text="Done").model_copy(
+            update={"session_id": sid, "session_native_id": sid, "run_id": f"run-{sid}"}
+        )]) for sid in ("a", "b", "c", "d")
+    ]
+    selected = sessions + [s.root_thread for s in sessions]
+    rep = create_representation(selected, "deviance", outcomes=lambda case: case.session_id in {"a", "b"})
+    assert len(rep.sessions) == 4
+    for query in ("explain_failure", "reliability"):
+        with pytest.raises(NotEnoughData, match="2 passed and 2 failed"):
+            rep.query(query)
+
+
+def test_sessions_stay_in_one_fold_and_count_once_per_outcome():
+    cases = batch(8)
+    for i, case in enumerate(cases):
+        case.session_id = f"session-{i % 4}"
+    with pytest.raises(NotEnoughData, match="2 passed and 2 failed"):
+        create_representation(cases, "deviance").query("reliability")
+    groups = ["mixed", "mixed", "bad", "bad", "good", "good"]
+    y = np.array([0, 1, 0, 0, 1, 1])
+    parts = folds(y, 2, groups=groups)
+    for group in set(groups):
+        assert len(set(parts[np.array(groups) == group])) == 1
+    for i in range(2):
+        assert set(y[parts == i]) == {0, 1}
 
 
 # --- the methods ----------------------------------------------------------------------------------------------------
@@ -407,6 +469,20 @@ def test_command_answers_and_draws(index, tmp_path):
     assert top.stdout.count("fact:") == 1 and "10 without an outcome" in top.stderr
 
 
+def test_command_exposes_aeg_questions_answers_and_figures(index, tmp_path):
+    listing = CliRunner().invoke(main, ["sessions", "represent", "aeg"])
+    assert listing.exit_code == 0 and "transitions" in listing.output and "reliability" not in listing.output
+    html, png = tmp_path / "paths.html", tmp_path / "paths.png"
+    done = represent(index, "aeg", "transitions", "state=START", "top=1", "--abstraction", "phase",
+                     "--json", "--html", str(html), "--png", str(png))  # fmt: skip
+    assert done.exit_code == 0, done.output
+    answer = json.loads(done.stdout)
+    assert answer["method"] == "aeg" and answer["rows"][0]["count"] == 10
+    assert "10 branches from 10 sessions at phase" in done.stderr and "passed" not in done.stderr
+    assert "Most frequent execution transitions" in html.read_text()
+    assert png.read_bytes().startswith(b"\x89PNG")
+
+
 def test_command_explains_what_it_cannot_do(index):
     assert "explain_failure" in CliRunner().invoke(main, ["sessions", "represent", "deviance"]).output
     for args, message in (
@@ -415,6 +491,10 @@ def test_command_explains_what_it_cannot_do(index):
         (("deviance", "popular_facts", "5"), "NAME=VALUE"),
         (("deviance", "compare"), "needs name"),
         (("deviance", "popular_facts", "--llm"), "for global_cot"),
+        (("deviance", "popular_facts", "--abstraction", "phase"), "for aeg"),
+        (("aeg", "overview", "--outcomes", index), "cannot use --outcomes"),
+        (("aeg", "reliability"), "deviance"),
+        (("aeg", "loops", "top=many"), "whole number"),
     ):
         done = represent(index, *args)
         assert done.exit_code != 0 and message in done.output, done.output

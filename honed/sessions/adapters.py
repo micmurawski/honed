@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
@@ -317,8 +318,60 @@ class ClaudeAdapter(BaseAdapter):
         return [self.event(source, ref, data, metadata, kind="metadata")]
 
 
+# Codex command headers put the exit before or after the wall time. Stop at the output boundary.
+_WALL_TIME = r"Wall time: [0-9]+(?:\.[0-9]+)? seconds?\r?\n"
+_EXIT_CODE = r"(-?[0-9]{1,10})\r?\n"
+_CODEX_SHELL_HEADER = re.compile(
+    r"(?:Chunk ID: \S+\r?\n)?"
+    rf"(?:{_WALL_TIME}Process exited with code {_EXIT_CODE}|Exit code: {_EXIT_CODE}{_WALL_TIME})"
+    r"(?:Original token count: [0-9]+\r?\n)?Output:(?:\r?\n|\Z)"
+)
+_CODEX_RUNNING = re.compile(
+    rf"(?:Chunk ID: \S+\r?\n)?{_WALL_TIME}Process running with session ID ([0-9]+)\r?\n"
+    r"(?:Original token count: [0-9]+\r?\n)?Output:(?:\r?\n|\Z)"
+)
+
+
 class CodexAdapter(BaseAdapter):
-    version = "codex-3"
+    version = "codex-5"
+
+    @staticmethod
+    def _command_call(metadata: dict, payload: dict, arguments: Any) -> str | None:
+        """Track an exec or link a poll to it. Only IDs go into the per-rollout sync checkpoint."""
+        call_id = payload.get("call_id")
+        if not isinstance(call_id, str) or not call_id:
+            return None
+        name = payload.get("name")
+        if name == "exec_command":
+            metadata.setdefault("commands", {})[call_id] = [call_id, None]
+        elif name == "write_stdin" and isinstance(arguments, dict):
+            pid = str(arguments.get("session_id"))
+            origin = metadata.get("processes", {}).get(pid)
+            if origin:
+                metadata.setdefault("commands", {})[call_id] = [origin, pid]
+                return origin
+        return None
+
+    @staticmethod
+    def _command_result(metadata: dict, call_id: str | None, output: Any, status: str | None) -> tuple[str, str | None]:
+        """A command has one final result. Running chunks and polls retain their own source events."""
+        command = metadata.get("commands", {}).pop(call_id, None)
+        if command is None:
+            return "tool_result", call_id
+        origin, pid = command
+        processes = metadata.setdefault("processes", {})
+        if pid is not None and processes.get(pid) != origin:
+            # A late reply cannot complete a different process that reused the same ID.
+            return "tool_progress", call_id
+        if isinstance(output, str) and (running := _CODEX_RUNNING.match(output)):
+            if pid is None:
+                processes[running[1]] = origin
+            return "tool_progress", origin
+        if pid is not None:
+            if status is None:
+                return "tool_progress", origin
+            del processes[pid]
+        return "tool_result", origin
 
     @staticmethod
     def result_text(output: Any) -> str:
@@ -342,6 +395,8 @@ class CodexAdapter(BaseAdapter):
     @staticmethod
     def result_status(output: Any) -> str | None:
         """Read explicit exit codes from tool envelopes, never error words in arbitrary output."""
+        if isinstance(output, str) and (header := _CODEX_SHELL_HEADER.match(output)):
+            return "success" if int(header[1] or header[2]) == 0 else "failure"
         values = output if isinstance(output, list) else [output]
         codes = []
         for value in values:
@@ -368,7 +423,11 @@ class CodexAdapter(BaseAdapter):
         if not isinstance(payload, dict):
             return [self.event(source, ref, data, metadata, kind="unknown")]
         if data.get("type") == "session_meta":
-            metadata.update(session=payload.get("id", payload.get("session_id", ref.path.stem)), cwd=payload.get("cwd"))
+            session = payload.get("id", payload.get("session_id", ref.path.stem))
+            if session != metadata.get("session"):
+                metadata.pop("commands", None)
+                metadata.pop("processes", None)
+            metadata.update(session=session, cwd=payload.get("cwd"))
             lineage = payload.get("source")
             if isinstance(lineage, dict):
                 subagent = lineage.get("subagent", {})
@@ -387,34 +446,37 @@ class CodexAdapter(BaseAdapter):
                         arguments = json.loads(arguments)
                     except json.JSONDecodeError:
                         pass
+                origin = self._command_call(metadata, payload, arguments)
                 return [
                     self.event(
                         source,
                         ref,
                         data,
                         metadata,
-                        kind="tool_call",
+                        kind="tool_progress" if origin else "tool_call",
                         role="assistant",
                         tool_name=payload.get("name"),
                         action_kind=action(payload.get("name")),
                         arguments=arguments,
                         text=json.dumps(arguments, ensure_ascii=False),
-                        call_id=payload.get("call_id"),
+                        call_id=origin or payload.get("call_id"),
                     )
                 ]
             if kind in {"function_call_output", "custom_tool_call_output"}:
                 output = payload.get("output", "")
+                status = self.result_status(output)
+                result_kind, call_id = self._command_result(metadata, payload.get("call_id"), output, status)
                 return [
                     self.event(
                         source,
                         ref,
                         data,
                         metadata,
-                        kind="tool_result",
+                        kind=result_kind,
                         role="tool",
-                        call_id=payload.get("call_id"),
+                        call_id=call_id,
                         text=self.result_text(output),
-                        status=self.result_status(output),
+                        status=status if result_kind == "tool_result" else None,
                     )
                 ]
         kind = "compaction" if data.get("type") == "compacted" else "metadata"

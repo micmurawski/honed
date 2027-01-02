@@ -33,6 +33,15 @@ class Thread(EventSequence):
         return self.run.session_id
 
     @property
+    def source_key(self) -> str:
+        return self.session.source_key
+
+    @property
+    def key(self) -> tuple[str, str, str]:
+        """A run ID can be local to one session, and a session can exist in several sources."""
+        return self.source_key, self.session_id, self.id
+
+    @property
     def metadata(self) -> SessionMetadata:
         return SessionMetadata.model_validate(self.session.metadata.model_dump())
 
@@ -42,6 +51,25 @@ class Thread(EventSequence):
 
 # Retain the first public name while the thread vocabulary settles.
 AgentThread = Thread
+
+
+def selected_threads(history: Session | Thread) -> list[Thread]:
+    """Whole sessions select their roots. An explicit thread selects just that stream, even a subagent."""
+    if isinstance(history, Session):
+        return list(history.root_threads)
+    if isinstance(history, Thread):
+        return [history]
+    raise TypeError(f"expected a Session or a Thread, got {type(history).__name__}")
+
+
+def expand_threads(histories: Iterable[Session | Thread], *, include_subagents: bool = False) -> list[Thread]:
+    """Keep the first occurrence of each stream, even if a session and a thread select it together."""
+    streams: dict[tuple[str, str, str], Thread] = {}
+    for history in histories:
+        threads = history.threads if include_subagents and isinstance(history, Session) else selected_threads(history)
+        for thread in threads:
+            streams.setdefault(thread.key, thread)
+    return list(streams.values())
 
 
 @dataclass(frozen=True)

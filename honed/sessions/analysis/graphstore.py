@@ -29,7 +29,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-VERSION = 1
+from ..adapters import identity
+from ..session import session_source_key
+from ..threads import Thread
+
+VERSION = 2
 STORE, MANIFEST = "graphs.sqlite", "manifest.json"
 KINDS = ("workgraph", "decision-trace", "weighted", "aeg")
 
@@ -72,14 +76,16 @@ def _json(value: Any) -> str:
 
 def _walk(walk_id: str, history: Any, steps: list[str], **extra: Any) -> dict[str, Any]:
     metadata = history.metadata if history is not None else None
+    if metadata is not None:
+        extra["source_key"] = history.source_key
     return {
         "id": walk_id,
         "session_id": extra.pop("session_id", None) or getattr(history, "session_id", None)
         or getattr(history, "id", None),
         "thread_id": extra.pop("thread_id", None),
         "harness": extra.pop("harness", None) or (metadata.harness if metadata else None),
-        "title": extra.pop("title", None) or (metadata.title if metadata else None),
-        "cwd": extra.pop("cwd", None) or (metadata.cwd if metadata else None),
+        "title": extra.pop("title", None),
+        "cwd": extra.pop("cwd", None),
         "started_at": extra.pop("started_at", None) or (metadata.started_at if metadata else None),
         "outcome": extra.pop("outcome", None),
         "steps": steps,
@@ -112,7 +118,7 @@ def from_aeg(view: Any) -> list[GraphData]:
                                  harness=case.harness, title=case.title, cwd=case.cwd, started_at=case.started_at,
                                  outcome=sequence.outcome, root=case.root, tokens=case.tokens,
                                  cost=round(case.cost, 6), model=case.model, branch=case.branch_id,
-                                 abandoned_branch=case.abandoned_branch))  # fmt: skip
+                                 abandoned_branch=case.abandoned_branch, source_key=case.source_key))  # fmt: skip
         states = [None, *sequence.states, None]
         for step, name in enumerate(names):
             state = states[step]
@@ -157,21 +163,23 @@ def from_weighted(view: Any, histories: Sequence[Any]) -> list[GraphData]:
     """The weighted view as one graph: activities and adjacent pairs, a walk per case and run stream."""
     graph = GraphData("weighted", "weighted", "Weighted patterns", {
         "case_scope": view.case_scope, "cases": view.case_count, "pattern_lengths": list(view.pattern_lengths)})
-    for activity in view.activities:
+    for activity in view.activity_counts:
         graph.nodes.append({"id": activity.key, "kind": "activity", "label": activity.key, "text": "",
                             "props": {"occurrences": activity.occurrences, "cases": activity.cases}})  # fmt: skip
-    for transition in view.transitions:
+    for transition in view.transition_counts:
         key = f"{transition.source} -> {transition.target}"
         graph.edges.append({"id": key, "source": transition.source, "target": transition.target, "label": key,
                             "props": {"occurrences": transition.occurrences, "cases": transition.cases}})  # fmt: skip
     sessions = {}
     for history in histories:
         session = getattr(history, "session", history)
-        sessions[session.id] = session
-    for number, walk in enumerate(view.walks):
-        walk_id = f"{walk.case_id}/{walk.run_id[:12]}" if walk.run_id else f"{walk.case_id}/{number}"
+        sessions[session.metadata.harness, session.id] = session
+    for walk in view.walks:
+        walk_id = identity(walk.session_id, walk.case_id, walk.run_id)
         labels = [activity for activity, _, _ in walk.steps]
-        graph.walks.append(_walk(walk_id, sessions.get(walk.session_id), labels, session_id=walk.session_id,
+        history = sessions.get((walk.harness, walk.session_id))
+        graph.walks.append(_walk(walk_id, history, labels, session_id=walk.session_id,
+                                 title=walk.metadata.title, cwd=walk.metadata.cwd,
                                  thread_id=walk.run_id, case=walk.case_id, boundary=walk.boundary))  # fmt: skip
         for step, (activity, event_id, at) in enumerate(walk.steps):
             graph.occurrences.append({"element": "node", "element_id": activity, "walk_id": walk_id, "step": step,
@@ -189,8 +197,9 @@ def from_session_graph(kind: str, history: Any, graph: Any) -> GraphData:
     """A WorkGraph or DecisionTrace of one session or thread: its nodes and edges, a walk per run stream (the
     chain of ``next`` edges), and its signals as annotations."""
     session_id = getattr(history, "session_id", None) or history.id
-    thread = None if session_id == history.id else history.id
-    data = GraphData(f"{kind}:{history.id}", kind, history.metadata.title or history.metadata.native_id or history.id,
+    thread = history.id if isinstance(history, Thread) else None
+    graph_id = identity(history.source_key, session_id, thread)
+    data = GraphData(f"{kind}:{graph_id}", kind, graph.metadata.title or history.metadata.native_id or history.id,
                      {"session_id": session_id, "thread_id": thread})  # fmt: skip
     run_of = {event.id: event.run_id for event in history.selected_events}
     for node in graph.nodes:
@@ -214,7 +223,7 @@ def from_session_graph(kind: str, history: Any, graph: Any) -> GraphData:
         first = by_id[steps[0]]
         run_id = next((run_of.get(i) for i in first.event_ids if i in run_of), None) or thread
         walk_id = f"{history.id}/{number}" if len(chains) > 1 else history.id
-        data.walks.append(_walk(walk_id, history, steps,
+        data.walks.append(_walk(walk_id, history, steps, title=graph.metadata.title, cwd=graph.metadata.cwd,
                                 session_id=session_id, thread_id=run_id))  # fmt: skip
         for step, node_id in enumerate(steps):
             node = by_id[node_id]
@@ -254,9 +263,9 @@ def _inputs(histories: Sequence[Any]) -> dict[str, Any]:
     threads: list[str] = []
     for history in histories:
         session = getattr(history, "session", history)
-        sessions[session.id] = session.metadata.event_count
+        sessions[f"{session.source_key}:{session.id}"] = session.metadata.event_count
         if session is not history:
-            threads.append(history.id)
+            threads.append(identity(*history.key))
     digest = hashlib.sha256(_json([sorted(sessions.items()), sorted(threads)]).encode()).hexdigest()[:16]
     return {"sessions": sessions, "threads": threads, "digest": digest}
 
@@ -357,13 +366,20 @@ def stale(folder: Path, index: Path | None) -> list[str]:
     notes = []
     try:
         for kind, entry in manifest.get("exports", {}).items():
+            if entry.get("builder_version") != VERSION:
+                notes.append(f"{kind}: graph format changed, export again to refresh the evidence links")
+                continue
             sessions = entry["input"]["sessions"]
             changed = 0
-            for start in range(0, len(sessions), 500):
-                chunk = list(sessions)[start : start + 500]
-                rows = dict(connection.execute(
-                    f"SELECT id, event_count FROM sessions WHERE id IN ({','.join('?' * len(chunk))})",
-                    chunk).fetchall())  # fmt: skip
+            keys = list(sessions)
+            for start in range(0, len(keys), 500):
+                chunk = keys[start : start + 500]
+                placeholders = ",".join("?" * len(chunk))
+                found = connection.execute(
+                    f"SELECT id, harness, source_id, event_count FROM sessions WHERE id IN ({placeholders})",
+                    [key.partition(":")[2] for key in chunk],
+                )
+                rows = {f"{session_source_key(harness, source)}:{sid}": count for sid, harness, source, count in found}
                 changed += sum(rows.get(session) != sessions[session] for session in chunk)
             if changed:
                 notes.append(f"{kind}: {changed} session(s) changed or gone since {entry['built_at']}")

@@ -17,12 +17,14 @@ from honed.harnesses import HARNESSES, Harness
 from honed.utils import AliasedGroup
 
 from .analysis.export import export_workgraphs
+from .analysis.representation import CATALOG, METHODS, GraphRepresentation, create_representation
 from .analysis.weighted_patterns import WeightedPatternView, export_weighted_pattern_view
 from .events import UnsupportedConversion
 from .export import FORMATS
 from .install import INSTALLABLE, InstalledSession
 from .session import EventSequence, Session
 from .sessions import DEFAULT_INDEX, Sessions, default_index
+from .threads import expand_threads
 
 if TYPE_CHECKING:
     from honed.resources import AgentConfig
@@ -459,11 +461,9 @@ def _histories(store: Sessions, results: list[dict[str, Any]], *, roots: bool) -
         session = sessions.setdefault(session_id, store.get(session_id))
         if thread_id is not None:
             histories.append(session.thread(thread_id))
-        elif roots:
-            histories += session.root_threads
         else:
             histories.append(session)
-    return histories
+    return expand_threads(histories) if roots else histories
 
 
 def _piped(store: Sessions, kind: str, *, roots: bool = False, command: str = "g",
@@ -727,7 +727,7 @@ def _wrote(summary: str, output: Path, output_format: str | None) -> None:
 def _session_graphs(histories: list[Any], method: str, output_format: str | None, export_dir: Path | None, *,
                     png: bool, index: Path | None = None) -> None:  # fmt: skip
     from .analysis import graphstore
-    from .analysis.export import session_graph
+    from .analysis.session_graphs import session_graph
 
     if png and export_dir is None:
         raise click.UsageError("--png needs --export DIR")
@@ -749,13 +749,13 @@ def _session_graphs(histories: list[Any], method: str, output_format: str | None
         click.echo(json.dumps({"graphs": [{
             "session_id": getattr(history, "session_id", None) or history.id,
             "thread_id": None if isinstance(history, Session) else history.id,
-            "title": history.metadata.title, "graph": graph.to_dict()} for history, graph in graphs]},
+            "title": graph.metadata.title, "graph": graph.to_dict()} for history, graph in graphs]},
             ensure_ascii=False, indent=2, default=str))  # fmt: skip
     elif output_format == "mermaid":
         click.echo(graphs[0][1].to_mermaid())
     else:
         for history, graph in graphs:
-            title = history.metadata.title or history.metadata.native_id or history.id
+            title = graph.metadata.title or history.metadata.native_id or history.id
             click.echo(f"# {title}\n\n{graph.to_markdown()}\n")
 
 
@@ -764,12 +764,8 @@ def _weighted(histories: list[Any], output_format: str | None, export_dir: Path 
               top: int, index: Path | None = None) -> None:  # fmt: skip
     if png and export_dir is None:
         raise click.UsageError("--png needs --export DIR")
-    if all(isinstance(history, Session) for history in histories):
-        view = WeightedPatternView.from_sessions(histories, case_scope=case_scope, pattern_lengths=pattern_lengths)
-    else:
-        threads = [t for history in histories for t in (history.threads if isinstance(history, Session) else [history])]
-        view = WeightedPatternView.from_threads(threads, pattern_lengths=pattern_lengths)
-    summary = (f"Aggregated {view.case_count} {view.case_scope} case(s) into {len(view.patterns)} pattern(s) "
+    view = WeightedPatternView.from_histories(histories, case_scope=case_scope, pattern_lengths=pattern_lengths)
+    summary = (f"Aggregated {view.case_count} {view.case_scope} case(s) into {len(view.pattern_counts)} pattern(s) "
                f"of lengths {view.pattern_lengths}.")  # fmt: skip
     if export_dir is not None:
         from .analysis import graphstore
@@ -786,10 +782,7 @@ def _weighted(histories: list[Any], output_format: str | None, export_dir: Path 
             return
     if output_format == "json":
         data = view.to_dict()
-        # Ranked as the Markdown table is: by case support, then occurrences.
-        ranked = sorted(data["patterns"], key=lambda p: (-p["cases"], -p["occurrences"], len(p["activities"]),
-                                                         p["activities"]))  # fmt: skip
-        data["patterns"] = ranked[:top]
+        data["patterns"] = view.query("patterns", top=top).rows
         click.echo(json.dumps(data, ensure_ascii=False, indent=2))
     elif output_format == "mermaid":
         click.echo(view.to_mermaid(limit=top))
@@ -860,7 +853,7 @@ def _aeg(store: Sessions, threads: list[Any], output_format: str | None, export_
 
 
 @sessions.command("represent", aliases=["rp"])
-@click.argument("method", type=click.Choice(["global_cot", "divergent_paths", "deviance"]))
+@click.argument("method", type=click.Choice(METHODS))
 @click.argument("question", required=False)
 @click.argument("parameters", nargs=-1, metavar="[NAME=VALUE]...")
 @click.option("--outcomes", type=click.Path(exists=True, dir_okay=False, path_type=Path),
@@ -875,6 +868,11 @@ def _aeg(store: Sessions, threads: list[Any], output_format: str | None, export_
               "(`claude -p`), which is sent redacted steps.")
 @click.option("--encoder", type=click.Path(exists=True, dir_okay=False, path_type=Path), multiple=True,
               help="divergent_paths: a trained encoder; repeat to average several.")
+@click.option("--abstraction", help="AEG state labels (phase, phase+outcome, label or tail:K).")
+@click.option("--pattern-length", "pattern_lengths", multiple=True, type=click.IntRange(min=2),
+              help="weighted: count sequences of this length. Repeat for several lengths (default 2).")
+@click.option("--case-scope", type=click.Choice(["session", "trajectory", "thread"]),
+              help="weighted: count sessions (default), trajectories or threads. Thread selections use threads.")
 @click.option("--html", type=click.Path(dir_okay=False, path_type=Path), help="Write the method's picture as a page.")
 @click.option("--png", type=click.Path(dir_okay=False, path_type=Path), help="Write the method's picture as a PNG.")
 @click.option("--json", "as_json", is_flag=True, help="Print the answer as JSON.")
@@ -882,47 +880,66 @@ def _aeg(store: Sessions, threads: list[Any], output_format: str | None, export_
 @_errors
 def represent_command(index: Path, method: str, question: str | None, parameters: tuple[str, ...],
                       outcomes: Path | None, tasks: Path | None, runs: Path | None, text: str | None, llm: bool,
-                      encoder: tuple[Path, ...], html: Path | None, png: Path | None,
-                      as_json: bool) -> None:  # fmt: skip
+                      encoder: tuple[Path, ...], abstraction: str | None, pattern_lengths: tuple[int, ...],
+                      case_scope: str | None, html: Path | None, png: Path | None, as_json: bool) -> None:  # fmt: skip
     """Ask what the piped sessions have in common, and what goes with passing and failing.
 
     \b
     Methods, and what each is best for:
+      aeg              execution branches, transitions, loops and recorded failure signals
+      weighted         recurring activity sequences, counted by occurrence and by case
+      workgraph        individual events, tool results and signals in each session or thread
+      decision-trace   tool actions paired with their results and supporting event IDs
       global_cot       what is popular: steps with similar text, and the stretches many sessions share
       divergent_paths  whether a session will fail, when it turned, and which others went like it
       deviance         why sessions fail: exact actions that separate failures from passes
 
-    Without QUESTION or a picture, lists the method's questions. A transcript does not record whether the work
-    succeeded, so questions about failing need --outcomes or --runs, with at least 4 passes and 4 failures.
-    Sessions of different harnesses can be piped in together.
+    Without QUESTION or a picture, lists the method's questions. Graph methods can describe one session.
+    Comparing graded outcomes with the three step methods needs --outcomes or --runs with at least
+    4 passes and 4 failures. Sessions of different harnesses can be piped in together.
 
     \b
       honed s represent deviance
+      honed s q --json 'harness:codex select:session' | honed s represent aeg transitions state=TEST:fail
+      honed s q --json 'select:session' | honed s represent weighted patterns --pattern-length 3
+      honed s q --json 'select:session' | honed s represent workgraph events kind=tool_result
+      honed s q --json 'select:session' | honed s represent decision-trace actions status=failure
       honed s q --json 'after:30d select:session count:200' | honed s represent global_cot popular_steps top=20
       honed s q --json 'select:session count:200' | honed s represent deviance explain_failure --outcomes passed.json
       honed s q --json 'select:session count:200' | honed s represent deviance --runs out/dev --html why.html
     """
-    from .analysis.representations import create_representation
-    from .analysis.representations.core import METHODS
-
-    if question is None and html is None and png is None:
-        from .analysis.representations import deviance, divergent_paths, global_cot  # noqa: F401  (they register)
-
-        for spec in sorted(METHODS[method].queries(), key=lambda q: not q.best):
-            given = " ".join(f"{name}=…" if p["required"] else f"[{name}=…]" for name, p in spec.params.items())
-            click.echo(f"{spec.name + ' ' + given:<34} {spec.question}{'  (best here)' if spec.best else ''}")
-        return
     if runs is not None and (outcomes or tasks):
         raise click.UsageError("--runs already gives the outcomes and tasks")
-    if (text or llm) and method != "global_cot":
-        raise click.UsageError("--text and --llm are for global_cot")
-    if encoder and method != "divergent_paths":
-        raise click.UsageError("--encoder is for divergent_paths")
+    flags = {"text": text, "llm": llm, "encoder": encoder, "abstraction": abstraction,
+             "pattern-length": pattern_lengths, "case-scope": case_scope}
+    for owner, entry in CATALOG.items():
+        if owner != method and any(flags[flag] for flag in entry.flags):
+            names = " and ".join(f"--{flag}" for flag in entry.flags)
+            raise click.UsageError(f"{names} {'are' if len(entry.flags) > 1 else 'is'} for {owner}")
+    cls = CATALOG[method].load()
+    if (outcomes or tasks or runs) and issubclass(cls, GraphRepresentation):
+        raise click.UsageError(f"{method} describes recorded activity and cannot use --outcomes, --tasks or --runs")
     options: dict[str, Any] = {}
+    if pattern_lengths:
+        options["pattern_lengths"] = pattern_lengths
+    if case_scope:
+        options["case_scope"] = case_scope
+    if abstraction is not None:
+        options["abstraction"] = abstraction
     if text:
         options["text"] = text
     if encoder:
         options["encoder"] = list(encoder)
+    if question is None and html is None and png is None:
+        for spec in sorted(cls.query_specs(**options), key=lambda q: not q.best):
+            given = " ".join(f"{name}=…" if p["required"] else f"[{name}=…]" for name, p in spec.params.items())
+            click.echo(f"{spec.name + ' ' + given:<34} {spec.question}{'  (best here)' if spec.best else ''}")
+            for name, param in spec.params.items():
+                values = param.get("enum") or param.get("examples")
+                if values:
+                    examples = "  ".join(f"{name}={value}" for value in values)
+                    click.echo(click.wrap_text(examples, initial_indent="    ", subsequent_indent="    "))
+        return
     if llm:
         from .analysis.aeg.labels import LLMLabeler
         from .analysis.representations.global_cot import llm_judge
@@ -932,10 +949,7 @@ def represent_command(index: Path, method: str, question: str | None, parameters
         histories = _piped(store, method, command="represent", verb="comparing")
         try:
             representation = create_representation(histories, method, **_labels(outcomes, tasks, runs), **options)
-            known = [case.outcome for case in representation.sessions]
-            empty = f"; left out {left} without steps" if (left := len(histories) - len(known)) > 0 else ""
-            click.echo(f"{known.count(True)} passed, {known.count(False)} failed, {known.count(None)} without an "
-                       f"outcome{empty}", err=True)  # fmt: skip
+            click.echo(representation.selection_summary(len(histories)), err=True)
             if question is not None:
                 answer = representation.query(question, **_parameters(parameters))
                 click.echo(json.dumps(answer.to_dict(), ensure_ascii=False, indent=2) if as_json else str(answer))

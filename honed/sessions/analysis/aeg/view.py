@@ -10,11 +10,15 @@ from __future__ import annotations
 import random
 from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
+from copy import deepcopy
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any, Self
 
 from ...redact import Redaction
+from ...threads import Thread, expand_threads
+from ..representation import Answer, GraphRepresentation, _count, answers
+from . import mining
 from .archetypes import archetypes as find_archetypes
 from .entities import entity_report
 from .events import Case, cases_from_threads
@@ -24,6 +28,12 @@ from .judge import FailureJudge, Verdict, agreement, choose
 from .labels import LLMLabeler, is_meta, label_case
 from .mining import Mined, contrast, loop_instances, mine
 from .states import abstract, check_abstraction, coarsen
+
+if TYPE_CHECKING:
+    from ...session import Session
+    from ..representations.figures import Figure
+
+_ENDINGS = "AEG infers how each branch ended from recorded actions. A completed branch can still fail its task."
 
 
 def sequences_of(cases: Sequence[Case], abstraction: str, labeler: LLMLabeler | None = None) -> list[CaseSequence]:
@@ -85,8 +95,10 @@ def intent_sample(sequences: Sequence[CaseSequence], *, size: int = 50, seed: in
 
 
 @dataclass
-class ExecutionGraphView:
+class ExecutionGraphView(GraphRepresentation):
     """Cases, their sequences, the aggregated state graph, and everything mined from it."""
+
+    method = "aeg"
 
     abstraction: str
     cases: list[Case]
@@ -107,6 +119,20 @@ class ExecutionGraphView:
     notes: list[str] = field(default_factory=list)
 
     @classmethod
+    def _from_selection(
+        cls,
+        histories: list[Session | Thread],
+        *,
+        redaction: Redaction | None,
+        baseline: Iterable[Any] | None = None,
+        **options: Any,
+    ) -> Self:
+        """Retain the original branches, user turns and usage that a step projection would discard."""
+        threads = expand_threads(histories)
+        reference = None if baseline is None else expand_threads(baseline)
+        return cls.build(threads, redaction=redaction, baseline=reference, **options)
+
+    @classmethod
     def build(
         cls,
         threads: Iterable[Any],
@@ -123,7 +149,7 @@ class ExecutionGraphView:
         judge_limit: int = 20,
         revision_of: Callable[[Case], str | None] | None = None,
         gold: str | Path | None = None,
-    ) -> ExecutionGraphView:
+    ) -> Self:
         """Run the pipeline over ``threads`` (``Thread`` objects); ``baseline`` threads are contrasted against them.
 
         ``compare`` is the abstraction validation re-checks patterns under (``auto``: ``phase``, or ``phase+outcome``
@@ -174,12 +200,85 @@ class ExecutionGraphView:
             baseline_cases=len(baseline_sequences or []), notes=notes,
         )  # fmt: skip
 
+    def selection_summary(self, selected: int) -> str:
+        sessions = len({(case.harness, case.session_id) for case in self.cases})
+        return f"{_count(len(self.cases), 'branch')} from {_count(sessions, 'session')} at {self.abstraction}"
+
+    @answers("How did the recorded execution branches end?")
+    def overview(self) -> Answer:
+        summary = self.summary()
+        rows = [{"ending": ending, "branches": count} for ending, count in summary["outcomes"].items()]
+        text = (f"Across {_count(summary['sessions'], 'session')}, AEG found "
+                f"{_count(summary['cases'], 'branch')}, {_count(summary['states'], 'state')} "
+                f"and {_count(summary['edges'], 'transition')}.")  # fmt: skip
+        return self._answer("overview", text, rows, [_ENDINGS, *self.notes])
+
+    @answers("Which complete execution paths were most common?", best=True)
+    def variants(self, top: int = 10) -> Answer:
+        rows = self.mined.variants
+        # The report keeps only its top rows. A query can ask for more without rebuilding the graph.
+        if top > len(rows) and sum(r["cases"] for r in rows) < len(self.sequences):
+            rows = mining.variants(self.sequences, top=top)
+        return self._ranked("variants", "execution paths", rows, top)
+
+    @answers("Where did the agent repeat a state or cycle through the same states?", best=True)
+    def loops(self, top: int = 10) -> Answer:
+        rows = self.mined.loops
+        if top > len(rows) and sum(r["instances"] for r in rows) < len(self.mined.instances):
+            # Keep validation flags on the loops already checked under the second abstraction.
+            more = mining.loops(self.sequences, self.mined.instances, top=top)
+            rows = [*rows, *more[len(rows) :]]
+        return self._ranked("loops", "repeated paths", rows, top)
+
+    @answers("Which failure modes did the execution graph flag?", best=True)
+    def failure_modes(self, top: int = 10) -> Answer:
+        return self._ranked("failure_modes", "failure modes", self.failures.modes if self.failures else [], top)
+
+    def _ranked(self, name: str, what: str, rows: list[dict[str, Any]], top: int) -> Answer:
+        text = f"Showing {what} across {_count(len(self.cases), 'branch')}."
+        if not rows:
+            text = f"No {what} found across {_count(len(self.cases), 'branch')}."
+        return self._answer(name, text, deepcopy(rows[: self._limit(top)]), [_ENDINGS, *self.notes])
+
+    @answers("Which transitions occurred most often, overall or from a particular state?", best=True)
+    def transitions(self, state: str = "", top: int = 10) -> Answer:
+        self._limit(top)
+        if state and state not in self.graph.nodes:
+            raise LookupError(f"unknown state {state!r} in the {self.abstraction} graph")
+        edges = self.graph.outgoing(state) if state else self.graph.edges.values()
+        rows = [
+            {"source": e.source, "target": e.target, "count": e.count, "probability": round(e.probability, 4),
+             "branches": len(e.case_outcomes), "loop_back": e.loop_back}
+            for e in sorted(edges, key=lambda e: -e.count)[:top]
+        ]  # fmt: skip
+        text = "Probabilities use all departures from each source state."
+        if state and not rows:
+            text = f"{state} has no outgoing transitions."
+        return self._answer("transitions", text, rows, [_ENDINGS, *self.notes])
+
+    def plot(self, title: str | None = None) -> Figure:
+        """Show branch coverage alongside the number of traversals, including repeated transitions."""
+        from ..representations.figures import shares
+
+        edges = self.transitions(top=15).rows
+        rows = [
+            {
+                "label": f"{edge['source']} → {edge['target']}",
+                "note": f"{_count(edge['count'], 'traversal')} · {edge['probability']:.0%} of departures",
+                "bars": [(None, edge["branches"], len(self.cases))],
+            }
+            for edge in edges
+        ]
+        return shares(title or "Most frequent execution transitions",
+                      f"Share of branches taking each transition at least once ({self.abstraction}).",
+                      rows, [_ENDINGS, *self.notes], unit="branch" if len(self.cases) == 1 else "branches")  # fmt: skip
+
     def summary(self) -> dict[str, Any]:
         labels = Counter(action.label for s in self.sequences for action in s.actions)
         return {
             "abstraction": self.abstraction,
             "cases": len(self.cases),
-            "sessions": len({case.session_id for case in self.cases}),
+            "sessions": len({(case.harness, case.session_id) for case in self.cases}),
             "harnesses": dict(Counter(case.harness for case in self.cases)),
             "outcomes": dict(Counter(s.outcome for s in self.sequences).most_common()),
             "events": sum(len(case.events) for case in self.cases),

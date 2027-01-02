@@ -37,6 +37,7 @@ Issues = "https://github.com/micmurawski/honed/issues"
 include = ["honed*"]
 
 [tool.setuptools.package-data]
+"honed" = ["py.typed"]
 "honed.flow" = ["viz.css", "viz.js"]
 "honed.resources" = ["report.html"]
 "honed.ui" = ["theme.css", "theme.js"]

@@ -442,6 +442,14 @@ class Walk:
     annotations: list[Annotation] = field(default_factory=list)
     _encoded: tuple[str, list[int]] | None = None
 
+    @property
+    def session_key(self) -> tuple[str | None, str | None]:
+        return self.props.get("source_key") or self.harness, self.session_id
+
+    @property
+    def thread_key(self) -> tuple[str | None, str | None, str | None]:
+        return (*self.session_key, self.thread_id)
+
     def labels(self) -> list[str]:
         return [self.graph.nodes[step].label if step in self.graph.nodes else step for step in self.steps]
 
@@ -503,14 +511,19 @@ class EventRef:
     annotations: list[Annotation] = field(default_factory=list)
 
 
+def _event_key(walk: Walk | None, event_id: str) -> tuple[str | None, str | None, str]:
+    # Event IDs are unique inside a recording. Different sources can reuse the same native IDs.
+    return (*walk.session_key, event_id) if walk else (None, None, event_id)
+
+
 class World:
     """Every graph of some artifact directories, loaded and cross-linked."""
 
     def __init__(self, folders: Iterable[Path]) -> None:
         self.graphs: list[Graph] = []
-        self.sessions: dict[str, SessionRef] = {}
-        self.threads: dict[str, ThreadRef] = {}
-        self._events: dict[str, EventRef] | None = None
+        self.sessions: dict[tuple[str | None, str | None], SessionRef] = {}
+        self.threads: dict[tuple[str | None, str | None, str | None], ThreadRef] = {}
+        self._events: dict[tuple[str | None, str | None, str], EventRef] | None = None
         for folder in folders:
             self._load(folder)
 
@@ -535,9 +548,9 @@ class World:
                             json.loads(row[9]), json.loads(row[10]))  # fmt: skip
                 graph.walks[walk.id] = walk
                 if walk.session_id:
-                    self.sessions.setdefault(walk.session_id, SessionRef(walk.session_id)).walks.append(walk)
+                    self.sessions.setdefault(walk.session_key, SessionRef(walk.session_id)).walks.append(walk)
                 if walk.thread_id:
-                    thread = self.threads.setdefault(walk.thread_id, ThreadRef(walk.thread_id, walk.session_id))
+                    thread = self.threads.setdefault(walk.thread_key, ThreadRef(walk.thread_id, walk.session_id))
                     thread.walks.append(walk)
             for graph_id, element, element_id, walk_id, step, at, events in connection.execute(
                     "SELECT * FROM occurrences"):  # fmt: skip
@@ -562,7 +575,7 @@ class World:
             connection.close()
 
     @property
-    def events(self) -> dict[str, EventRef]:
+    def events(self) -> dict[tuple[str | None, str | None, str], EventRef]:
         if self._events is None:
             self._events = {}
             for graph in self.graphs:
@@ -570,10 +583,12 @@ class World:
                 for element in elements:
                     for occurrence in element.occurrences:
                         for event_id in occurrence.event_ids:
-                            self._events.setdefault(event_id, EventRef(event_id)).occurrences.append(occurrence)
+                            key = _event_key(occurrence.walk, event_id)
+                            self._events.setdefault(key, EventRef(event_id)).occurrences.append(occurrence)
                 for annotation in graph.annotations:
                     for event_id in annotation.event_ids:
-                        self._events.setdefault(event_id, EventRef(event_id)).annotations.append(annotation)
+                        key = _event_key(annotation.walk, event_id)
+                        self._events.setdefault(key, EventRef(event_id)).annotations.append(annotation)
         return self._events
 
     def units(self, unit: str) -> Iterable[Any]:
@@ -685,18 +700,18 @@ class World:
         if level == "event":
             if isinstance(x, EventRef):
                 return [x]
-            ids = {i for o in self.occurrences(x) for i in o.event_ids}
+            ids = {_event_key(o.walk, i) for o in self.occurrences(x) for i in o.event_ids}
             if isinstance(x, Annotation):
-                ids |= set(x.event_ids)
+                ids.update(_event_key(x.walk, i) for i in x.event_ids)
             return [self.events[i] for i in ids if i in self.events]
         if level == "session":
             if isinstance(x, SessionRef):
                 return [x]
-            return [self.sessions[w.session_id] for w in self.walks(x) if w.session_id in self.sessions]
+            return [self.sessions[w.session_key] for w in self.walks(x) if w.session_key in self.sessions]
         if level == "thread":
             if isinstance(x, ThreadRef):
                 return [x]
-            return [self.threads[w.thread_id] for w in self.walks(x) if w.thread_id in self.threads]
+            return [self.threads[w.thread_key] for w in self.walks(x) if w.thread_key in self.threads]
         return self.occurrences(x)
 
 
