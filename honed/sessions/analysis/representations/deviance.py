@@ -10,8 +10,9 @@ from typing import Any
 
 import numpy as np
 
+from ..representation import Answer, answers
 from . import figures
-from .core import Answer, StepRepresentation, answers
+from .core import StepRepresentation
 from .stats import max_null, stratified_z
 from .steps import StepCase
 

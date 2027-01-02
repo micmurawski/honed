@@ -7,6 +7,7 @@ import json
 from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field
+from functools import cached_property
 from itertools import islice
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Self
@@ -14,12 +15,11 @@ from typing import TYPE_CHECKING, Any, Literal, Self
 from ..models import Event
 from ..redact import Redaction
 from ..session import Session
-from ..threads import expand_threads
+from ..threads import Thread, expand_threads
 from .representation import Answer, GraphRepresentation, _count, answers
 from .workgraph import WorkGraph, _mermaid_label, render_mermaid_png
 
 if TYPE_CHECKING:
-    from ..threads import Thread
     from .representations.figures import Figure
 
 CaseScope = Literal["session", "trajectory", "thread"]
@@ -95,6 +95,7 @@ def _activity(event: Event) -> str:
     return event.kind
 
 
+@dataclass(frozen=True)
 class WeightedPatternView(GraphRepresentation):
     """Weighted contiguous activity patterns derived from indexed sessions.
 
@@ -105,53 +106,19 @@ class WeightedPatternView(GraphRepresentation):
 
     method = "weighted"
 
-    @classmethod
-    def _from_selection(
-        cls,
-        histories: list[Session | Thread],
-        *,
-        redaction: Redaction | None,
-        case_scope: CaseScope = "session",
-        **options: Any,
-    ) -> Self:
-        if case_scope not in {"session", "trajectory", "thread"}:
-            raise ValueError("case_scope must be session, trajectory, or thread")
-        sessions = [h for h in histories if isinstance(h, Session)]
-        if len(sessions) == len(histories) and case_scope != "thread":
-            return cls.from_sessions(sessions, case_scope=case_scope, redaction=redaction, **options)
-        # A mixed selection counts each thread separately, including subagents of selected sessions.
-        threads = expand_threads(histories, include_subagents=True)
-        return cls.from_threads(threads, redaction=redaction, **options)
+    case_scope: CaseScope
+    case_count: int
+    activity_counts: tuple[WeightedActivity, ...]
+    pattern_counts: tuple[WeightedPattern, ...]
+    pattern_lengths: tuple[int, ...]
+    omitted_event_count: int
+    boundary_counts: dict[str, int]
+    walks: tuple[WeightedWalk, ...]
 
-    def __init__(
-        self,
-        source: Iterable[Any] | None = None,
-        *,
-        case_scope: CaseScope = "session",
-        case_count: int = 0,
-        activities: Iterable[WeightedActivity] = (),
-        patterns: Iterable[WeightedPattern] = (),
-        pattern_lengths: tuple[int, ...] = (2,),
-        omitted_event_count: int = 0,
-        boundary_counts: dict[str, int] | None = None,
-        examples_per_edge: int = 3,
-        walks: Iterable[WeightedWalk] = (),
-    ) -> None:
-        if source is not None:
-            view = type(self).from_sessions(
-                source,
-                case_scope=case_scope,
-                pattern_lengths=pattern_lengths,
-                examples_per_edge=examples_per_edge,
-            )
-            self.__dict__.update(view.__dict__)
-            return
-        self.case_scope = case_scope
-        self.case_count = case_count
-        self.activities = tuple(activities)
-        self.patterns = tuple(patterns)
-        self.pattern_lengths = pattern_lengths
-        self.transitions = tuple(
+    @cached_property
+    def transition_counts(self) -> tuple[WeightedTransition, ...]:
+        """Adjacent pairs are the length-two subset of the counted patterns."""
+        return tuple(
             WeightedTransition(
                 source=pattern.activities[0],
                 target=pattern.activities[1],
@@ -159,26 +126,29 @@ class WeightedPatternView(GraphRepresentation):
                 cases=pattern.cases,
                 examples=pattern.examples,
             )
-            for pattern in self.patterns
+            for pattern in self.pattern_counts
             if len(pattern.activities) == 2
         )
-        self.omitted_event_count = omitted_event_count
-        self.boundary_counts = dict(boundary_counts or {})
-        self.walks = tuple(walks)  # Every case's activity sequence, per run stream (for graph queries).
 
     @classmethod
-    def from_sessions(
+    def _from_selection(
         cls,
-        sessions: Iterable[Session],
+        histories: list[Session | Thread],
         *,
+        redaction: Redaction | None,
         case_scope: CaseScope = "session",
         pattern_lengths: tuple[int, ...] = (2,),
         examples_per_edge: int = 3,
-        redaction: Redaction | None = None,
+        **options: Any,
     ) -> Self:
-        """Build a deterministic view, streaming one session at a time."""
+        """Explicit threads make each stream a case, including subagents of selected sessions."""
+        if options:
+            raise TypeError(f"Unknown weighted options: {', '.join(sorted(options))}")
         if case_scope not in {"session", "trajectory", "thread"}:
             raise ValueError("case_scope must be session, trajectory, or thread")
+        if case_scope == "thread" or any(isinstance(h, Thread) for h in histories):
+            case_scope = "thread"
+            histories = list(expand_threads(histories, include_subagents=True))
         requested_lengths = tuple(pattern_lengths)
         if not requested_lengths or any(
             not isinstance(length, int) or isinstance(length, bool) or length < 2
@@ -196,8 +166,8 @@ class WeightedPatternView(GraphRepresentation):
         omitted_event_count = 0
         walks: list[WeightedWalk] = []
 
-        for session in sessions:
-            if case_scope in {"session", "thread"}:
+        for session in histories:
+            if isinstance(session, Thread) or case_scope == "session":
                 boundary = "thread" if case_scope == "thread" else "session"
                 cases_for_session = [(session.id, session.selected_events, boundary)]
             else:
@@ -218,7 +188,7 @@ class WeightedPatternView(GraphRepresentation):
                 graph = WorkGraph.from_events(
                     case_events,
                     trajectory_id=case_id if case_scope == "trajectory" else None,
-                    session_id=getattr(session, "session_id", session.id),
+                    session_id=session.session_id if isinstance(session, Thread) else session.id,
                     boundary=boundary if case_scope == "trajectory" else None,
                 )
                 omitted_event_count += graph.omitted_event_count
@@ -258,45 +228,28 @@ class WeightedPatternView(GraphRepresentation):
                                     boundary=boundary,
                                 ))
 
-        activities = [
+        activities = tuple(
             WeightedActivity(key, counts.occurrences, len(counts.cases))
             for key, counts in sorted(activity_counts.items())
-        ]
-        patterns = [
+        )
+        patterns = tuple(
             WeightedPattern(sequence, counts.occurrences, len(counts.cases), tuple(counts.examples))
             for sequence, counts in sorted(pattern_counts.items(), key=lambda item: (len(item[0]), item[0]))
-        ]
+        )
         return cls(
             case_scope=case_scope,
             case_count=len(cases),
-            activities=activities,
-            patterns=patterns,
+            activity_counts=activities,
+            pattern_counts=patterns,
             pattern_lengths=pattern_lengths,
             omitted_event_count=omitted_event_count,
             boundary_counts=dict(sorted(boundary_counts.items())),
-            walks=walks,
-        )
-
-    @classmethod
-    def from_threads(
-        cls,
-        threads: Iterable[Any],
-        *,
-        pattern_lengths: tuple[int, ...] = (2,),
-        examples_per_edge: int = 3,
-        redaction: Redaction | None = None,
-    ) -> Self:
-        """Build one weighted-pattern case per execution thread."""
-        return cls.from_sessions(
-            threads,
-            case_scope="thread",
-            pattern_lengths=pattern_lengths,
-            examples_per_edge=examples_per_edge,
-            redaction=redaction,
+            walks=tuple(walks),
         )
 
     def selection_summary(self, selected: int) -> str:
-        return f"{_count(self.case_count, self.case_scope + ' case')}, {_count(len(self.patterns), 'distinct pattern')}"
+        cases = _count(self.case_count, self.case_scope + " case")
+        return f"{cases}, {_count(len(self.pattern_counts), 'distinct pattern')}"
 
     def _counts(
         self, name: str, ranked: Iterable[WeightedActivity | WeightedPattern | WeightedTransition], top: int
@@ -305,28 +258,28 @@ class WeightedPatternView(GraphRepresentation):
         text = f"Ranked by distinct {self.case_scope} cases, then by total occurrences."
         return self._answer(name, text, rows, ["Sequences stay within one recorded run."])
 
-    @answers("Which recorded activities occurred in the most cases?", name="activities")
-    def popular_activities(self, top: int = 10) -> Answer:
-        ranked = sorted(self.activities, key=lambda a: (-a.cases, -a.occurrences, a.key))
+    @answers("Which recorded activities occurred in the most cases?")
+    def activities(self, top: int = 10) -> Answer:
+        ranked = sorted(self.activity_counts, key=lambda a: (-a.cases, -a.occurrences, a.key))
         return self._counts("activities", ranked, top)
 
     def ranked_patterns(self) -> list[WeightedPattern]:
-        return sorted(self.patterns, key=lambda p: (-p.cases, -p.occurrences, len(p.activities), p.activities))
+        return sorted(self.pattern_counts, key=lambda p: (-p.cases, -p.occurrences, len(p.activities), p.activities))
 
-    @answers("Which contiguous activity sequences recur across cases?", best=True, name="patterns")
-    def popular_patterns(self, length: int = 0, top: int = 10) -> Answer:
+    @answers("Which contiguous activity sequences recur across cases?", best=True)
+    def patterns(self, length: int = 0, top: int = 10) -> Answer:
         if length and length not in self.pattern_lengths:
             raise ValueError(f"length {length} was not counted. Set pattern_lengths or use --pattern-length {length}")
         ranked = (p for p in self.ranked_patterns() if not length or len(p.activities) == length)
         return self._counts("patterns", ranked, top)
 
-    @answers("Which adjacent activities recur, overall or after a given source activity?", name="transitions")
-    def popular_transitions(self, source: str = "", top: int = 10) -> Answer:
+    @answers("Which adjacent activities recur, overall or after a given source activity?")
+    def transitions(self, source: str = "", top: int = 10) -> Answer:
         if 2 not in self.pattern_lengths:
             raise ValueError("transitions need pairs. Include 2 in pattern_lengths or use --pattern-length 2")
-        if source and not any(a.key == source for a in self.activities):
+        if source and not any(a.key == source for a in self.activity_counts):
             raise LookupError(f"unknown source activity {source!r}")
-        pairs = (t for t in self.transitions if not source or t.source == source)
+        pairs = (t for t in self.transition_counts if not source or t.source == source)
         ranked = sorted(pairs, key=lambda t: (-t.cases, -t.occurrences, t.source, t.target))
         return self._counts("transitions", ranked, top)
 
@@ -354,7 +307,7 @@ class WeightedPatternView(GraphRepresentation):
             "pattern_lengths": self.pattern_lengths,
             "omitted_event_count": self.omitted_event_count,
             "boundary_counts": self.boundary_counts,
-            "activities": [activity.__dict__ for activity in self.activities],
+            "activities": [activity.__dict__ for activity in self.activity_counts],
             "patterns": [
                 {
                     "activities": pattern.activities,
@@ -362,14 +315,14 @@ class WeightedPatternView(GraphRepresentation):
                     "cases": pattern.cases,
                     "examples": [example.__dict__ for example in pattern.examples],
                 }
-                for pattern in self.patterns
+                for pattern in self.pattern_counts
             ],
             "transitions": [
                 {
                     **{key: value for key, value in transition.__dict__.items() if key != "examples"},
                     "examples": [example.__dict__ for example in transition.examples],
                 }
-                for transition in self.transitions
+                for transition in self.transition_counts
             ],
         }
 
@@ -402,11 +355,7 @@ class WeightedPatternView(GraphRepresentation):
         return "\n".join(lines) + "\n"
 
     def to_mermaid(self, *, limit: int = 80) -> str:
-        ranked = sorted(
-            self.patterns,
-            key=lambda pattern: (-pattern.cases, -pattern.occurrences, len(pattern.activities), pattern.activities),
-        )
-        selected = ranked[:limit]
+        selected = self.ranked_patterns()[:limit]
         pairs = [pattern for pattern in selected if len(pattern.activities) == 2]
         higher_order = [pattern for pattern in selected if len(pattern.activities) > 2]
         keys = sorted({activity for pattern in pairs for activity in pattern.activities})

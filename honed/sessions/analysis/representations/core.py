@@ -8,31 +8,9 @@ from typing import Any
 import numpy as np
 
 from ...redact import Redaction
-from ..representation import (
-    METHODS,
-    Answer,
-    NotEnoughData,
-    QuerySpec,
-    Representation,
-    UnsupportedQuery,
-    answers,
-    create_representation,
-)
+from ..representation import Answer, NotEnoughData, Representation, answers
 from .stats import auc, folds
 from .steps import Outcomes, StepCase, Tasks, step_cases
-
-# Keep the original module's imports available to callers defining their own methods.
-__all__ = [
-    "METHODS",
-    "Answer",
-    "NotEnoughData",
-    "QuerySpec",
-    "Representation",
-    "StepRepresentation",
-    "UnsupportedQuery",
-    "answers",
-    "create_representation",
-]
 
 MIN_EACH = 4  # fewest passes and fewest failures before outcomes are compared at all
 

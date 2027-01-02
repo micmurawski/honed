@@ -95,6 +95,8 @@ honed s q --json 'select:session' | honed s rp weighted patterns --pattern-lengt
 
 By default the view counts pairs. Repeat `--pattern-length` to count several lengths. The `length` question
 parameter selects among the lengths already counted. Include length 2 when asking about transitions.
+In Python, `counts.patterns(length=3)` and `counts.query("patterns", length=3)` return the same answer.
+Use `activity_counts`, `pattern_counts` and `transition_counts` for the underlying data.
 
 **`workgraph`** and **`decision-trace`** keep one graph per selected session or thread. WorkGraph keeps the
 tool call and its result as separate events. DecisionTrace joins them into an action with both event IDs when
@@ -113,8 +115,8 @@ All four graph methods work directly on indexed histories. Use [graph exports](s
 for individual diagrams and reports, and [`honed s g query`](sessions.md#querying-graph-artifacts) to search
 across saved graphs by shared evidence.
 
-For Codex, the index reads command exit codes from both JSON results and native CLI headers. A command
-still running has no final exit status. If results were indexed with an older parser, run `honed s sync`
+For Codex, the index and AEG share one parser for JSON results and complete native CLI headers. Running
+commands and partial headers have no recorded exit status. To refresh existing results, run `honed s sync`
 with the original logs available. Export the graphs again to refresh saved search results.
 
 ## Outcomes are yours

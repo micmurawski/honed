@@ -15,8 +15,8 @@ if TYPE_CHECKING:
     from .representations.steps import Outcomes, Tasks
 
 # The CLI can show its choices without loading the methods or their dependencies.
-METHOD_NAMES = ("global_cot", "divergent_paths", "deviance", "aeg", "weighted", "workgraph", "decision-trace")
-METHODS: dict[str, type[Representation]] = {}
+METHODS = ("global_cot", "divergent_paths", "deviance", "aeg", "weighted", "workgraph", "decision-trace")
+_REGISTERED: dict[str, type[Representation]] = {}
 
 
 def _count(number: int, unit: str) -> str:
@@ -58,12 +58,11 @@ class QuerySpec:
     params: dict[str, dict[str, Any]]
 
 
-def answers(question: str, best: bool = False, *, name: str | None = None) -> Callable:
-    """Give a question a public name even when the view already uses that name for stored data."""
+def answers(question: str, best: bool = False) -> Callable:
+    """Expose a method as a typed question under its Python name."""
 
     def mark(fn: Callable[..., Answer]) -> Callable[..., Answer]:
         fn._query = (question, best)  # type: ignore[attr-defined]
-        fn._query_name = name or fn.__name__  # type: ignore[attr-defined]
         return fn
 
     return mark
@@ -89,7 +88,7 @@ class Representation(Analysis):
     def __init_subclass__(cls, **kw: Any) -> None:
         super().__init_subclass__(**kw)
         if cls.method:
-            METHODS[cls.method] = cls
+            _REGISTERED[cls.method] = cls
 
     @classmethod
     def from_histories(
@@ -109,15 +108,11 @@ class Representation(Analysis):
         raise NotImplementedError
 
     @classmethod
-    def _handlers(cls) -> dict[str, Any]:
-        return {
-            fn._query_name: fn for _, fn in inspect.getmembers(cls, inspect.isfunction) if hasattr(fn, "_query_name")
-        }
-
-    @classmethod
     def queries(cls) -> list[QuerySpec]:
         found = []
-        for name, fn in cls._handlers().items():
+        for name, fn in inspect.getmembers(cls, inspect.isfunction):
+            if not hasattr(fn, "_query"):
+                continue
             params = {}
             for p in list(inspect.signature(fn).parameters.values())[1:]:
                 kind = "integer" if p.annotation in (int, "int") else "string"
@@ -145,14 +140,14 @@ class Representation(Analysis):
                     params[key] = int(value)
                 except ValueError:
                     raise TypeError(f"{name}: {key} must be a whole number, not {value!r}") from None
-        return self._handlers()[name](self, **params)
+        return getattr(self, name)(**params)
 
     def plot(self, title: str | None = None) -> Figure:
         """The method's own picture, as a Figure with .html(path) and .png(path)."""
         raise NotImplementedError
 
     def _answer(self, name: str, text: str, rows: Iterable[dict[str, Any]] = (), caveats: Iterable[str] = ()) -> Answer:
-        question = self._handlers()[name]._query[0]
+        question = getattr(type(self), name)._query[0]
         return Answer(question, self.method, text, list(rows), list(caveats))
 
 
@@ -198,7 +193,7 @@ def methods() -> dict[str, type[Representation]]:
     from . import aeg, session_graphs, weighted_patterns  # noqa: F401
     from .representations import deviance, divergent_paths, global_cot  # noqa: F401
 
-    return METHODS
+    return _REGISTERED
 
 
 def create_representation(

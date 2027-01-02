@@ -17,7 +17,7 @@ from honed.harnesses import HARNESSES, Harness
 from honed.utils import AliasedGroup
 
 from .analysis.export import export_workgraphs
-from .analysis.representation import METHOD_NAMES, GraphRepresentation, create_representation, methods
+from .analysis.representation import METHODS, GraphRepresentation, create_representation, methods
 from .analysis.weighted_patterns import WeightedPatternView, export_weighted_pattern_view
 from .events import UnsupportedConversion
 from .export import FORMATS
@@ -765,7 +765,7 @@ def _weighted(histories: list[Any], output_format: str | None, export_dir: Path 
     if png and export_dir is None:
         raise click.UsageError("--png needs --export DIR")
     view = WeightedPatternView.from_histories(histories, case_scope=case_scope, pattern_lengths=pattern_lengths)
-    summary = (f"Aggregated {view.case_count} {view.case_scope} case(s) into {len(view.patterns)} pattern(s) "
+    summary = (f"Aggregated {view.case_count} {view.case_scope} case(s) into {len(view.pattern_counts)} pattern(s) "
                f"of lengths {view.pattern_lengths}.")  # fmt: skip
     if export_dir is not None:
         from .analysis import graphstore
@@ -853,7 +853,7 @@ def _aeg(store: Sessions, threads: list[Any], output_format: str | None, export_
 
 
 @sessions.command("represent", aliases=["rp"])
-@click.argument("method", type=click.Choice(METHOD_NAMES))
+@click.argument("method", type=click.Choice(METHODS))
 @click.argument("question", required=False)
 @click.argument("parameters", nargs=-1, metavar="[NAME=VALUE]...")
 @click.option("--outcomes", type=click.Path(exists=True, dir_okay=False, path_type=Path),

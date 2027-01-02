@@ -157,10 +157,10 @@ def from_weighted(view: Any, histories: Sequence[Any]) -> list[GraphData]:
     """The weighted view as one graph: activities and adjacent pairs, a walk per case and run stream."""
     graph = GraphData("weighted", "weighted", "Weighted patterns", {
         "case_scope": view.case_scope, "cases": view.case_count, "pattern_lengths": list(view.pattern_lengths)})
-    for activity in view.activities:
+    for activity in view.activity_counts:
         graph.nodes.append({"id": activity.key, "kind": "activity", "label": activity.key, "text": "",
                             "props": {"occurrences": activity.occurrences, "cases": activity.cases}})  # fmt: skip
-    for transition in view.transitions:
+    for transition in view.transition_counts:
         key = f"{transition.source} -> {transition.target}"
         graph.edges.append({"id": key, "source": transition.source, "target": transition.target, "label": key,
                             "props": {"occurrences": transition.occurrences, "cases": transition.cases}})  # fmt: skip

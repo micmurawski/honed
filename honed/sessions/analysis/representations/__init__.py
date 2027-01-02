@@ -17,8 +17,8 @@ A question another method answers raises ``UnsupportedQuery`` naming it. The thr
 caller-supplied grades. The graph methods can analyze a single session using recorded evidence alone.
 """
 
-from ..representation import METHOD_NAMES as METHODS
 from ..representation import (
+    METHODS,
     Analysis,
     Answer,
     GraphRepresentation,

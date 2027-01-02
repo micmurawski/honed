@@ -7,8 +7,9 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from ..representation import Answer, answers
 from . import figures
-from .core import Answer, StepRepresentation, answers
+from .core import StepRepresentation
 from .embed import Embedder
 from .embed import embed as local_embed
 from .stats import auc

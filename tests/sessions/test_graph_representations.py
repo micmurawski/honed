@@ -71,7 +71,10 @@ def test_weighted_questions_keep_the_original_counts_and_examples(histories, ind
     view = create_representation(iter(histories), "weighted", pattern_lengths=(3, 2))
     assert isinstance(view, WeightedPatternView)
     assert view.query("activities", top="1").rows == [{"key": "action:shell.exec", "occurrences": 4, "cases": 2}]
-    assert isinstance(view.patterns, tuple) and isinstance(view.transitions, tuple)
+    assert view.activities() == view.query("activities")
+    assert view.patterns(length=2) == view.query("patterns", length=2)
+    assert view.transitions() == view.query("transitions")
+    assert len(view.transition_counts) == sum(len(p.activities) == 2 for p in view.pattern_counts)
     pairs = view.query("patterns", length=2).rows
     legacy = json.loads(test_graph_cli.graph(index, "weighted", "-o", "json").stdout)
     assert json.loads(json.dumps(pairs)) == legacy["patterns"]
@@ -83,6 +86,8 @@ def test_weighted_questions_keep_the_original_counts_and_examples(histories, ind
         view.query("transitions", source="missing")
     with pytest.raises(ValueError, match="not counted"):
         view.query("patterns", length=4)
+    with pytest.raises(TypeError, match="abstraction"):
+        create_representation(histories, "weighted", abstraction="phase")
     triples = create_representation(histories, "weighted", pattern_lengths=(3,))
     with pytest.raises(ValueError, match="pairs"):
         triples.query("transitions")
@@ -125,7 +130,7 @@ def test_explicit_threads_and_multi_stream_sessions_keep_their_boundaries():
     assert threads.case_count == 2 and threads.case_scope == "thread"
     assert create_representation([worker], "weighted").case_scope == "thread"
     overlap = create_representation([history, worker], "weighted")
-    assert overlap.walks == threads.walks and overlap.activities == threads.activities
+    assert overlap.walks == threads.walks and overlap.activity_counts == threads.activity_counts
     root_thread = history.root_threads[0]
     assert len(create_representation([history, root_thread], "aeg").cases) == 1
     assert len(create_representation([history, worker], "aeg").cases) == 2

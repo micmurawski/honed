@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from ...adapters import codex_exit_code
+from ...adapters import CodexAdapter
 
 OK, FAIL, UNKNOWN = "ok", "fail", "unknown"
 
@@ -22,11 +22,6 @@ _EXITS_SAVED = re.compile(r"^(?:exit|return)\s+[\"']?\$")  # exit $?, exit $code
 _PIPESTATUS = re.compile(r"pipestatus", re.IGNORECASE)
 _BACKGROUND = re.compile(r"^\s*(?:command running in background|command was (?:manually )?(?:moved to|backgrounded))",
                          re.IGNORECASE)  # fmt: skip
-# AEG also accepts abbreviated historical results as signals. The index requires the full native envelope.
-_CODEX_SHORT_EXIT = re.compile(
-    r"(?:(?:Chunk ID: |Wall time: )[^\n]*\n){0,2}(?:Process exited with code |Exit code: )(-?[0-9]{1,10})(?:\r?\n|\Z)"
-)
-_CODEX_RUNNING = re.compile(r"\A(?:(?!Output:).*\n){0,8}?Process running with session ID")
 
 _ANSI = re.compile(r"\x1b\[[0-9;]*m")
 _SUMMARIES = (
@@ -157,14 +152,12 @@ def summary(output: str) -> str | None:
 
 
 def stated(output: str, harness: str, status: str | None) -> str | None:
-    """What a shell command's result says of the whole script when the harness's own field does not: Codex writes the
-    exit code into the output. ``unknown`` while the command still runs, None when nothing is said."""
+    """Unindexed Codex events use the same result parser as the index. A missing exit leaves the outcome open."""
     if _BACKGROUND.match(output):
         return UNKNOWN
     if harness == "codex" and status is None:
-        if (code := codex_exit_code(output)) is not None:
-            return OK if code == 0 else FAIL
-        if short := _CODEX_SHORT_EXIT.match(output):
-            return OK if int(short[1]) == 0 else FAIL
-        return UNKNOWN if _CODEX_RUNNING.match(output) else None
+        recorded = CodexAdapter.result_status(output)
+        if recorded is None:
+            return UNKNOWN
+        return OK if recorded == "success" else FAIL
     return None
