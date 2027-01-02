@@ -84,6 +84,12 @@ class Run:
         return self.error is not None and not self.error.startswith(TIME_LIMIT)
 
     @property
+    def tokens(self) -> int | None:
+        """The tokens the agent used, or None when they are not known: a run stopped by its time limit or by an error
+        reports none, though it used some."""
+        return self.usage.total or None
+
+    @property
     def grading(self) -> Grading:
         if self._grading is None:
             raise Ungraded(f"run {self.index} of {self.eval_id} ({self.configuration}) in {self.folder} "

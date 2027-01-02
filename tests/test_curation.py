@@ -175,6 +175,46 @@ def test_frozen_files_are_restored_and_frozen_sections_refused(agent, tmp_path):
     assert "`skill:retry`" in runtime.sent[0]
 
 
+def verified(workspace, *splits):
+    """``verifications.jsonl`` with one run per split; "test" is held out. Returns its text."""
+    from honed.verification import Benchmark, record_verification, verification_record
+
+    for split in splits:
+        record_verification(workspace, verification_record(
+            Benchmark(f"lab-{split}", []), workspace, None, harness="claude", model=None, sandbox="docker:img",
+            isolated=True, runs=1, suite={"name": "lab", "split": split, "held_out": split == "test"}))
+    return (workspace.workspace / "verifications.jsonl").read_text()
+
+
+def test_a_curator_reads_no_held_out_result_and_the_branch_keeps_it(reviewed):
+    workspace, reflection = reviewed
+    text = verified(workspace, "dev", "test")
+    seen = []
+
+    def script(root, tool):
+        file = root / "verifications.jsonl"
+        seen.append(file.read_text())
+        file.write_text("")  # Undone, like any edit to the readable view.
+        edit(root, "max 3", "max 2")
+        assert not tool("commit_change", message="Fewer retries")["error"]
+        seen.append(file.read_text())
+        tool("finish", summary="Done.")
+
+    curation = Curator(runtime=ScriptedCurator(script)).curate("Fix it.", [reflection], workspace)
+    assert seen[0] == seen[1] == text.splitlines(keepends=True)[0] and "lab-dev" in seen[0]
+    assert show(workspace.workspace, curation.head, "verifications.jsonl") == text
+
+
+def test_only_held_out_runs_are_left_out_of_the_verifications():
+    from honed.verification import without_held_out
+
+    held = json.dumps({"id": "ver_1", "benchmark": {"held_out": True}, "note": "a\u2028b"}, ensure_ascii=False)
+    kept = ['{"id": "ver_2", "benchmark": {"held_out": false}}', '{"id": "ver_3"}', "not json", '{"benchmark": 1}',
+            "[]"]
+    assert without_held_out("\n".join([held, *kept, held]) + "\n") == "\n".join(kept) + "\n"
+    assert without_held_out("") == ""
+
+
 def test_nothing_changed_is_recorded_as_kept(reviewed):
     workspace, reflection = reviewed
     curation = Curator(runtime=ScriptedCurator(lambda root, tool: tool("finish", summary="One loop is not enough."))

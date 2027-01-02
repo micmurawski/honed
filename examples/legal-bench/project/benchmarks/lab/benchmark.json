@@ -41,7 +41,7 @@
   },
   "score": {
     "pooled": 1.0,
-    "all_pass": 0.5,
+    "all_pass": 0.0,
     "tokens_per_million": 0.005,
     "min_delta": 0.01
   }

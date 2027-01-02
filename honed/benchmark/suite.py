@@ -13,7 +13,7 @@
      "format": "lab",
      "split": "split.json",
      "runs": {"dev": 3, "test": 1},
-     "score": {"pooled": 1.0, "all_pass": 0.5, "tokens_per_million": 0.005, "min_delta": 0.01}}
+     "score": {"pooled": 1.0, "all_pass": 0.0, "tokens_per_million": 0.005, "min_delta": 0.01}}
 """
 
 from __future__ import annotations

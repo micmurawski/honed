@@ -8,8 +8,8 @@ if it scores better by the benchmark's margin.
 
 It follows the loop of the harness-optimization study (https://huggingface.co/spaces/joelniklaus/harness-optimization):
 the dev split is the gate, the test split is never read (``honed benchmark test`` reports on it, once per release),
-each round adds one change, and a candidate is promoted on the blended score
-``pooled + w × all_pass − w × tokens`` computed from raw results with today's weights. Every dev run is recorded in the
+each round adds one change, and a candidate is promoted on the score ``pooled − w × tokens`` (plus the all-pass rate, if
+the benchmark weighs it), computed from raw results with today's weights. Every dev run is recorded in the
 configuration's ``verifications.jsonl``, so the report's Lineage view places each candidate by its score, the ones
 not promoted included.
 """

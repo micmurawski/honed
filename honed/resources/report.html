@@ -975,7 +975,11 @@ a.ln-btn:hover { background: var(--accent); color: var(--accent-ink); }
   // Held-out (test) runs never place a node: they are a marker, so the view never tempts a choice by test score.
   const BENCH = VER.some((v) => v.benchmark);
   const benchOf = (v) => v.run_summary?.with_skill || {};
-  const blended = (v) => { const w = v.benchmark?.weights || {}, m = benchOf(v); return (w.pooled ?? 1) * (m.pooled_pass_rate?.mean ?? 0) + (w.all_pass ?? 0.5) * (m.all_pass_rate?.mean ?? 0) - (w.tokens_per_million ?? 0.005) * (m.tokens?.mean ?? 0) / 1e6; };
+  // Every run of a benchmark is scored with its latest recorded weights, so scores compare after the weights change.
+  const LATEST = {};
+  VER.forEach((v) => { const b = v.benchmark; if (b?.weights && !(LATEST[b.name]?.at > v.at)) LATEST[b.name] = v; });
+  const weightsOf = (v) => LATEST[v.benchmark?.name]?.benchmark.weights || {};
+  const blended = (v) => { const w = weightsOf(v), m = benchOf(v); return (w.pooled ?? 1) * (m.pooled_pass_rate?.mean ?? 0) + (w.all_pass ?? 0.5) * (m.all_pass_rate?.mean ?? 0) - (w.tokens_per_million ?? 0.005) * (m.tokens?.mean ?? 0) / 1e6; };
   const METRICS = {
     ...(BENCH ? {
       score: { label: "score", lower: false, bench: blended, fmt: (v) => v.toFixed(3), axis: "benchmark score (dev) ↑" },

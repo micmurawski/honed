@@ -31,6 +31,7 @@ from honed.benchmark import (
 from honed.benchmark.source import FETCHED, cache_root
 from honed.cli import main
 from honed.reflection import Conversation, Runtime, TaskRun, Usage
+from honed.resources import MCP, AgentConfig, AgentResource, Extension, Hook
 from honed.sandbox import Docker
 from honed.sessions.stores import claude_project_folder
 from honed.verification import WITH_SKILL, Benchmark, Run, Verifier, run_task, setup_record
@@ -372,12 +373,55 @@ def test_a_configuration_that_quotes_a_case_leaks_it(agent, tmp_path):
     assert leaks(quoting, evals, background=everything)  # A case's own wording still counts.
 
 
+@pytest.mark.parametrize(("part", "file"), [
+    ({"hooks": [Hook(name="gate", script="#!/bin/sh\necho 'CASE'\n")]}, "hooks/gate"),
+    ({"hooks": [Hook(name="gate", command="./gate.sh", extra={"prompt": "Check:\nCASE"})]}, "hooks/gate"),
+    ({"mcps": [MCP(name="notes", command="notes", args=["--hint", "CASE"])]}, "mcp/notes"),
+    ({"resources": [AgentResource(location="rules", path="style.md", content="# Style\n\nCASE\n")]}, "rules/style.md"),
+    ({"extensions": [Extension(harness="pi", path="gate.ts", content="// CASE\n")]}, "extensions/pi/gate.ts"),
+])
+def test_a_quote_is_found_in_everything_that_is_installed(tmp_path, part, file):
+    from honed.verification import Evals
+
+    write_tasks(tmp_path)
+    evals = Evals.of([lab_task(tmp_path, tmp_path / "tasks" / "tax" / "review-tax-matter-1" / "task.json")],
+                     root=tmp_path, benchmark="lab-test")
+
+    def holding(text):
+        filled = {kind: [type(one).model_validate(json.loads(one.model_dump_json().replace("CASE", text)))
+                         for one in found] for kind, found in part.items()}
+        return AgentConfig(name="a", **filled)
+
+    assert leaks(holding("Flag what matters to the buyer"), evals) == []
+    quoting = holding("Always flag the tax escrow clause numbered 11 as a risk to the buyer.")
+    assert [(leak.case, leak.file) for leak in leaks(quoting, evals)] == [("tax/review-tax-matter-1", file)]
+
+
+def test_the_all_pass_rate_does_not_decide_unless_the_benchmark_weighs_it():
+    def summary(pooled, all_pass):
+        return {"pooled_pass_rate": {"mean": pooled, "stddev": 0.0}, "all_pass_rate": {"mean": all_pass}}
+
+    for all_pass in (0.0, 0.05, 1.0):
+        assert not decide(summary(0.8, all_pass), summary(0.8, 0.0), Weights()).promote
+        assert decide(summary(0.82, 0.0), summary(0.8, all_pass), Weights()).promote
+    assert decide(summary(0.8, 0.05), summary(0.8, 0.0), Weights(all_pass=0.5)).promote
+
+
+def test_a_side_without_token_counts_is_not_a_free_one():
+    def summary(tokens):
+        return {"pooled_pass_rate": {"mean": 0.8, "stddev": 0.0}, "tokens": {"mean": tokens}}
+
+    assert not decide(summary(0.0), summary(4e6), Weights()).promote
+    assert decide(summary(0.0), summary(4e6), Weights()).margin == 0.0
+    assert decide(summary(1e6), summary(4e6), Weights()).promote  # Known on both sides: fewer tokens count.
+
+
 def test_a_candidate_is_promoted_on_the_score_recomputed_with_todays_weights():
     def summary(pooled, all_pass, tokens, spread=0.0):
         return {"pooled_pass_rate": {"mean": pooled, "stddev": spread}, "all_pass_rate": {"mean": all_pass},
                 "tokens": {"mean": tokens}}
 
-    weights = Weights()
+    weights = Weights(all_pass=0.5)
     assert score(summary(0.8, 0.1, 2_000_000), weights) == pytest.approx(0.8 + 0.05 - 0.01)
     assert decide(summary(0.83, 0.04, 1e6), summary(0.80, 0.04, 1e6), weights).promote
     close = decide(summary(0.805, 0.0, 1e6), summary(0.80, 0.0, 1e6), weights)
@@ -599,6 +643,11 @@ def test_a_round_is_priced_from_earlier_runs():
     assert priced.over(tokens=5000) == "estimated at 6,000 tokens, over the budget of 5,000"
     unpriced = estimate_round(evals, 1, [Benchmark("b", [run(None, None)], (WITH_SKILL, "baseline"))])
     assert unpriced.cost is None and unpriced.tokens == 3000 and "without costs" in unpriced.basis
+
+    late = Run(1, WITH_SKILL, 2, Path("."), Grading([]), error="timeout: did not finish")  # Its tokens are unknown.
+    partly = estimate_round(evals, 1, [Benchmark("b", [run(0.5, 0.1), late], (WITH_SKILL, "baseline"))])
+    assert partly.tokens == 3000 and "from 2 earlier run(s), 1 without token counts" in partly.basis
+    assert estimate_round(evals, 1, [Benchmark("b", [late], (WITH_SKILL, "baseline"))]).tokens is None
 
 
 def test_nothing_is_promoted_while_a_run_has_no_result():

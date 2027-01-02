@@ -98,6 +98,12 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- A benchmark's score no longer counts the all-pass rate: `score.all_pass` is 0 by default, also in
+  `examples/legal-bench`. The rate is still reported. A `benchmark.json` that sets a weight keeps it; set it to 0 to
+  decide on the pooled rate. The report scores every run of a benchmark with its latest recorded weights.
+- Curators and mergers no longer find held-out results in their clone's `verifications.jsonl`
+  (`honed.verification.without_held_out`). The workspace keeps them. A `ProceduralMerger` leaves the candidates'
+  verifications on their own branches, as the agentic one does.
 - The evolve skill's `reflect` question (version 2) asks first what the user corrected, then what the result lacks and
   which tools failed. Its `curate` prompt (version 3) acts on one correction by the user, counts other problems over
   sessions, and keeps the project's own facts. Both are untested against scores. An experiment adds stricter rules: no
@@ -120,6 +126,11 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- The leak scan (`honed.benchmark.leaks`) reads hooks, MCP servers, rules, workflows, commands and extensions too. It
+  read only context and skills, so a hook could quote a test case unseen.
+- A run without token counts, such as one stopped by its time limit, no longer counts as 0 tokens in a verification's
+  mean, a benchmark's score or a round's estimate. The mean is over the runs that reported them, and `tokens.unknown`
+  counts the others.
 - `patterntype:lexical` queries no longer hang on common words: the time grew with the square of the number of matches.
 - A negated filter keeps results that have no value for it: `-action:shell` dropped every message.
 - The copies of the index that reading sessions from Python makes, each as large as the index, are deleted when nothing

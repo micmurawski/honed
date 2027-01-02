@@ -894,7 +894,8 @@ The files of its clone are a **readable view**. `journal.jsonl` lacks the
 ratings dropped on the curation's scales, the whole reflections that contain
 one, and all recorded uses. A rating whose metadata holds a dropped one's object
 is shown without that object. When a scale decays there is no `RATINGS.md` either,
-because the last release's may show a rating dropped since. An edit to a file of
+because the last release's may show a rating dropped since. `verifications.jsonl`
+lacks the runs on a held-out split, also for a merger. An edit to a file of
 the view is discarded and the view restored. The candidate branch keeps the
 complete journal and its `RATINGS.md`.
 
@@ -1139,8 +1140,8 @@ A benchmark kept in the project's repository (see `docs/guides/benchmarks.md`):
 into a cache, or a committed folder) and its **format**; `split.json` lists
 the case ids of each **split**. The loop learns from **dev**; **held-out**
 splits (test) are only reported on, once per release, and a **leakage** scan
-refuses a configuration that quotes their cases. A **score** blends the pooled
-and all-pass rates with tokens, and a candidate is promoted only when it beats
+refuses a configuration that quotes their cases. A **score** is the pooled
+rate less a price on tokens (and the all-pass rate, if weighed), and a candidate is promoted only when it beats
 the release by a margin.
 
 The `lab` format uses LAB's own text: a task's prompt is the system prompt of

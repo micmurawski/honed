@@ -104,7 +104,8 @@ class Benchmark:
 
     def summary(self, configuration: str) -> dict[str, dict[str, float]]:
         """Means and standard deviations over the runs with a result: ``pass_rate`` per run; ``pooled_pass_rate`` and
-        ``all_pass_rate`` per trial (the n-th run of every case), so their spread is the spread between trials."""
+        ``all_pass_rate`` per trial (the n-th run of every case), so their spread is the spread between trials.
+        ``tokens`` is over the runs that reported them; when some did not, its ``unknown`` says how many."""
         runs = self.scored(configuration)
         trials: dict[int, list[Run]] = {}
         for run in runs:
@@ -115,10 +116,12 @@ class Benchmark:
             pooled.append(sum(run.grading.passed for run in trial) / total if total else 0.0)
             all_pass.append(sum(bool(run.grading.results) and run.grading.passed == len(run.grading.results)
                                 for run in trial) / len(trial))
+        known = [float(run.tokens) for run in runs if run.tokens is not None]
+        tokens = _spread(known) | ({"unknown": len(runs) - len(known)} if len(known) < len(runs) else {})
         return {"pass_rate": _spread([run.grading.pass_rate for run in runs]),
                 "pooled_pass_rate": _spread(pooled), "all_pass_rate": _spread(all_pass),
                 "time_seconds": _spread([run.seconds for run in runs]),
-                "tokens": _spread([float(run.usage.total) for run in runs])}
+                "tokens": tokens}
 
     def per_eval(self, configuration: str) -> dict[str, float]:
         """Each eval's mean pass rate over its runs in ``configuration`` that have a result: where a change helped,
