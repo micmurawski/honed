@@ -237,7 +237,7 @@ def test_imports_the_graphify_reference_project(tmp_path):
         (FASTAPI / ".codex/hooks.json").read_text()
     )
     source = split_frontmatter((FASTAPI / ".agents/skills/graphify/SKILL.md").read_text())
-    installed = split_frontmatter((tmp_path / ".codex/skills/graphify/SKILL.md").read_text())
+    installed = split_frontmatter((tmp_path / ".agents/skills/graphify/SKILL.md").read_text())
     assert installed[:2] == source[:2]  # Same frontmatter data and exact body; YAML quoting may differ.
     assert installed[2] == source[2]  # Long values stay on one line, so line numbers agree.
 
