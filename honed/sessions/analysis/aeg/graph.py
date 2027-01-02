@@ -45,7 +45,8 @@ def outcome(case: Case, actions: list[Action]) -> str:
     if last.family != "FINAL_SUMMARY":
         return "abandoned"
     last_edit = max((i for i, action in enumerate(meaningful) if action.family == "EDIT"), default=-1)
-    checks = [action for action in meaningful[last_edit + 1 :] if action.family in _CHECKS and action.outcome]
+    checks = [action for action in meaningful[last_edit + 1 :]
+              if action.family in _CHECKS and action.outcome in {"ok", "fail"}]  # fmt: skip
     return "abandoned" if checks and checks[-1].outcome == "fail" else SUCCESS
 
 

@@ -20,7 +20,8 @@ from ...scanner.shell import _commands
 from ...scanner.skills import skills_loaded
 from ...session import Session
 from ...threads import Thread
-from ..aeg.events import _PATH_KEYS, _arguments, _branches, _paths, canonical
+from ..aeg.events import _PATH_KEYS, _arguments, _branches, _command, _paths, canonical
+from ..aeg.labels import settled
 
 SHELL, SKILL = "shell", "skill"
 _NAMES = {
@@ -85,7 +86,8 @@ class Step:
     input: dict[str, Any] = field(default_factory=dict)  # Without paths and commands, which have their own fields.
     text: str = ""  # What was said, for messages and thinking.
     output: str = ""  # What the tool answered.
-    error: bool = False
+    error: bool = False  # It failed, as far as the record shows: a command can hide that (see ``unclear``).
+    unclear: bool = False  # Nothing tells how it ended: ``pytest | tail`` without the test runner's summary.
     commands: tuple[str, ...] = ()  # The shell scripts it submitted.
     paths: tuple[str, ...] = ()
     skills: tuple[str, ...] = ()  # The skills it loaded.
@@ -193,6 +195,7 @@ def steps_from_events(events: Iterable[Event], *, cwd: str | None = None,
     redaction = Redaction() if redaction is None else redaction
     steps: list[Step] = []
     calls: dict[str, Step] = {}
+    scripts: dict[str, str | None] = {}
     for event in _without_copies(events):
         clean = lambda value, at=cwd or event.cwd: _clean(value, at, redaction)
         if event.kind == "tool_call":
@@ -200,11 +203,13 @@ def steps_from_events(events: Iterable[Event], *, cwd: str | None = None,
             steps.append(step)
             if event.call_id:
                 calls[event.call_id] = step
+                scripts[event.call_id] = _command(_decoded(event))
         elif event.kind == "tool_result":
             answered, row = calls.get(event.call_id or ""), canonical(event)
             if answered is not None and row is not None:
                 answered.output = clean((event.text or "")[:_OUTPUT_LIMIT])
-                answered.error = row.result_status == "fail"
+                ended = settled(scripts.get(event.call_id or ""), row)
+                answered.error, answered.unclear = ended == "fail", ended == "unknown"
         elif (event.kind == "message" and event.role == "assistant" or event.kind == "thinking") and event.text.strip():
             row = canonical(event)
             if row is not None and row.kind != "api_error":

@@ -15,6 +15,7 @@ from typing import Any
 
 from ...models import Event
 from ...redact import Redaction
+from .exits import FAIL, OK, stated, summary
 
 OUTPUT_LIMIT = 500  # Characters of a tool's output kept, plus its error lines.
 _ERROR_LINE = re.compile(
@@ -53,7 +54,8 @@ class CaseEvent:
     args_summary: str = ""
     command: str | None = None
     paths: tuple[str, ...] = ()
-    result_status: str | None = None  # ok, fail
+    result_status: str | None = None  # ok, fail, unknown: how the harness says the call ended
+    test_summary: str | None = None  # ok, fail: what a test runner's own summary in the output says
     error_text: str = ""
     text: str = ""
     tokens_in: int = 0
@@ -247,7 +249,8 @@ def canonical(event: Event, redaction: Redaction | None = None) -> CaseEvent | N
         failed = event.status == "failure" or (event.status is None and bool(_FAILED_START.match(head)))
         row.kind, row.tool_name, row.action_kind, row.call_id = "tool_result", event.tool_name, event.action_kind, \
             event.call_id  # fmt: skip
-        row.result_status = "fail" if failed else "ok"
+        row.result_status = FAIL if failed else stated(event.text or "", event.harness, event.status) or OK
+        row.test_summary = summary(event.text or "")
         row.text, row.error_text = clean(head), clean(errors)
     elif (changed := _model_change(raw, event.native_type)) is not None:
         row.kind, row.model = "model_change", changed
