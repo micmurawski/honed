@@ -14,6 +14,7 @@ from honed.sessions.analysis import (
     WorkGraphView,
     create_representation,
 )
+from honed.sessions.analysis.representation import CATALOG, methods
 from honed.sessions.analysis.representations import NotEnoughData, StepCase, UnsupportedQuery, ask, tools
 from honed.sessions.redact import Redaction
 
@@ -91,6 +92,60 @@ def test_weighted_questions_keep_the_original_counts_and_examples(histories, ind
     triples = create_representation(histories, "weighted", pattern_lengths=(3,))
     with pytest.raises(ValueError, match="pairs"):
         triples.query("transitions")
+    assert {q.name for q in triples.queries()} == {"patterns", "activities"}
+    schemas = {tool["name"]: tool["input_schema"] for tool in tools([triples])}
+    assert "weighted__transitions" not in schemas
+    assert schemas["weighted__patterns"]["properties"]["length"]["enum"] == [3]
+    listing = represent(index, "weighted", "--pattern-length", "3")
+    assert listing.exit_code == 0 and "length=3" in listing.output and "transitions" not in listing.output
+    for length in (0, 1, -1):
+        error = represent(index, "weighted", "patterns", f"length={length}")
+        assert error.exit_code != 0 and "at least 2" in error.output
+        assert f"--pattern-length {length}" not in error.output
+
+
+def test_graph_filter_guidance_distinguishes_typos_from_no_results(index, histories):
+    for args, suggestion in [
+        (("workgraph", "events", "kind=tool-result"), "kind=tool_result"),
+        (("decision-trace", "actions", "status=failed"), "status=failure"),
+    ]:
+        result = represent(index, *args, "--json")
+        assert result.exit_code != 0 and suggestion in result.output
+        assert suggestion in represent(index, args[0]).output
+    view = create_representation(histories, "decision-trace")
+    assert len(view.query("actions", status="failure").rows) == 2
+    empty = view.query("actions", status="success")
+    assert not empty.rows and "No matching actions" in empty.text
+    spec = next(t for t in tools([view]) if t["name"] == "decision-trace__actions")
+    assert "failure" in spec["input_schema"]["properties"]["status"]["examples"]
+    for value in (True, 1.7, None):
+        with pytest.raises(TypeError, match="whole number"):
+            view.query("actions", top=value)
+
+
+def test_recorded_filter_extensions_are_queryable_but_private():
+    item = ev(1, "tool_result", "tool", status="custom-state")
+    view = create_representation([Session.from_events([item])], "workgraph")
+    assert view.query("events", status="custom-state").rows[0]["event_ids"] == [item.id]
+    assert "custom-state" not in json.dumps(tools([view]))
+
+
+def test_same_named_tools_are_rejected_before_model_selection(histories):
+    views = [create_representation([h], "decision-trace") for h in histories]
+    with pytest.raises(ValueError, match="duplicate analysis tool"):
+        tools(views)
+    with pytest.raises(ValueError, match="duplicate analysis tool"):
+        ask(reversed(views), "What failed?", lambda prompt: pytest.fail("Ambiguous prompt"))
+
+
+def test_deriving_a_view_cannot_replace_the_builtin(histories):
+    class Child(WeightedPatternView):
+        pass
+
+    assert all(spec.load().method == name for name, spec in CATALOG.items())
+    with pytest.raises(TypeError):
+        methods()["weighted"] = Child
+    assert type(create_representation(histories, "weighted")) is WeightedPatternView
 
 
 def test_calls_and_results_stay_traceable_across_views(histories, index):

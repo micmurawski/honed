@@ -183,7 +183,7 @@ def test_aeg_and_step_methods_share_agent_tools_but_only_step_methods_score_pred
     steps = create_representation(histories, "deviance")
     offered = {t["name"]: t["input_schema"] for t in tools([graph, steps])}
     assert "deviance__reliability" in offered and "aeg__reliability" not in offered
-    assert offered["aeg__transitions"]["properties"]["top"] == {"type": "integer"}
+    assert offered["aeg__transitions"]["properties"]["top"] == {"type": "integer", "minimum": 1}
     choose = lambda _: '{"tool":"aeg__transitions","input":{"state":"START"}}'
     assert (
         ask(graph, "First?", choose)

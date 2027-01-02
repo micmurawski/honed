@@ -17,7 +17,7 @@ from ..models import Event
 from ..redact import Redaction
 from ..session import Session
 from ..threads import Thread, expand_threads
-from .representation import Answer, GraphRepresentation, _count, answers
+from .representation import Answer, GraphRepresentation, QuerySpec, _count, answers
 from .workgraph import WorkGraph, _mermaid_label, render_mermaid_png
 
 if TYPE_CHECKING:
@@ -258,6 +258,18 @@ class WeightedPatternView(GraphRepresentation):
         cases = _count(self.case_count, self.case_scope + " case")
         return f"{cases}, {_count(len(self.pattern_counts), 'distinct pattern')}"
 
+    @classmethod
+    def query_specs(cls, **options: Any) -> list[QuerySpec]:
+        lengths = sorted(set(options.get("pattern_lengths", (2,))))
+        specs = super().query_specs()
+        for spec in specs:
+            if spec.name == "patterns":
+                spec.params["length"]["enum"] = lengths
+        return [s for s in specs if s.name != "transitions" or 2 in lengths]
+
+    def queries(self) -> list[QuerySpec]:
+        return self.query_specs(pattern_lengths=self.pattern_lengths)
+
     def _counts(
         self, name: str, ranked: Iterable[WeightedActivity | WeightedPattern | WeightedTransition], top: int
     ) -> Answer:
@@ -274,10 +286,12 @@ class WeightedPatternView(GraphRepresentation):
         return sorted(self.pattern_counts, key=lambda p: (-p.cases, -p.occurrences, len(p.activities), p.activities))
 
     @answers("Which contiguous activity sequences recur across cases?", best=True)
-    def patterns(self, length: int = 0, top: int = 10) -> Answer:
-        if length and length not in self.pattern_lengths:
+    def patterns(self, length: int | None = None, top: int = 10) -> Answer:
+        if length is not None and (type(length) is not int or length < 2):
+            raise ValueError("length must be an integer of at least 2")
+        if length is not None and length not in self.pattern_lengths:
             raise ValueError(f"length {length} was not counted. Set pattern_lengths or use --pattern-length {length}")
-        ranked = (p for p in self.ranked_patterns() if not length or len(p.activities) == length)
+        ranked = (p for p in self.ranked_patterns() if length is None or len(p.activities) == length)
         return self._counts("patterns", ranked, top)
 
     @answers("Which adjacent activities recur, overall or after a given source activity?")

@@ -7,28 +7,39 @@ import re
 from collections.abc import Callable, Iterable
 from typing import Any
 
-from ..representation import Analysis, Answer, UnsupportedQuery
+from ..representation import Analysis, Answer, QuerySpec, UnsupportedQuery
 
 Complete = Callable[[str], str]  # prompt in, model text out
 
 
-def tools(representations: Iterable[Analysis]) -> list[dict[str, Any]]:
-    """Every query as a tool definition, for an agent that wants to ask several questions in a row."""
-    out = []
+def _bindings(representations: Iterable[Analysis]) -> dict[str, tuple[Analysis, QuerySpec]]:
+    bound: dict[str, tuple[Analysis, QuerySpec]] = {}
     for rep in representations:
         for q in rep.queries():
-            out.append(
-                {
-                    "name": f"{rep.method}__{q.name}",
-                    "description": q.question + (" Best method for this question." if q.best else ""),
-                    "input_schema": {
-                        "type": "object",
-                        "properties": {k: {"type": v["type"]} for k, v in q.params.items()},
-                        "required": [k for k, v in q.params.items() if v["required"]],
-                    },
-                }
-            )
-    return out
+            name = f"{rep.method}__{q.name}"
+            if name in bound:
+                raise ValueError(f"duplicate analysis tool {name!r}. Pass one view per method or ask each separately.")
+            bound[name] = (rep, q)
+    return bound
+
+
+def _definition(name: str, spec: QuerySpec) -> dict[str, Any]:
+    return {
+        "name": name,
+        "description": spec.question + (" Best method for this question." if spec.best else ""),
+        "input_schema": {
+            "type": "object",
+            "properties": {k: {key: value for key, value in v.items() if key != "required"}
+                           for k, v in spec.params.items()},
+            "required": [k for k, v in spec.params.items() if v["required"]],
+            "additionalProperties": False,
+        },
+    }
+
+
+def tools(representations: Iterable[Analysis]) -> list[dict[str, Any]]:
+    """Every available query as a tool definition, with an unambiguous owner."""
+    return [_definition(name, spec) for name, (_, spec) in _bindings(representations).items()]
 
 
 PROMPT = """Pick the one tool that answers the question. You do not see the sessions, only the tools.
@@ -43,8 +54,8 @@ Question: {question}"""
 
 def ask(representations: Analysis | Iterable[Analysis], question: str, complete: Complete) -> Answer:
     """Answer a question in plain words. ``complete`` sees the question and the tool list, never session text."""
-    reps = [representations] if isinstance(representations, Analysis) else list(representations)
-    listing = tools(reps)
+    bound = _bindings([representations] if isinstance(representations, Analysis) else representations)
+    listing = [_definition(name, spec) for name, (_, spec) in bound.items()]
     reply = complete(PROMPT.format(tools=json.dumps(listing, indent=1), question=question))
     found = re.search(r"\{.*\}", reply, re.DOTALL)
     if not found:
@@ -52,8 +63,7 @@ def ask(representations: Analysis | Iterable[Analysis], question: str, complete:
     choice = json.loads(found.group())
     if "cannot" in choice:
         raise UnsupportedQuery(choice["cannot"])
-    if choice.get("tool") not in {t["name"] for t in listing}:
+    if choice.get("tool") not in bound:
         raise ValueError(f"the model picked an unknown tool: {choice.get('tool')!r}")
-    method, name = choice["tool"].split("__", 1)
-    rep = next(r for r in reps if r.method == method)
-    return rep.query(name, **choice.get("input", {}))
+    rep, spec = bound[choice["tool"]]
+    return rep.query(spec.name, **choice.get("input", {}))

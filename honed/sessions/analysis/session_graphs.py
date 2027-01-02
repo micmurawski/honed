@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass
+from difflib import get_close_matches
 from itertools import islice
 from typing import TYPE_CHECKING, Any, Self
 
@@ -17,6 +18,10 @@ from .workgraph import WorkGraph
 if TYPE_CHECKING:
     from ..redact import Redaction
     from .representations.figures import Figure
+
+_STATUSES = ("failure", "success", "unreported", "error")
+_KINDS = ("tool_call", "tool_progress", "tool_result", "message", "thinking", "signal", "unknown", "compaction")
+_STATUS_PARAM = {"examples": list(_STATUSES), "description": "Use unreported when the recording has no status."}
 
 
 def session_graph(
@@ -91,6 +96,8 @@ class SessionGraphView(GraphRepresentation):
     def _matches(self, name: str, text: str, rows: Iterator[dict[str, Any]], top: int) -> Answer:
         # Read one extra match so the caller can tell a complete answer from a sample.
         found = list(islice(rows, self._limit(top) + 1))
+        if not found:
+            text = f"No matching {name} in the selection."
         notes = [f"Results limited to {top}. Increase top to see more matches."] if len(found) > top else []
         return self._answer(name, text, found[:top], notes)
 
@@ -114,7 +121,17 @@ class SessionGraphView(GraphRepresentation):
         )
 
     def _nodes(self, session: str, kind: str, status: str) -> Iterator[dict[str, Any]]:
-        for case in self._select(session):
+        cases = self._select(session)
+        for key, value, common in (("kind", kind, _KINDS), ("status", status, _STATUSES)):
+            if not value or value in common or (key == "kind" and self.method == "decision-trace"):
+                continue
+            # A harness may add a value. Accept recorded extensions without exposing session data to tools().
+            if any(getattr(node, key) == value for case in self.cases for node in case.graph.nodes):
+                continue
+            closest = get_close_matches(value, common, n=1)
+            hint = f"Did you mean {key}={closest[0]}?" if closest else f"Common values are {', '.join(common)}."
+            raise ValueError(f"unknown {key} {value!r}. {hint}")
+        for case in cases:
             for node in case.graph.nodes:
                 if kind and node.kind != kind:
                     continue
@@ -156,7 +173,8 @@ class SessionGraphView(GraphRepresentation):
 class WorkGraphView(SessionGraphView):
     method = "workgraph"
 
-    @answers("Which events and signals were recorded, optionally filtered by kind and status?", best=True)
+    @answers("Which events and signals were recorded, optionally filtered by kind and status?", best=True,
+             kind={"examples": list(_KINDS)}, status=_STATUS_PARAM)
     def events(self, session: str = "", kind: str = "", status: str = "", top: int = 20) -> Answer:
         rows = self._nodes(session, kind, status)
         return self._matches("events", "Calls and results retain their separate event IDs.", rows, top)
@@ -165,7 +183,7 @@ class WorkGraphView(SessionGraphView):
 class DecisionTraceView(SessionGraphView):
     method = "decision-trace"
 
-    @answers("Which tool actions were taken and what results were recorded for them?", best=True)
+    @answers("Which tool actions were taken and what results were recorded for them?", best=True, status=_STATUS_PARAM)
     def actions(self, session: str = "", status: str = "", top: int = 20) -> Answer:
         rows = self._nodes(session, "action", status)
         return self._matches("actions", "Each action includes its result when the recording links the two.", rows, top)
