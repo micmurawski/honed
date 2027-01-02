@@ -21,7 +21,8 @@ hnd setup
 
 `hnd setup` makes the folder a git repository if it is not one, detects the agent (Claude Code, Codex, Pi or
 OpenCode; pass `--harness claude` when it can't tell), installs the `/evolve` and `/reflect` skills, and commits only
-what it installed. It is safe to run again.
+what it installed. Run it again after upgrading honed: it updates the skills, and
+keeps a recipe or prompt you edited.
 
 The **workspace** (`.honed/workspace`) keeps every version of the configuration and why it changed. Give it a remote:
 setup asks, and offers to create a private GitHub repository with `gh` (`--create-remote` does it without asking;

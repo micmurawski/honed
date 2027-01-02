@@ -111,7 +111,8 @@ merged into the harness's own configuration files. Supported harnesses are
 An installation **owns** what it wrote. The **install record**
 (`.honed/installed.json`, one per project) lists, per installed AgentConfig, the
 context sections it owns and, per harness, its version, revision, files, hooks, and
-MCP servers. Context documents belong to the agent, not to a harness: several
+MCP servers. For honed's own skills it also has a hash of each file, so that
+`honed setup` can keep one that was edited. Context documents belong to the agent, not to a harness: several
 harnesses read the same `AGENTS.md`, so uninstalling the agent from one harness
 keeps its sections while another still has it. Reinstalling replaces exactly what
 the agent owns and leaves everything else in the project alone; installing another
